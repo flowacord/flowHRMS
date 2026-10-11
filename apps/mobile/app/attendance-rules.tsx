@@ -28,6 +28,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { attendanceService } from '@/lib/api-service';
+import { useAuth } from '@/lib/auth-context';
 
 const DAYS_OF_WEEK = [
   { short: 'Sun', full: 'Sunday', index: 0 },
@@ -59,6 +60,7 @@ export default function AttendanceRulesScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -187,7 +189,7 @@ export default function AttendanceRulesScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            CONFIGURATION • POLICY V{policyVersion}
+            {(user?.tenant?.name || 'POLICY').toUpperCase()} • ATTENDANCE RULES V{policyVersion}
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Attendance & Shifts

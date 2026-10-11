@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabase';
-import { authService } from './api-service';
+import { authService, settingsService } from './api-service';
 
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
 
@@ -34,6 +34,7 @@ interface AuthContextType {
   signUp: (payload: any) => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
   switchRole: (role: 'admin' | 'employee') => void;
+  updateTenantName: (name: string) => void;
 }
 
 const STORAGE_KEY_USER = 'flowhrms_user_profile';
@@ -168,6 +169,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(parsedUser);
         setSessionToken(storedToken || 'token-restored');
         setIsLoading(false);
+
+        // Fetch live tenant details in background to ensure up-to-date company name
+        settingsService.getCompanySettings().then((settings) => {
+          if (settings?.brandName) {
+            updateTenantName(settings.brandName);
+          }
+        }).catch(() => {});
+
         return { isAuthenticated: true, role: parsedUser.role };
       }
 
@@ -343,6 +352,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     storage.setItem(STORAGE_KEY_USER, JSON.stringify(updatedUser));
   };
 
+  const updateTenantName = (name: string) => {
+    if (!name || !name.trim()) return;
+    setUser((prev) => {
+      if (!prev) return prev;
+      const updated: UserProfile = {
+        ...prev,
+        tenant: {
+          ...(prev.tenant || {
+            id: '19cc363d-f16f-4f4d-a6ea-102e336e24d9',
+            code: 'DEMO',
+          }),
+          name: name.trim(),
+        },
+      };
+      storage.setItem(STORAGE_KEY_USER, JSON.stringify(updated));
+      return updated;
+    });
+  };
+
   const isAdmin =
     user?.role === 'Owner' ||
     user?.role === 'Admin' ||
@@ -364,6 +392,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signUp,
         signOut,
         switchRole,
+        updateTenantName,
       }}
     >
       {children}

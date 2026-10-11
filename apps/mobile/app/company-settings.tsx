@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -8,6 +8,9 @@ import {
   TextInput,
   Switch,
   Alert,
+  ActivityIndicator,
+  RefreshControl,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -15,56 +18,143 @@ import { useToast } from '@/components/ui/Toast';
 import { settingsService } from '@/lib/api-service';
 import {
   ArrowLeft,
-  Building,
+  Building2,
   Upload,
   Sparkles,
   CreditCard,
   ShieldCheck,
   ChevronRight,
-  ExternalLink,
   Save,
-  CheckCircle,
+  CheckCircle2,
+  FileText,
+  Clock,
+  MapPin,
+  Users,
+  Briefcase,
+  Layers,
+  Sparkle,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
-import { StatusChip } from '@/components/ui/StatusChip';
+import { useAuth } from '@/lib/auth-context';
 
-/**
- * FlowHRMS - Mobile Company Settings Screen
- * Stitch Screen: FlowHRMS - Mobile Company Settings Screen
- */
+interface CompanySettingsData {
+  tenantId?: string;
+  slug?: string;
+  brandName?: string;
+  legalName?: string;
+  gstin?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+  country?: string;
+  industry?: string;
+  timezone?: string;
+  plan?: string;
+  splashAnimationEnabled?: boolean;
+  logoUrl?: string | null;
+  peopleCount?: number;
+  locationCount?: number;
+  deptCount?: number;
+}
+
 export default function CompanySettingsScreen() {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user, updateTenantName } = useAuth();
 
-  const [legalName, setLegalName] = useState('FX & Float Logistics Pvt Ltd');
-  const [brandName, setBrandName] = useState('FX & Float');
-  const [gstin, setGstin] = useState('07AAAAA0000A1Z5');
-  const [officialEmail, setOfficialEmail] = useState('operations@fxfloat.com');
-  const [officialPhone, setOfficialPhone] = useState('+91 98765 43210');
-  const [address, setAddress] = useState('Plot 42, Okhla Phase III, New Delhi 110020');
-  const [showAnimation, setShowAnimation] = useState(true);
-  const [brandTagline, setBrandTagline] = useState('Field Utility & People Operations');
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  // Form State
+  const [brandName, setBrandName] = useState('');
+  const [legalName, setLegalName] = useState('');
+  const [gstin, setGstin] = useState('');
+  const [address, setAddress] = useState('');
+  const [city, setCity] = useState('');
+  const [state, setState] = useState('');
+  const [pincode, setPincode] = useState('');
+  const [country, setCountry] = useState('India');
+  const [industry, setIndustry] = useState('');
+  const [timezone, setTimezone] = useState('Asia/Kolkata');
+  const [showAnimation, setShowAnimation] = useState(false);
+
+  // Metadata / Stats
+  const [slug, setSlug] = useState('company');
+  const [plan, setPlan] = useState('INTERNAL');
+  const [peopleCount, setPeopleCount] = useState(0);
+  const [locationCount, setLocationCount] = useState(0);
+  const [deptCount, setDeptCount] = useState(0);
+
+  const loadSettings = useCallback(async (isRefresh = false) => {
+    if (isRefresh) {
+      setIsRefreshing(true);
+    } else {
+      setIsLoading(true);
+    }
+
+    try {
+      const data: CompanySettingsData | null = await settingsService.getCompanySettings();
+      if (data) {
+        setBrandName(data.brandName || '');
+        setLegalName(data.legalName || data.brandName || '');
+        setGstin(data.gstin || '');
+        setAddress(data.address || '');
+        setCity(data.city || '');
+        setState(data.state || '');
+        setPincode(data.pincode || '');
+        setCountry(data.country || 'India');
+        setIndustry(data.industry || 'General Enterprise');
+        setTimezone(data.timezone || 'Asia/Kolkata');
+        setShowAnimation(Boolean(data.splashAnimationEnabled));
+        setSlug(data.slug || 'company');
+        setPlan(data.plan || 'INTERNAL');
+        setPeopleCount(data.peopleCount ?? 0);
+        setLocationCount(data.locationCount ?? 0);
+        setDeptCount(data.deptCount ?? 0);
+      }
+    } catch (err: unknown) {
+      console.warn('Failed to load company settings:', err);
+      toast.error('Network Error', 'Could not load company details from server.');
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
   const handleSave = async () => {
+    if (!brandName.trim()) {
+      toast.error('Validation', 'Brand name is required.');
+      return;
+    }
+
     setIsSaving(true);
     try {
       const res = await settingsService.updateCompanySettings({
-        legalName,
-        brandName,
-        gstin,
-        officialEmail,
-        officialPhone,
-        address,
-        brandTagline,
-        showAnimation,
+        brandName: brandName.trim(),
+        legalName: legalName.trim(),
+        gstin: gstin.trim().toUpperCase(),
+        address: address.trim(),
+        city: city.trim(),
+        state: state.trim(),
+        pincode: pincode.trim(),
+        country: country.trim(),
+        industry: industry.trim(),
+        timezone: timezone.trim(),
+        splashAnimationEnabled: showAnimation,
       });
 
-      if (res.success) {
+      if (res.ok || res.success) {
+        updateTenantName(brandName.trim());
         toast.success(
           'Settings Saved',
           'Company profile and statutory details successfully updated.'
@@ -72,22 +162,28 @@ export default function CompanySettingsScreen() {
       } else {
         toast.error('Save Failed', res.error || 'Failed to update company settings.');
       }
-    } catch (err: any) {
-      toast.error('Connection Error', 'Could not reach server. Settings saved locally.');
+    } catch (err: unknown) {
+      toast.error('Connection Error', 'Could not reach server to update settings.');
     } finally {
       setIsSaving(false);
     }
   };
 
+  const getInitials = (name: string) => {
+    if (!name) return 'FL';
+    const parts = name.trim().split(' ');
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return name.slice(0, 2).toUpperCase();
+  };
+
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        { backgroundColor: t.colors.surfaceCanvasWarm },
-      ]}
+      style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}
       edges={['top', 'left', 'right']}
     >
-      {/* Header Bar */}
+      {/* Top Header */}
       <View
         style={[
           styles.headerBar,
@@ -104,301 +200,673 @@ export default function CompanySettingsScreen() {
         >
           <ArrowLeft size={22} color={t.colors.textPrimary} />
         </TouchableOpacity>
+
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            CONFIGURATION
+            {(brandName || user?.tenant?.name || 'ORGANISATION').toUpperCase()} • SETTINGS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            Company settings
+            Company Settings
           </Text>
         </View>
+
         <TouchableOpacity
           style={[
             styles.saveHeaderBtn,
-            { backgroundColor: t.colors.brandPrimary },
+            { backgroundColor: t.colors.brandPrimary, opacity: isSaving ? 0.7 : 1 },
           ]}
           onPress={handleSave}
+          disabled={isSaving}
         >
-          <Save size={14} color="#FFFFFF" />
-          <Text style={styles.saveHeaderBtnText}>Save</Text>
+          {isSaving ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <>
+              <Save size={14} color="#FFFFFF" />
+              <Text style={styles.saveHeaderBtnText}>Save</Text>
+            </>
+          )}
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Section 1: Your company at a glance */}
-        <Card style={styles.cardSpacing}>
-          <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-            Your company at a glance
+      {isLoading ? (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color={t.colors.brandPrimary} />
+          <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
+            Loading company configuration...
           </Text>
-          <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
-            Legal and trade details used on official payroll statements and tax invoices.
-          </Text>
-
-          <View style={styles.formFields}>
-            <View style={styles.formGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                LEGAL ENTITY NAME
-              </Text>
-              <TextInput
+        </View>
+      ) : (
+        <ScrollView
+          style={styles.scrollView}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={() => loadSettings(true)}
+              tintColor={t.colors.brandPrimary}
+            />
+          }
+        >
+          {/* Workspace Snapshot Hero Banner */}
+          <View
+            style={[
+              styles.heroBanner,
+              {
+                backgroundColor: t.colors.surfaceDefault,
+                borderColor: t.colors.borderDefault,
+              },
+            ]}
+          >
+            <View style={styles.heroTop}>
+              <View
                 style={[
-                  styles.input,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
+                  styles.heroAvatar,
+                  { backgroundColor: t.colors.brandPrimarySubtle, borderColor: t.colors.brandPrimary },
                 ]}
-                value={legalName}
-                onChangeText={setLegalName}
-              />
+              >
+                <Text style={[styles.heroAvatarText, { color: t.colors.brandPrimary }]}>
+                  {getInitials(brandName || 'Demo')}
+                </Text>
+              </View>
+
+              <View style={styles.heroDetails}>
+                <View style={styles.heroTitleRow}>
+                  <Text
+                    style={[styles.heroName, { color: t.colors.textPrimary }]}
+                    numberOfLines={1}
+                  >
+                    {brandName || 'FlowHRMS Workspace'}
+                  </Text>
+                  <View
+                    style={[
+                      styles.planBadge,
+                      {
+                        backgroundColor:
+                          plan === 'PAID' ? '#DCFCE7' : t.colors.brandPrimarySubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.planBadgeText,
+                        {
+                          color:
+                            plan === 'PAID' ? '#166534' : t.colors.brandPrimary,
+                        },
+                      ]}
+                    >
+                      {plan}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={[styles.heroSlug, { color: t.colors.textTertiary }]}>
+                  workspace: {slug}.flowhrms.internal
+                </Text>
+              </View>
             </View>
 
-            <View style={styles.formGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                BRAND / TRADE NAME
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                value={brandName}
-                onChangeText={setBrandName}
-              />
-            </View>
-
-            <View style={styles.formGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                GSTIN / REGISTRATION NUMBER
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                value={gstin}
-                onChangeText={setGstin}
-              />
-            </View>
-
-            <View style={styles.formGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                OFFICIAL WORK EMAIL
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                keyboardType="email-address"
-                value={officialEmail}
-                onChangeText={setOfficialEmail}
-              />
-            </View>
-
-            <View style={styles.formGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                OFFICIAL PHONE
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                keyboardType="phone-pad"
-                value={officialPhone}
-                onChangeText={setOfficialPhone}
-              />
-            </View>
-
-            <View style={styles.formGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                REGISTERED OFFICE ADDRESS
-              </Text>
-              <TextInput
-                style={[
-                  styles.inputMultiline,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                multiline
-                numberOfLines={2}
-                value={address}
-                onChangeText={setAddress}
-              />
-            </View>
-          </View>
-        </Card>
-
-        {/* Section 2: Logo and Brand Look */}
-        <Card style={styles.cardSpacing}>
-          <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-            Your logo and look
-          </Text>
-          <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
-            Visible across employee mobile screens, ID cards and downloaded PDFs.
-          </Text>
-
-          <View style={styles.logoRow}>
+            {/* Quick Metrics */}
             <View
               style={[
-                styles.logoBox,
+                styles.heroMetrics,
+                { borderTopColor: t.colors.borderSubtle },
+              ]}
+            >
+              <View style={styles.metricItem}>
+                <Users size={14} color={t.colors.textSecondary} />
+                <Text style={[styles.metricLabel, { color: t.colors.textSecondary }]}>
+                  <Text style={[styles.metricValue, { color: t.colors.textPrimary }]}>
+                    {peopleCount}
+                  </Text>{' '}
+                  People
+                </Text>
+              </View>
+
+              <View style={[styles.metricDivider, { backgroundColor: t.colors.borderSubtle }]} />
+
+              <View style={styles.metricItem}>
+                <MapPin size={14} color={t.colors.textSecondary} />
+                <Text style={[styles.metricLabel, { color: t.colors.textSecondary }]}>
+                  <Text style={[styles.metricValue, { color: t.colors.textPrimary }]}>
+                    {locationCount}
+                  </Text>{' '}
+                  Locations
+                </Text>
+              </View>
+
+              <View style={[styles.metricDivider, { backgroundColor: t.colors.borderSubtle }]} />
+
+              <View style={styles.metricItem}>
+                <Clock size={14} color={t.colors.textSecondary} />
+                <Text
+                  style={[styles.metricLabel, { color: t.colors.textSecondary }]}
+                  numberOfLines={1}
+                >
+                  {timezone.split('/')[1] || timezone}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Section 1: Brand & Profile Identity */}
+          <Card style={styles.cardSpacing}>
+            <View style={styles.sectionHeader}>
+              <View
+                style={[
+                  styles.sectionIconBadge,
+                  { backgroundColor: t.colors.brandPrimarySubtle },
+                ]}
+              >
+                <Building2 size={16} color={t.colors.brandPrimary} />
+              </View>
+              <View style={styles.sectionHeaderText}>
+                <Text style={[styles.sectionTitle, { color: t.colors.textPrimary }]}>
+                  Brand &amp; Profile Identity
+                </Text>
+                <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
+                  Visible across employee mobile screens, ID cards and downloaded PDFs.
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.formFields}>
+              <View style={styles.formGroup}>
+                <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                  BRAND / TRADE NAME *
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                      color: t.colors.textPrimary,
+                    },
+                  ]}
+                  value={brandName}
+                  onChangeText={setBrandName}
+                  placeholder="e.g. Acme Corp"
+                  placeholderTextColor={t.colors.textTertiary}
+                />
+              </View>
+
+              <View style={styles.formGroup}>
+                <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                  LEGAL ENTITY NAME (FOR PAYROLL &amp; INVOICES)
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                      color: t.colors.textPrimary,
+                    },
+                  ]}
+                  value={legalName}
+                  onChangeText={setLegalName}
+                  placeholder="e.g. Acme Technologies Private Limited"
+                  placeholderTextColor={t.colors.textTertiary}
+                />
+              </View>
+
+              <View style={styles.twoColumnRow}>
+                <View style={[styles.formGroup, styles.flex1]}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                    INDUSTRY SECTOR
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: t.colors.surfaceDefault,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={industry}
+                    onChangeText={setIndustry}
+                    placeholder="e.g. Logistics & Trade"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+
+                <View style={[styles.formGroup, styles.flex1]}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                    DEFAULT TIMEZONE
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: t.colors.surfaceDefault,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={timezone}
+                    onChangeText={setTimezone}
+                    placeholder="Asia/Kolkata"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+              </View>
+            </View>
+          </Card>
+
+          {/* Section 2: Statutory & Registered Office */}
+          <Card style={styles.cardSpacing}>
+            <View style={styles.sectionHeader}>
+              <View
+                style={[
+                  styles.sectionIconBadge,
+                  { backgroundColor: t.colors.brandPrimarySubtle },
+                ]}
+              >
+                <FileText size={16} color={t.colors.brandPrimary} />
+              </View>
+              <View style={styles.sectionHeaderText}>
+                <Text style={[styles.sectionTitle, { color: t.colors.textPrimary }]}>
+                  Statutory &amp; Registered Office
+                </Text>
+                <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
+                  Official details used on payslips, tax registers and compliance filings.
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.formFields}>
+              <View style={styles.formGroup}>
+                <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                  GSTIN / REGISTRATION NUMBER
+                </Text>
+                <TextInput
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                      color: t.colors.textPrimary,
+                    },
+                  ]}
+                  value={gstin}
+                  onChangeText={(val) => setGstin(val.toUpperCase())}
+                  placeholder="e.g. 07AAAAA0000A1Z5"
+                  placeholderTextColor={t.colors.textTertiary}
+                  autoCapitalize="characters"
+                  maxLength={15}
+                />
+              </View>
+
+              <View style={styles.formGroup}>
+                <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                  REGISTERED STREET ADDRESS
+                </Text>
+                <TextInput
+                  style={[
+                    styles.inputMultiline,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                      color: t.colors.textPrimary,
+                    },
+                  ]}
+                  multiline
+                  numberOfLines={2}
+                  value={address}
+                  onChangeText={setAddress}
+                  placeholder="e.g. Plot 42, Sitapura Industrial Area, Tonk Road"
+                  placeholderTextColor={t.colors.textTertiary}
+                />
+              </View>
+
+              <View style={styles.twoColumnRow}>
+                <View style={[styles.formGroup, styles.flex1]}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                    CITY
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: t.colors.surfaceDefault,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={city}
+                    onChangeText={setCity}
+                    placeholder="e.g. Jaipur"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+
+                <View style={[styles.formGroup, styles.flex1]}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                    STATE / PROVINCE
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: t.colors.surfaceDefault,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={state}
+                    onChangeText={setState}
+                    placeholder="e.g. Rajasthan"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.twoColumnRow}>
+                <View style={[styles.formGroup, styles.flex1]}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                    POSTAL PIN CODE
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: t.colors.surfaceDefault,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    keyboardType="numeric"
+                    value={pincode}
+                    onChangeText={setPincode}
+                    placeholder="e.g. 302022"
+                    placeholderTextColor={t.colors.textTertiary}
+                    maxLength={10}
+                  />
+                </View>
+
+                <View style={[styles.formGroup, styles.flex1]}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                    COUNTRY
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: t.colors.surfaceDefault,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={country}
+                    onChangeText={setCountry}
+                    placeholder="India"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+              </View>
+            </View>
+          </Card>
+
+          {/* Section 3: Branding & App Experience */}
+          <Card style={styles.cardSpacing}>
+            <View style={styles.sectionHeader}>
+              <View
+                style={[
+                  styles.sectionIconBadge,
+                  { backgroundColor: t.colors.brandPrimarySubtle },
+                ]}
+              >
+                <Sparkles size={16} color={t.colors.brandPrimary} />
+              </View>
+              <View style={styles.sectionHeaderText}>
+                <Text style={[styles.sectionTitle, { color: t.colors.textPrimary }]}>
+                  Look &amp; App Startup
+                </Text>
+                <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
+                  Configure startup animation and company branding.
+                </Text>
+              </View>
+            </View>
+
+            {/* Logo Row */}
+            <View
+              style={[
+                styles.logoCard,
                 {
-                  backgroundColor: t.colors.brandPrimary,
-                  borderColor: t.colors.borderDefault,
+                  backgroundColor: t.colors.surfaceCanvasWarm,
+                  borderColor: t.colors.borderSubtle,
                 },
               ]}
             >
-              <Building size={32} color="#FFFFFF" />
-            </View>
-            <View style={styles.logoInfo}>
-              <Text style={[styles.logoTitle, { color: t.colors.textPrimary }]}>
-                Company Logo
-              </Text>
-              <Text style={[t.typography.caption, { color: t.colors.textTertiary, marginTop: 2 }]}>
-                PNG, SVG or JPG • 512×512 recommended
-              </Text>
-              <TouchableOpacity
+              <View
                 style={[
-                  styles.changeLogoBtn,
+                  styles.logoBox,
                   {
-                    backgroundColor: t.colors.surfaceCanvas,
+                    backgroundColor: t.colors.brandPrimary,
                     borderColor: t.colors.borderDefault,
                   },
                 ]}
-                onPress={() => Alert.alert('Upload Logo', 'Select image from device storage.')}
               >
-                <Upload size={13} color={t.colors.brandPrimary} />
-                <Text style={[styles.changeLogoText, { color: t.colors.brandPrimary }]}>
-                  Upload new logo
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Card>
+                <Building2 size={28} color="#FFFFFF" />
+              </View>
 
-        {/* Section 3: Opening Animation & Tagline */}
-        <Card style={styles.cardSpacing}>
-          <View style={styles.toggleHeader}>
-            <View style={styles.toggleHeaderLeft}>
-              <Sparkles size={18} color={t.colors.brandPrimary} />
-              <View>
+              <View style={styles.logoInfo}>
+                <Text style={[styles.logoTitle, { color: t.colors.textPrimary }]}>
+                  Company Logo
+                </Text>
+                <Text
+                  style={[
+                    styles.logoCaption,
+                    { color: t.colors.textTertiary },
+                  ]}
+                >
+                  PNG, SVG or JPG • 512×512 recommended
+                </Text>
+                <TouchableOpacity
+                  style={[
+                    styles.changeLogoBtn,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                    },
+                  ]}
+                  onPress={() =>
+                    Alert.alert(
+                      'Company Logo',
+                      'To update the official logo, upload a PNG/JPG in the Web Admin Console (Settings > Branding) for auto-cropping and cloud sync.'
+                    )
+                  }
+                >
+                  <Upload size={13} color={t.colors.brandPrimary} />
+                  <Text
+                    style={[styles.changeLogoText, { color: t.colors.brandPrimary }]}
+                  >
+                    Change Logo
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Opening Animation Switch */}
+            <View
+              style={[
+                styles.toggleContainer,
+                { borderTopColor: t.colors.borderSubtle },
+              ]}
+            >
+              <View style={styles.toggleLeft}>
                 <Text style={[styles.toggleTitle, { color: t.colors.textPrimary }]}>
-                  Opening animation • Optional
+                  Opening Splash Animation
                 </Text>
                 <Text style={[styles.toggleDesc, { color: t.colors.textSecondary }]}>
-                  Display custom brand splash animation on app startup
+                  Play custom 2-4s brand splash video when staff opens the app.
                 </Text>
               </View>
-            </View>
-            <Switch
-              value={showAnimation}
-              onValueChange={setShowAnimation}
-              trackColor={{ false: '#E2E8F0', true: t.colors.brandPrimary }}
-              thumbColor="#FFFFFF"
-            />
-          </View>
-
-          {showAnimation && (
-            <View style={[styles.taglineBox, { borderTopColor: t.colors.borderSubtle }]}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                CUSTOM BRAND TAGLINE
-              </Text>
-              <TextInput
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                value={brandTagline}
-                onChangeText={setBrandTagline}
+              <Switch
+                value={showAnimation}
+                onValueChange={setShowAnimation}
+                trackColor={{ false: '#E2E8F0', true: t.colors.brandPrimary }}
+                thumbColor="#FFFFFF"
               />
             </View>
-          )}
-        </Card>
+          </Card>
 
-        {/* Section 4: ID Cards Navigation */}
-        <Card style={styles.cardSpacing}>
-          <TouchableOpacity
-            style={styles.navRow}
-            onPress={() => router.push('/id-card' as any)}
-          >
-            <View style={styles.navRowLeft}>
-              <View
-                style={[
-                  styles.navIconBox,
-                  { backgroundColor: t.colors.brandPrimarySubtle },
-                ]}
-              >
-                <CreditCard size={18} color={t.colors.brandPrimary} />
-              </View>
-              <View>
-                <Text style={[styles.navTitle, { color: t.colors.textPrimary }]}>
-                  ID Cards & Digital Badges
-                </Text>
-                <Text style={[styles.navSubtitle, { color: t.colors.textSecondary }]}>
-                  Customize layout, styling and QR verification code
-                </Text>
-              </View>
-            </View>
-            <ChevronRight size={18} color={t.colors.textTertiary} />
-          </TouchableOpacity>
-        </Card>
+          {/* Section 4: Related Administration Links */}
+          <Card style={styles.cardSpacing}>
+            <Text
+              style={[
+                styles.linksSectionHeader,
+                { color: t.colors.textSecondary },
+              ]}
+            >
+              CONNECTED WORKFORCE SETTINGS
+            </Text>
 
-        {/* Section 5: Data & Privacy */}
-        <Card style={styles.cardSpacing}>
-          <TouchableOpacity
-            style={styles.navRow}
-            onPress={() => router.push('/consent')}
-          >
-            <View style={styles.navRowLeft}>
-              <View
+            <View style={styles.linksList}>
+              <TouchableOpacity
                 style={[
-                  styles.navIconBox,
-                  { backgroundColor: t.colors.brandPrimarySubtle },
+                  styles.navLinkItem,
+                  { borderBottomColor: t.colors.borderSubtle },
                 ]}
+                onPress={() => router.push('/id-card' as any)}
               >
-                <ShieldCheck size={18} color={t.colors.brandPrimary} />
-              </View>
-              <View>
-                <Text style={[styles.navTitle, { color: t.colors.textPrimary }]}>
-                  Data & Privacy Compliance
-                </Text>
-                <Text style={[styles.navSubtitle, { color: t.colors.textSecondary }]}>
-                  Consent Version 1.0 (DPDP Act 2023 compliant)
-                </Text>
-              </View>
+                <View style={styles.navLinkLeft}>
+                  <View
+                    style={[
+                      styles.navLinkIconBox,
+                      { backgroundColor: t.colors.brandPrimarySubtle },
+                    ]}
+                  >
+                    <CreditCard size={16} color={t.colors.brandPrimary} />
+                  </View>
+                  <View>
+                    <Text
+                      style={[styles.navLinkTitle, { color: t.colors.textPrimary }]}
+                    >
+                      ID Cards &amp; Digital Badges
+                    </Text>
+                    <Text
+                      style={[
+                        styles.navLinkSubtitle,
+                        { color: t.colors.textSecondary },
+                      ]}
+                    >
+                      Layout design, photo cropping &amp; QR verification
+                    </Text>
+                  </View>
+                </View>
+                <ChevronRight size={18} color={t.colors.textTertiary} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.navLinkItem,
+                  { borderBottomColor: t.colors.borderSubtle },
+                ]}
+                onPress={() => router.push('/attendance-rules' as any)}
+              >
+                <View style={styles.navLinkLeft}>
+                  <View
+                    style={[
+                      styles.navLinkIconBox,
+                      { backgroundColor: t.colors.brandPrimarySubtle },
+                    ]}
+                  >
+                    <Clock size={16} color={t.colors.brandPrimary} />
+                  </View>
+                  <View>
+                    <Text
+                      style={[styles.navLinkTitle, { color: t.colors.textPrimary }]}
+                    >
+                      Attendance &amp; Shift Rules
+                    </Text>
+                    <Text
+                      style={[
+                        styles.navLinkSubtitle,
+                        { color: t.colors.textSecondary },
+                      ]}
+                    >
+                      Geofence bounds, grace periods &amp; shifts
+                    </Text>
+                  </View>
+                </View>
+                <ChevronRight size={18} color={t.colors.textTertiary} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.navLinkItem,
+                  { borderBottomColor: t.colors.borderSubtle },
+                ]}
+                onPress={() => router.push('/departments' as any)}
+              >
+                <View style={styles.navLinkLeft}>
+                  <View
+                    style={[
+                      styles.navLinkIconBox,
+                      { backgroundColor: t.colors.brandPrimarySubtle },
+                    ]}
+                  >
+                    <Layers size={16} color={t.colors.brandPrimary} />
+                  </View>
+                  <View>
+                    <Text
+                      style={[styles.navLinkTitle, { color: t.colors.textPrimary }]}
+                    >
+                      Departments &amp; Units
+                    </Text>
+                    <Text
+                      style={[
+                        styles.navLinkSubtitle,
+                        { color: t.colors.textSecondary },
+                      ]}
+                    >
+                      Organizational hierarchy and unit leads
+                    </Text>
+                  </View>
+                </View>
+                <ChevronRight size={18} color={t.colors.textTertiary} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.navLinkItem}
+                onPress={() => router.push('/consent')}
+              >
+                <View style={styles.navLinkLeft}>
+                  <View
+                    style={[
+                      styles.navLinkIconBox,
+                      { backgroundColor: t.colors.brandPrimarySubtle },
+                    ]}
+                  >
+                    <ShieldCheck size={16} color={t.colors.brandPrimary} />
+                  </View>
+                  <View>
+                    <Text
+                      style={[styles.navLinkTitle, { color: t.colors.textPrimary }]}
+                    >
+                      Data &amp; Privacy Compliance
+                    </Text>
+                    <Text
+                      style={[
+                        styles.navLinkSubtitle,
+                        { color: t.colors.textSecondary },
+                      ]}
+                    >
+                      DPDP Act 2023 compliance &amp; consent policy
+                    </Text>
+                  </View>
+                </View>
+                <ChevronRight size={18} color={t.colors.textTertiary} />
+              </TouchableOpacity>
             </View>
-            <ExternalLink size={16} color={t.colors.textTertiary} />
-          </TouchableOpacity>
-        </Card>
-      </ScrollView>
+          </Card>
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }
@@ -417,7 +885,7 @@ const styles = StyleSheet.create({
   },
   backBtn: {
     padding: 6,
-    marginRight: 8,
+    marginRight: 6,
   },
   headerInfo: {
     flex: 1,
@@ -425,7 +893,7 @@ const styles = StyleSheet.create({
   headerSubtitle: {
     fontSize: 9.5,
     fontWeight: '800',
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
   },
   headerTitle: {
     fontSize: 18,
@@ -436,15 +904,27 @@ const styles = StyleSheet.create({
   saveHeaderBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    gap: 5,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 8,
+    minWidth: 70,
+    justifyContent: 'center',
   },
   saveHeaderBtnText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '700',
+  },
+  loadingContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  loadingText: {
+    fontSize: 13,
+    fontWeight: '500',
   },
   scrollView: {
     flex: 1,
@@ -452,54 +932,161 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     paddingBottom: 40,
+    gap: 16,
+  },
+  heroBanner: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 16,
+    gap: 14,
+  },
+  heroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  heroAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroAvatarText: {
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  heroDetails: {
+    flex: 1,
+    gap: 2,
+  },
+  heroTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  heroName: {
+    fontSize: 16,
+    fontWeight: '800',
+    flex: 1,
+  },
+  planBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  planBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  heroSlug: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  heroMetrics: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    paddingTop: 12,
+  },
+  metricItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    justifyContent: 'center',
+  },
+  metricDivider: {
+    width: 1,
+    height: 16,
+  },
+  metricLabel: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  metricValue: {
+    fontWeight: '800',
   },
   cardSpacing: {
     padding: 16,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
     marginBottom: 16,
   },
+  sectionIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  sectionHeaderText: {
+    flex: 1,
+  },
+  sectionTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
   sectionSubtitle: {
-    fontSize: 12,
+    fontSize: 11.5,
     lineHeight: 16,
-    marginTop: 3,
-    marginBottom: 14,
+    marginTop: 2,
   },
   formFields: {
     gap: 12,
   },
   formGroup: {
-    gap: 4,
+    gap: 5,
+  },
+  twoColumnRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  flex1: {
+    flex: 1,
   },
   fieldLabel: {
     fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
   },
   input: {
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
     fontSize: 13,
   },
   inputMultiline: {
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
     fontSize: 13,
-    minHeight: 56,
+    minHeight: 58,
     textAlignVertical: 'top',
   },
-  logoRow: {
+  logoCard: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    marginTop: 6,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 14,
   },
   logoBox: {
-    width: 64,
-    height: 64,
-    borderRadius: 14,
+    width: 52,
+    height: 52,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -511,32 +1098,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
+  logoCaption: {
+    fontSize: 10.5,
+    marginTop: 2,
+  },
   changeLogoBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: 6,
     borderWidth: 1,
-    marginTop: 8,
+    marginTop: 6,
     alignSelf: 'flex-start',
   },
   changeLogoText: {
-    fontSize: 11.5,
+    fontSize: 11,
     fontWeight: '700',
   },
-  toggleHeader: {
+  toggleContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    borderTopWidth: 1,
+    paddingTop: 12,
   },
-  toggleHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  toggleLeft: {
     flex: 1,
-    paddingRight: 10,
+    paddingRight: 12,
   },
   toggleTitle: {
     fontSize: 13,
@@ -545,37 +1135,44 @@ const styles = StyleSheet.create({
   toggleDesc: {
     fontSize: 11,
     marginTop: 2,
+    lineHeight: 15,
   },
-  taglineBox: {
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    gap: 6,
+  linksSectionHeader: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    marginBottom: 10,
   },
-  navRow: {
+  linksList: {
+    gap: 0,
+  },
+  navLinkItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
   },
-  navRowLeft: {
+  navLinkLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     flex: 1,
+    paddingRight: 10,
   },
-  navIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
+  navLinkIconBox: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  navTitle: {
-    fontSize: 13.5,
+  navLinkTitle: {
+    fontSize: 13,
     fontWeight: '700',
   },
-  navSubtitle: {
-    fontSize: 11,
+  navLinkSubtitle: {
+    fontSize: 10.5,
     marginTop: 1,
   },
 });

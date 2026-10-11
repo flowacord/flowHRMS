@@ -32,6 +32,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { orgService } from '@/lib/api-service';
+import { useAuth } from '@/lib/auth-context';
 
 export interface Department {
   id: string;
@@ -62,6 +63,7 @@ export default function DepartmentsScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user } = useAuth();
 
   const [departments, setDepartments] = useState<Department[]>([]);
   const [candidates, setCandidates] = useState<CandidateHead[]>([]);
@@ -191,7 +193,7 @@ export default function DepartmentsScreen() {
         </TouchableOpacity>
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            ORGANIZATION & WORKFORCE
+            {(user?.tenant?.name || 'ORGANISATION').toUpperCase()} • DEPARTMENTS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Departments & Units

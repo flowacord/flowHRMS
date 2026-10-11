@@ -24,6 +24,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { orgService } from '@/lib/api-service';
+import { useAuth } from '@/lib/auth-context';
 
 export interface PermissionItem {
   id: string;
@@ -56,6 +57,7 @@ export default function AccessLevelsScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user } = useAuth();
 
   const [roles, setRoles] = useState<LiveRole[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -130,7 +132,7 @@ export default function AccessLevelsScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            SECURITY & PERMISSIONS
+            {(user?.tenant?.name || 'SECURITY').toUpperCase()} • ACCESS & PERMISSIONS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Access Levels

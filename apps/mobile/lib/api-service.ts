@@ -459,6 +459,17 @@ export const settingsService = {
     return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to toggle module' };
   },
 
+  async toggleFeature(featureKey: string, enabled: boolean, moduleKey?: string) {
+    const res = await apiClient<any>('/modules', {
+      method: 'PATCH',
+      body: JSON.stringify({ featureKey, enabled, moduleKey }),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to toggle feature' };
+  },
+
   async getCompanySettings() {
     const res = await apiClient<any>('/settings', { method: 'GET' });
     return res.data?.data ?? null;
@@ -555,9 +566,13 @@ export const featureService = {
   async getAuditLogs(category?: string) {
     const res = await apiClient<any>('/audit', {
       method: 'GET',
-      params: { category: category || 'ALL' },
+      params: category && category !== 'all' ? { category } : undefined,
     });
-    return res.data?.data ?? [];
+    return {
+      events: res.data?.data ?? [],
+      categories: res.data?.categories ?? [],
+      totalCount: res.data?.totalCount ?? 0,
+    };
   },
 
   async getAccount() {
@@ -576,3 +591,9 @@ export const featureService = {
     return { ok: false, success: false, error: res.error || res.data?.error || 'Password update failed' };
   },
 };
+
+// 12. Audit & Activity Service
+export const auditService = {
+  getAuditLogs: featureService.getAuditLogs,
+};
+

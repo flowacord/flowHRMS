@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   StyleSheet,
   View,
@@ -12,7 +12,8 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useToast } from '@/components/ui/Toast';
-import { featureService } from '@/lib/api-service';
+import { featureService, settingsService } from '@/lib/api-service';
+import { useAuth } from '@/lib/auth-context';
 import {
   ArrowLeft,
   CreditCard,
@@ -58,6 +59,33 @@ export default function SubscriptionScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user } = useAuth();
+
+  const [companyDetails, setCompanyDetails] = useState<{
+    legalName?: string;
+    brandName?: string;
+    gstin?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    settingsService.getCompanySettings().then((data) => {
+      if (data) {
+        setCompanyDetails(data);
+      }
+    }).catch(() => {});
+  }, []);
+
+  const displayCompanyName =
+    companyDetails?.legalName ||
+    companyDetails?.brandName ||
+    user?.tenant?.name ||
+    'FlowHRMS Workspace';
+  const displayBrandName =
+    companyDetails?.brandName ||
+    user?.tenant?.name ||
+    'MY COMPANY';
+  const displayGstin =
+    companyDetails?.gstin || '';
 
   const [activeTab, setActiveTab] = useState<SubscriptionTab>('plans');
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
@@ -124,7 +152,7 @@ export default function SubscriptionScreen() {
         </TouchableOpacity>
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            FX & FLOAT • BILLING
+            {displayBrandName.toUpperCase()} • BILLING
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Subscription
@@ -567,7 +595,7 @@ export default function SubscriptionScreen() {
                         color: t.colors.textPrimary,
                       },
                     ]}
-                    value="FX & Float Logistics Pvt Ltd"
+                    value={displayCompanyName}
                     editable={false}
                   />
                 </View>
@@ -584,7 +612,7 @@ export default function SubscriptionScreen() {
                         color: t.colors.textPrimary,
                       },
                     ]}
-                    value="07AAAAA0000A1Z5"
+                    value={displayGstin || 'Not provided / Exempt'}
                     editable={false}
                   />
                 </View>
@@ -649,7 +677,7 @@ export default function SubscriptionScreen() {
                 onPress={() =>
                   toast.info(
                     'Export Invoices',
-                    'All PDF receipts sent to operations@fxfloat.com.'
+                    `All PDF receipts sent to ${user?.email || 'your registered billing email'}.`
                   )
                 }
               >

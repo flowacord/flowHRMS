@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   StyleSheet,
   View,
@@ -6,19 +6,22 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Alert,
+  ActivityIndicator,
+  RefreshControl,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
   Shield,
+  ShieldCheck,
   Search,
   Filter,
   Info,
   Clock,
   User,
-  Building,
+  Building2,
   CheckCircle2,
   LogIn,
   LogOut,
@@ -26,124 +29,172 @@ import {
   ToggleRight,
   FileText,
   ChevronDown,
+  Layers,
+  Sparkles,
+  Lock,
+  Cpu,
+  MapPin,
+  RefreshCw,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { StatusChip } from '@/components/ui/StatusChip';
+import { useAuth } from '@/lib/auth-context';
+import { auditService } from '@/lib/api-service';
 
-interface AuditEvent {
+export interface AuditEventItem {
   id: string;
   title: string;
   actor: string;
+  actorEmail?: string | null;
   role: string;
-  timestamp: string;
-  category: 'company' | 'designation' | 'attendance' | 'consent' | 'system';
-  icon: any;
-  tone: 'info' | 'success' | 'warning' | 'neutral';
+  category: string;
+  actionKey: string;
+  entityType?: string;
+  entityId?: string | null;
+  reason?: string | null;
   details: string;
+  before?: any;
+  after?: any;
   metaDiff?: { before?: string; after?: string };
+  metadata?: any;
+  createdAt: string;
 }
 
-/**
- * FlowHRMS - Mobile Activity Log Screen
- * Stitch Screen: FlowHRMS - Mobile Activity Log Screen
- */
+interface CategoryOption {
+  id: string;
+  label: string;
+}
+
 export default function ActivityLogScreen() {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
   const router = useRouter();
+  const { user } = useAuth();
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [events, setEvents] = useState<AuditEventItem[]>([]);
+  const [categories, setCategories] = useState<CategoryOption[]>([
+    { id: 'all', label: 'All' },
+    { id: 'attendance', label: 'Attendance' },
+    { id: 'company', label: 'Company' },
+    { id: 'organization', label: 'Workforce' },
+    { id: 'consent', label: 'Consent' },
+  ]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const categories = [
-    { id: 'all', label: 'All (6)' },
-    { id: 'attendance', label: 'Attendance' },
-    { id: 'designation', label: 'Designation' },
-    { id: 'company', label: 'Company' },
-    { id: 'consent', label: 'Consent' },
-  ];
+  const fetchAuditLogs = useCallback(
+    async (isPull = false) => {
+      if (isPull) {
+        setIsRefreshing(true);
+      } else {
+        setIsLoading(true);
+      }
 
-  const events: AuditEvent[] = [
-    {
-      id: 'evt-1',
-      title: 'Company details changed',
-      actor: 'Rishabh',
-      role: 'Owner',
-      timestamp: 'Today at 09:10',
-      category: 'company',
-      icon: Building,
-      tone: 'info',
-      details: 'Updated official workspace profile and contact details.',
-      metaDiff: { before: 'FX & Float', after: 'FX & Float Logistics' },
+      try {
+        const res = await auditService.getAuditLogs(activeCategory);
+        if (res) {
+          setEvents(res.events || []);
+          if (res.categories && res.categories.length > 0) {
+            setCategories(res.categories);
+          }
+        }
+      } catch (err: unknown) {
+        console.warn('Failed to load audit trail:', err);
+      } finally {
+        setIsLoading(false);
+        setIsRefreshing(false);
+      }
     },
-    {
-      id: 'evt-2',
-      title: 'Designation turned off',
-      actor: 'Super Admin',
-      role: 'Admin',
-      timestamp: 'Yesterday at 16:45',
-      category: 'designation',
-      icon: ToggleLeft,
-      tone: 'warning',
-      details: 'Turned off designation "Viewer". Blocked new user assignment.',
-    },
-    {
-      id: 'evt-3',
-      title: 'Designation turned on',
-      actor: 'Super Admin',
-      role: 'Admin',
-      timestamp: '2 Oct 2026, 11:20',
-      category: 'designation',
-      icon: ToggleRight,
-      tone: 'success',
-      details: 'Enabled designation "Field Executive" with mobile access privileges.',
-    },
-    {
-      id: 'evt-4',
-      title: 'Checked out',
-      actor: 'Manas Mody',
-      role: 'Core Team',
-      timestamp: '3 Oct 2026, 18:32',
-      category: 'attendance',
-      icon: LogOut,
-      tone: 'neutral',
-      details: 'Verified checkout via GPS geofence. Total duration 9h 04m.',
-    },
-    {
-      id: 'evt-5',
-      title: 'Checked in',
-      actor: 'Manas Mody',
-      role: 'Core Team',
-      timestamp: '3 Oct 2026, 09:28',
-      category: 'attendance',
-      icon: LogIn,
-      tone: 'success',
-      details: 'Check-in on time at Main Hub. Accuracy: 8m.',
-    },
-    {
-      id: 'evt-6',
-      title: 'Consent given',
-      actor: 'Rishabh',
-      role: 'Owner',
-      timestamp: '27 Sep 2026, 10:00',
-      category: 'consent',
-      icon: Shield,
-      tone: 'info',
-      details: 'Signed FlowHRMS Terms, Privacy Policy & DPDP Act compliance v1.0.',
-    },
-  ];
+    [activeCategory]
+  );
 
-  const filteredEvents = events.filter((e) => {
-    const matchCat = activeCategory === 'all' || e.category === activeCategory;
-    const matchQuery =
-      e.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      e.actor.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      e.details.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchCat && matchQuery;
-  });
+  useEffect(() => {
+    fetchAuditLogs();
+  }, [fetchAuditLogs]);
+
+  // Client-side search filtering across actor, title, and action details
+  const filteredEvents = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return events.filter((e) => {
+      const matchCat = activeCategory === 'all' || e.category === activeCategory;
+      if (!matchCat) return false;
+      if (!q) return true;
+
+      return (
+        e.title.toLowerCase().includes(q) ||
+        e.actor.toLowerCase().includes(q) ||
+        (e.details && e.details.toLowerCase().includes(q)) ||
+        (e.entityType && e.entityType.toLowerCase().includes(q))
+      );
+    });
+  }, [events, activeCategory, searchQuery]);
+
+  const formatEventDate = (isoStr: string) => {
+    try {
+      const date = new Date(isoStr);
+      if (isNaN(date.getTime())) return isoStr;
+
+      const now = new Date();
+      const isToday =
+        date.getDate() === now.getDate() &&
+        date.getMonth() === now.getMonth() &&
+        date.getFullYear() === now.getFullYear();
+
+      const timeStr = date.toLocaleTimeString('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      });
+
+      if (isToday) {
+        return `Today at ${timeStr}`;
+      }
+
+      const dateStr = date.toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      });
+      return `${dateStr}, ${timeStr}`;
+    } catch {
+      return isoStr;
+    }
+  };
+
+  const getEventIcon = (category: string, actionKey: string) => {
+    const act = actionKey.toLowerCase();
+    if (act.includes('checkin') || act.includes('check_in')) return LogIn;
+    if (act.includes('checkout') || act.includes('check_out')) return LogOut;
+    if (category === 'attendance') return Clock;
+    if (category === 'company') return Building2;
+    if (category === 'organization') return Layers;
+    if (category === 'consent') return ShieldCheck;
+    if (category === 'payroll') return FileText;
+    return Cpu;
+  };
+
+  const getCategoryColor = (category: string) => {
+    switch (category) {
+      case 'attendance':
+        return { bg: '#ECFDF5', fg: '#059669', badgeBg: '#D1FAE5' };
+      case 'company':
+        return { bg: '#EEF2FF', fg: '#4F46E5', badgeBg: '#E0E7FF' };
+      case 'organization':
+        return { bg: '#FFFBEB', fg: '#D97706', badgeBg: '#FEF3C7' };
+      case 'consent':
+        return { bg: '#F0FDF4', fg: '#16A34A', badgeBg: '#DCFCE7' };
+      case 'payroll':
+        return { bg: '#F5F3FF', fg: '#7C3AED', badgeBg: '#EDE9FE' };
+      default:
+        return { bg: '#F1F5F9', fg: '#475569', badgeBg: '#E2E8F0' };
+    }
+  };
 
   return (
     <SafeAreaView
@@ -170,17 +221,19 @@ export default function ActivityLogScreen() {
         >
           <ArrowLeft size={22} color={t.colors.textPrimary} />
         </TouchableOpacity>
+
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            CONFIGURATION / AUDIT LOGS
+            {(user?.tenant?.name || 'ORGANISATION').toUpperCase()} • AUDIT TRAIL
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            Activity log
+            Activity Log
           </Text>
         </View>
-        <View style={styles.liveTag}>
-          <View style={[styles.liveDot, { backgroundColor: t.colors.accentPositive }]} />
-          <Text style={[styles.liveText, { color: t.colors.accentPositive }]}>Live feed</Text>
+
+        <View style={[styles.liveTag, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
+          <View style={[styles.liveDot, { backgroundColor: '#10B981' }]} />
+          <Text style={[styles.liveText, { color: '#059669' }]}>Live Feed</Text>
         </View>
       </View>
 
@@ -188,8 +241,15 @@ export default function ActivityLogScreen() {
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={() => fetchAuditLogs(true)}
+            tintColor={t.colors.brandPrimary}
+          />
+        }
       >
-        {/* Immutability Notice Box */}
+        {/* Immutability & DPDP Compliance Banner */}
         <View
           style={[
             styles.immutableBanner,
@@ -201,14 +261,21 @@ export default function ActivityLogScreen() {
           ]}
         >
           <View style={styles.bannerRow}>
-            <Info size={16} color={t.colors.brandPrimary} style={styles.bannerIcon} />
+            <View
+              style={[
+                styles.bannerIconBox,
+                { backgroundColor: t.colors.brandPrimarySubtle },
+              ]}
+            >
+              <ShieldCheck size={16} color={t.colors.brandPrimary} />
+            </View>
             <View style={styles.bannerText}>
               <Text style={[styles.bannerTitle, { color: t.colors.textPrimary }]}>
-                Audit events are immutable
+                Immutable Compliance Ledger
               </Text>
               <Text style={[styles.bannerDesc, { color: t.colors.textSecondary }]}>
-                Audit events cannot be edited or deleted. Every entry keeps who acted, what
-                changed, when, and the reason given.
+                Under DPDP Act 2023 regulations, system events are append-only. Each entry
+                cryptographically seals who acted, coordinates, and before/after changes.
               </Text>
             </View>
           </View>
@@ -227,18 +294,24 @@ export default function ActivityLogScreen() {
           <Search size={16} color={t.colors.textTertiary} />
           <TextInput
             style={[styles.searchInput, { color: t.colors.textPrimary }]}
-            placeholder="Search events, actors, or records..."
+            placeholder="Search activity, actors, or records..."
             placeholderTextColor={t.colors.textTertiary}
             value={searchQuery}
             onChangeText={setSearchQuery}
           />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Text style={[styles.clearSearch, { color: t.colors.textTertiary }]}>Clear</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
-        {/* Filter Pills */}
+        {/* Dynamic Category Filter Pills */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           style={styles.categoryScroll}
+          contentContainerStyle={styles.categoryScrollContent}
         >
           {categories.map((cat) => {
             const active = activeCategory === cat.id;
@@ -271,85 +344,186 @@ export default function ActivityLogScreen() {
           })}
         </ScrollView>
 
-        {/* Timeline Events List */}
-        <View style={styles.timelineList}>
-          {filteredEvents.map((evt) => {
-            const Icon = evt.icon;
-            const isExpanded = expandedId === evt.id;
-            return (
-              <Card key={evt.id} style={styles.eventCard}>
-                <TouchableOpacity
-                  onPress={() => setExpandedId(isExpanded ? null : evt.id)}
-                  activeOpacity={0.7}
-                >
-                  <View style={styles.eventTop}>
-                    <View style={styles.eventLeft}>
-                      <View
-                        style={[
-                          styles.eventIconBox,
-                          { backgroundColor: t.colors.brandPrimarySubtle },
-                        ]}
-                      >
-                        <Icon size={18} color={t.colors.brandPrimary} />
+        {/* Event List Section */}
+        {isLoading ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color={t.colors.brandPrimary} />
+            <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
+              Syncing live audit events...
+            </Text>
+          </View>
+        ) : filteredEvents.length === 0 ? (
+          <View
+            style={[
+              styles.emptyCard,
+              {
+                backgroundColor: t.colors.surfaceDefault,
+                borderColor: t.colors.borderDefault,
+              },
+            ]}
+          >
+            <Clock size={36} color={t.colors.textTertiary} />
+            <Text style={[styles.emptyTitle, { color: t.colors.textPrimary }]}>
+              No Activity Recorded
+            </Text>
+            <Text style={[styles.emptySubtitle, { color: t.colors.textSecondary }]}>
+              {searchQuery
+                ? `No events match "${searchQuery}". Try adjusting your search query.`
+                : 'No recent events recorded in this category.'}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.timelineList}>
+            {filteredEvents.map((evt) => {
+              const Icon = getEventIcon(evt.category, evt.actionKey);
+              const colors = getCategoryColor(evt.category);
+              const isExpanded = expandedId === evt.id;
+
+              return (
+                <Card key={evt.id} style={styles.eventCard}>
+                  <TouchableOpacity
+                    onPress={() => setExpandedId(isExpanded ? null : evt.id)}
+                    activeOpacity={0.7}
+                  >
+                    <View style={styles.eventTop}>
+                      <View style={styles.eventLeft}>
+                        <View
+                          style={[
+                            styles.eventIconBox,
+                            { backgroundColor: colors.bg, borderColor: colors.badgeBg },
+                          ]}
+                        >
+                          <Icon size={17} color={colors.fg} />
+                        </View>
+
+                        <View style={styles.eventTitles}>
+                          <Text
+                            style={[styles.eventTitle, { color: t.colors.textPrimary }]}
+                            numberOfLines={1}
+                          >
+                            {evt.title}
+                          </Text>
+
+                          <View style={styles.eventActorRow}>
+                            <Text
+                              style={[styles.eventActorText, { color: t.colors.textSecondary }]}
+                              numberOfLines={1}
+                            >
+                              {evt.actor}
+                            </Text>
+
+                            <View
+                              style={[
+                                styles.rolePill,
+                                { backgroundColor: colors.badgeBg },
+                              ]}
+                            >
+                              <Text style={[styles.rolePillText, { color: colors.fg }]}>
+                                {evt.role}
+                              </Text>
+                            </View>
+                          </View>
+                        </View>
                       </View>
-                      <View style={styles.eventTitles}>
-                        <Text style={[styles.eventTitle, { color: t.colors.textPrimary }]}>
-                          {evt.title}
+
+                      <View style={styles.eventRight}>
+                        <Text style={[styles.eventTimeText, { color: t.colors.textTertiary }]}>
+                          {formatEventDate(evt.createdAt)}
                         </Text>
-                        <Text style={[styles.eventMeta, { color: t.colors.textTertiary }]}>
-                          {evt.actor} ({evt.role}) • {evt.timestamp}
-                        </Text>
+                        <ChevronDown
+                          size={15}
+                          color={t.colors.textTertiary}
+                          style={{
+                            transform: [{ rotate: isExpanded ? '180deg' : '0deg' }],
+                            alignSelf: 'flex-end',
+                            marginTop: 4,
+                          }}
+                        />
                       </View>
                     </View>
-                    <ChevronDown
-                      size={16}
-                      color={t.colors.textTertiary}
-                      style={{
-                        transform: [{ rotate: isExpanded ? '180deg' : '0deg' }],
-                      }}
-                    />
-                  </View>
 
-                  <Text
-                    style={[
-                      styles.eventDetails,
-                      { color: t.colors.textSecondary },
-                    ]}
-                  >
-                    {evt.details}
-                  </Text>
-
-                  {/* Expanded Diff Metadata */}
-                  {isExpanded && evt.metaDiff && (
-                    <View
+                    {/* Main Details Sentence */}
+                    <Text
                       style={[
-                        styles.diffBox,
-                        {
-                          backgroundColor: t.colors.surfaceCanvas,
-                          borderColor: t.colors.borderSubtle,
-                        },
+                        styles.eventDetails,
+                        { color: t.colors.textSecondary },
                       ]}
                     >
-                      <Text style={[styles.diffLabel, { color: t.colors.textTertiary }]}>
-                        METADATA DIFF
-                      </Text>
-                      {evt.metaDiff.before && (
-                        <Text style={[styles.diffBefore, { color: t.colors.status.error.fg }]}>
-                          - {evt.metaDiff.before}
-                        </Text>
-                      )}
-                      {evt.metaDiff.after && (
-                        <Text style={[styles.diffAfter, { color: t.colors.status.success.fg }]}>
-                          + {evt.metaDiff.after}
-                        </Text>
-                      )}
-                    </View>
-                  )}
-                </TouchableOpacity>
-              </Card>
-            );
-          })}
-        </View>
+                      {evt.details}
+                    </Text>
+
+                    {/* Collapsible Metadata / Before-After Diff Box */}
+                    {isExpanded && (
+                      <View
+                        style={[
+                          styles.diffBox,
+                          {
+                            backgroundColor: t.colors.surfaceCanvas,
+                            borderColor: t.colors.borderSubtle,
+                          },
+                        ]}
+                      >
+                        <View style={styles.diffHeaderRow}>
+                          <Text style={[styles.diffLabel, { color: t.colors.textTertiary }]}>
+                            SYSTEM EVENT TELEMETRY
+                          </Text>
+                          <Text style={[styles.diffActionKey, { color: t.colors.brandPrimary }]}>
+                            {evt.actionKey}
+                          </Text>
+                        </View>
+
+                        {evt.entityType && (
+                          <Text style={[styles.telemetryRow, { color: t.colors.textSecondary }]}>
+                            <Text style={styles.boldText}>Entity:</Text> {evt.entityType}{' '}
+                            {evt.entityId ? `(#${evt.entityId.slice(0, 8)})` : ''}
+                          </Text>
+                        )}
+
+                        {evt.metaDiff && (
+                          <View style={styles.metaDiffBlock}>
+                            {evt.metaDiff.before && (
+                              <Text style={[styles.diffBefore, { color: t.colors.status.error.fg }]}>
+                                - Prior: {evt.metaDiff.before}
+                              </Text>
+                            )}
+                            {evt.metaDiff.after && (
+                              <Text style={[styles.diffAfter, { color: t.colors.status.success.fg }]}>
+                                + New: {evt.metaDiff.after}
+                              </Text>
+                            )}
+                          </View>
+                        )}
+
+                        {evt.metadata && typeof evt.metadata === 'object' && (
+                          <View style={styles.metadataTagsRow}>
+                            {Object.entries(evt.metadata).map(([k, v]) => (
+                              <View
+                                key={k}
+                                style={[
+                                  styles.metaTagPill,
+                                  { backgroundColor: t.colors.surfaceDefault },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.metaTagText,
+                                    { color: t.colors.textSecondary },
+                                  ]}
+                                >
+                                  {k}: {String(v)}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        )}
+                      </View>
+                    )}
+                  </TouchableOpacity>
+                </Card>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -369,7 +543,7 @@ const styles = StyleSheet.create({
   },
   backBtn: {
     padding: 6,
-    marginRight: 8,
+    marginRight: 6,
   },
   headerInfo: {
     flex: 1,
@@ -377,7 +551,7 @@ const styles = StyleSheet.create({
   headerSubtitle: {
     fontSize: 9.5,
     fontWeight: '800',
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
   },
   headerTitle: {
     fontSize: 18,
@@ -388,11 +562,11 @@ const styles = StyleSheet.create({
   liveTag: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#ECFDF5',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
+    gap: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 4.5,
+    borderRadius: 12,
+    borderWidth: 1,
   },
   liveDot: {
     width: 6,
@@ -409,123 +583,222 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 16,
     paddingBottom: 40,
+    gap: 14,
   },
   immutableBanner: {
-    borderLeftWidth: 4,
+    borderRadius: 10,
     borderWidth: 1,
-    borderRadius: 12,
+    borderLeftWidth: 4,
     padding: 12,
-    marginBottom: 14,
   },
   bannerRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 10,
   },
-  bannerIcon: {
-    marginTop: 2,
+  bannerIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
   },
   bannerText: {
     flex: 1,
   },
   bannerTitle: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '700',
-    marginBottom: 2,
   },
   bannerDesc: {
     fontSize: 11,
     lineHeight: 15,
+    marginTop: 2,
   },
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: 10,
     paddingHorizontal: 12,
-    paddingVertical: 8,
-    marginBottom: 12,
+    paddingVertical: 9,
   },
   searchInput: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 13,
     padding: 0,
   },
-  categoryScroll: {
-    marginBottom: 14,
-  },
-  catPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    marginRight: 8,
-  },
-  catPillText: {
-    fontSize: 12,
+  clearSearch: {
+    fontSize: 11.5,
     fontWeight: '600',
   },
+  categoryScroll: {
+    flexGrow: 0,
+  },
+  categoryScrollContent: {
+    gap: 8,
+    paddingRight: 8,
+  },
+  catPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  catPillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  loadingContainer: {
+    paddingVertical: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  loadingText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+  emptyCard: {
+    padding: 32,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  emptyTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  emptySubtitle: {
+    fontSize: 12,
+    textAlign: 'center',
+    lineHeight: 17,
+    maxWidth: 260,
+  },
   timelineList: {
-    gap: 0,
+    gap: 12,
   },
   eventCard: {
     padding: 14,
-    marginBottom: 10,
+    borderRadius: 12,
   },
   eventTop: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
-    marginBottom: 8,
+    gap: 8,
   },
   eventLeft: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    alignItems: 'flex-start',
+    gap: 12,
     flex: 1,
   },
   eventIconBox: {
     width: 36,
     height: 36,
     borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   eventTitles: {
     flex: 1,
+    gap: 2,
   },
   eventTitle: {
-    fontSize: 13,
+    fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  eventActorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  eventActorText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  rolePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  rolePillText: {
+    fontSize: 9.5,
     fontWeight: '700',
   },
-  eventMeta: {
-    fontSize: 11,
-    marginTop: 1,
+  eventRight: {
+    alignItems: 'flex-end',
+  },
+  eventTimeText: {
+    fontSize: 10.5,
+    fontWeight: '500',
   },
   eventDetails: {
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 16.5,
+    marginTop: 8,
   },
   diffBox: {
-    borderWidth: 1,
-    borderRadius: 8,
-    padding: 10,
     marginTop: 10,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: 6,
+  },
+  diffHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
   },
   diffLabel: {
-    fontSize: 9,
+    fontSize: 9.5,
     fontWeight: '800',
     letterSpacing: 0.5,
-    marginBottom: 4,
+  },
+  diffActionKey: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  telemetryRow: {
+    fontSize: 11,
+  },
+  boldText: {
+    fontWeight: '700',
+  },
+  metaDiffBlock: {
+    gap: 2,
+    marginVertical: 2,
   },
   diffBefore: {
     fontSize: 11,
-    fontFamily: 'monospace',
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   diffAfter: {
     fontSize: 11,
-    fontFamily: 'monospace',
-    marginTop: 2,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  metadataTagsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 5,
+    marginTop: 4,
+  },
+  metaTagPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2.5,
+    borderRadius: 4,
+  },
+  metaTagText: {
+    fontSize: 10,
+    fontWeight: '600',
   },
 });

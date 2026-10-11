@@ -30,6 +30,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { orgService } from '@/lib/api-service';
+import { useAuth } from '@/lib/auth-context';
 
 export interface Role {
   id: string;
@@ -62,6 +63,7 @@ export default function DesignationsScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user } = useAuth();
 
   const [designations, setDesignations] = useState<Designation[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -240,7 +242,7 @@ export default function DesignationsScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            SETTINGS
+            {(user?.tenant?.name || 'WORKFORCE').toUpperCase()} • ROLES & HIERARCHY
           </Text>
           <View style={styles.titleRow}>
             <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
