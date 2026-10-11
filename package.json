@@ -15,6 +15,7 @@
     "dev:mobile": "npm run start --workspace=@flowhrms/mobile",
     "dev:mobile:tunnel": "npm run start --workspace=@flowhrms/mobile -- --tunnel",
     "build:web": "npm run build --workspace=@flowhrms/web",
+    "build:mobile:apk": "npm run build:apk --workspace=@flowhrms/mobile",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",

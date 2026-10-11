@@ -11,11 +11,21 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://hrms.flowacord.com/api/v1",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qmhvwnepdxrfreivevle.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_YUONSne9ATDolT1RZwwNxQ_l0PhoTMI"
       }
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://hrms.flowacord.com/api/v1",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://qmhvwnepdxrfreivevle.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_YUONSne9ATDolT1RZwwNxQ_l0PhoTMI"
       }
     }
   },
