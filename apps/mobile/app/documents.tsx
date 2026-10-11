@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   StyleSheet,
   View,
@@ -8,11 +8,11 @@ import {
   TextInput,
   Alert,
   ActivityIndicator,
+  Modal,
+  RefreshControl,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useToast } from '@/components/ui/Toast';
-import { featureService } from '@/lib/api-service';
 import {
   ArrowLeft,
   ShieldCheck,
@@ -20,132 +20,197 @@ import {
   Paperclip,
   UploadCloud,
   FileText,
-  CheckCircle,
   Lock,
   Trash2,
   Eye,
-  BadgeAlert,
+  X,
+  CheckCircle2,
+  AlertCircle,
+  FileSpreadsheet,
 } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
-import { StatusChip } from '@/components/ui/StatusChip';
+import { useToast } from '@/components/ui/Toast';
+import { featureService } from '@/lib/api-service';
+import { useAuth } from '@/lib/auth-context';
 
-interface DocumentItem {
+export interface DocumentItem {
   id: string;
   name: string;
+  title: string;
   fileName: string;
+  kind: string;
   size: string;
   uploadedAt: string;
-  status: 'verified' | 'pending';
+  uploadedIso?: string;
+  status: 'verified' | 'pending' | 'rejected';
+  verified: boolean;
+  employeeName?: string;
+  employeeCode?: string;
+  mime?: string;
 }
 
-/**
- * FlowHRMS - Mobile Documents Screen (My Documents + Upload Form)
- * Stitch Screens: 21 & 31
- */
+const DOCUMENT_PRESETS = [
+  { label: 'Aadhaar Card', kind: 'National ID' },
+  { label: 'PAN Card', kind: 'Tax ID' },
+  { label: 'Bank Cheque / Statement', kind: 'Bank Proof' },
+  { label: 'Passport', kind: 'Travel ID' },
+  { label: 'Degree Certificate', kind: 'Education' },
+  { label: 'Offer Letter', kind: 'Contract' },
+];
+
 export default function DocumentsScreen() {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const { user } = useAuth();
 
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [docName, setDocName] = useState('ID proof');
+  const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [filterTab, setFilterTab] = useState<'all' | 'verified' | 'pending'>('all');
+
+  // Modal Upload Form State
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [docName, setDocName] = useState('');
+  const [docKind, setDocKind] = useState('National ID');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [selectedMime, setSelectedMime] = useState<string>('application/pdf');
   const [uploading, setUploading] = useState(false);
 
-  const [documents, setDocuments] = useState<DocumentItem[]>([
-    {
-      id: 'doc-1',
-      name: 'Aadhaar Card (National ID)',
-      fileName: 'aadhaar_front_back.pdf',
-      size: '1.2 MB',
-      uploadedAt: '28 Sep 2026',
-      status: 'verified',
+  // Document Detail Preview Modal
+  const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
+
+  const fetchDocuments = useCallback(
+    async (isPull = false) => {
+      if (isPull) setRefreshing(true);
+      else setLoading(true);
+
+      try {
+        const liveDocs = await featureService.getDocuments();
+        setDocuments(liveDocs || []);
+      } catch (err: unknown) {
+        toast.error('Network Error', 'Could not load documents from secure vault.');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
     },
-  ]);
+    [toast]
+  );
+
+  useEffect(() => {
+    fetchDocuments();
+  }, [fetchDocuments]);
 
   const handlePickFile = async () => {
     try {
       const res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: false,
-        quality: 0.8,
+        quality: 0.85,
       });
       if (!res.canceled && res.assets && res.assets[0]) {
-        const uri = res.assets[0].uri;
+        const asset = res.assets[0];
+        const uri = asset.uri;
         const name = uri.split('/').pop() || 'document_scan.jpg';
         setSelectedFileName(name);
+        setSelectedMime(asset.mimeType || 'image/jpeg');
       }
     } catch {
-      setSelectedFileName('id_card_scan.jpg');
+      setSelectedFileName('document_proof.jpg');
+      setSelectedMime('image/jpeg');
     }
+  };
+
+  const handleApplyPreset = (preset: { label: string; kind: string }) => {
+    setDocName(preset.label);
+    setDocKind(preset.kind);
   };
 
   const handleUpload = async () => {
     if (!docName.trim()) {
-      toast.error('Required Field', 'Please enter what this document is.');
+      toast.error('Missing Name', 'Please select or enter the document title.');
       return;
     }
+
     setUploading(true);
     try {
-      const fileName = selectedFileName || 'document_upload.pdf';
+      const fileName = selectedFileName || `${docName.trim().toLowerCase().replace(/\s+/g, '_')}.pdf`;
       const res = await featureService.uploadDocument({
         name: docName.trim(),
+        title: docName.trim(),
+        kind: docKind,
+        type: docKind,
         fileName,
-        size: '1.8 MB',
+        mime: selectedMime,
       });
-      if (res.success) {
-        const newDoc: DocumentItem = res.data || {
-          id: `doc-${Date.now()}`,
-          name: docName.trim(),
-          fileName,
-          size: '1.8 MB',
-          uploadedAt: 'Today',
-          status: 'pending',
-        };
-        setDocuments([newDoc, ...documents]);
-        setShowAddForm(false);
+
+      if (res.success && res.data) {
+        setDocuments((prev) => [res.data, ...prev]);
+        setIsModalOpen(false);
+        setDocName('');
         setSelectedFileName(null);
         toast.success(
           'Document Uploaded',
-          'Your file is encrypted and securely stored in the corporate vault.'
+          'File encrypted with AES-256 and safely stored in vault.'
         );
       } else {
-        toast.error('Upload Failed', res.error || 'Failed to upload document.');
+        toast.error('Upload Failed', res.error || 'Could not upload document.');
       }
-    } catch (e: any) {
-      toast.error('Network Error', 'Could not reach server. Please retry.');
+    } catch {
+      toast.error('Network Error', 'Please check your connection and retry.');
     } finally {
       setUploading(false);
     }
   };
 
-  const handleDelete = (id: string) => {
-    Alert.alert('Delete Document', 'Are you sure you want to remove this document?', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          setDocuments(documents.filter((d) => d.id !== id));
-          toast.info('Document Removed', 'File was deleted from secure vault.');
+  const handleDelete = (id: string, name: string) => {
+    Alert.alert(
+      'Delete Document',
+      `Are you sure you want to permanently remove "${name}" from your vault?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const res = await featureService.deleteDocument(id);
+              if (res.success) {
+                setDocuments((prev) => prev.filter((d) => d.id !== id));
+                toast.success('Document Removed', 'File deleted from encrypted vault.');
+              } else {
+                toast.error('Error', res.error || 'Failed to delete document.');
+              }
+            } catch {
+              toast.error('Network Error', 'Could not delete document.');
+            }
+          },
         },
-      },
-    ]);
+      ]
+    );
   };
+
+  const filteredDocs = useMemo(() => {
+    if (filterTab === 'verified') {
+      return documents.filter((d) => d.status === 'verified');
+    }
+    if (filterTab === 'pending') {
+      return documents.filter((d) => d.status === 'pending');
+    }
+    return documents;
+  }, [documents, filterTab]);
 
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        { backgroundColor: t.colors.surfaceCanvasWarm },
-      ]}
+      style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}
       edges={['top', 'left', 'right']}
     >
-      {/* Header Bar */}
+      {/* 1. Header Bar */}
       <View
         style={[
           styles.headerBar,
@@ -162,117 +227,390 @@ export default function DocumentsScreen() {
         >
           <ArrowLeft size={22} color={t.colors.textPrimary} />
         </TouchableOpacity>
+
         <View style={styles.headerInfo}>
-          <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            FX & Float • Documents
-          </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            My documents
+            Document Vault
+          </Text>
+          <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
+            Corporate KYC & Encrypted Records
           </Text>
         </View>
+
         <TouchableOpacity
-          style={[
-            styles.addToggleBtn,
-            { backgroundColor: t.colors.brandPrimary },
-          ]}
-          onPress={() => setShowAddForm(!showAddForm)}
+          style={[styles.uploadPillBtn, { backgroundColor: t.colors.brandPrimary }]}
+          onPress={() => {
+            setDocName('');
+            setSelectedFileName(null);
+            setIsModalOpen(true);
+          }}
+          activeOpacity={0.85}
         >
-          <Plus size={16} color="#FFFFFF" />
-          <Text style={styles.addToggleText}>
-            {showAddForm ? 'Close' : 'Add'}
-          </Text>
+          <Plus size={15} color="#FFFFFF" strokeWidth={2.5} />
+          <Text style={styles.uploadPillText}>Upload</Text>
         </TouchableOpacity>
       </View>
 
+      {/* 2. Security Trust Banner */}
+      <View
+        style={[
+          styles.trustPillRow,
+          {
+            backgroundColor: t.colors.surfaceDefault,
+            borderBottomColor: t.colors.borderSubtle,
+          },
+        ]}
+      >
+        <View style={styles.trustLeft}>
+          <Lock size={12} color="#059669" />
+          <Text style={[styles.trustText, { color: t.colors.textSecondary }]}>
+            AES-256 Encrypted • Restricted Role Access
+          </Text>
+        </View>
+        <Text style={[styles.vaultCountText, { color: t.colors.brandPrimary }]}>
+          {documents.length} {documents.length === 1 ? 'Record' : 'Records'}
+        </Text>
+      </View>
+
+      {/* 3. Filter Tabs */}
+      <View style={styles.filterTabsRow}>
+        {(
+          [
+            { key: 'all', label: `All (${documents.length})` },
+            {
+              key: 'verified',
+              label: `Verified (${documents.filter((d) => d.status === 'verified').length})`,
+            },
+            {
+              key: 'pending',
+              label: `Under Review (${documents.filter((d) => d.status === 'pending').length})`,
+            },
+          ] as const
+        ).map((tab) => {
+          const active = filterTab === tab.key;
+          return (
+            <TouchableOpacity
+              key={tab.key}
+              style={[
+                styles.tabChip,
+                {
+                  backgroundColor: active
+                    ? t.colors.brandPrimarySubtle
+                    : t.colors.surfaceDefault,
+                  borderColor: active
+                    ? t.colors.brandPrimary
+                    : t.colors.borderDefault,
+                },
+              ]}
+              onPress={() => setFilterTab(tab.key)}
+              activeOpacity={0.7}
+            >
+              <Text
+                style={[
+                  styles.tabChipText,
+                  {
+                    color: active
+                      ? t.colors.brandPrimary
+                      : t.colors.textSecondary,
+                    fontWeight: active ? '700' : '500',
+                  },
+                ]}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+
+      {/* 4. Documents List / Empty State */}
       <ScrollView
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchDocuments(true)}
+            colors={[t.colors.brandPrimary]}
+            tintColor={t.colors.brandPrimary}
+          />
+        }
       >
-        {/* Privacy Banner */}
-        <View
-          style={[
-            styles.privacyBanner,
-            {
-              backgroundColor: t.colors.brandPrimarySubtle,
-              borderColor: t.colors.brandPrimarySubtleActive,
-            },
-          ]}
-        >
-          <ShieldCheck size={18} color={t.colors.brandPrimary} style={styles.privacyIcon} />
-          <Text style={[styles.privacyText, { color: t.colors.textSecondary }]}>
-            Your documents are visible to you, HR and your company owner. They are not shared with
-            other employees.
-          </Text>
-        </View>
+        {loading && !refreshing ? (
+          <View style={styles.centerLoading}>
+            <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+            <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
+              Syncing vault records...
+            </Text>
+          </View>
+        ) : filteredDocs.length === 0 ? (
+          <Card
+            style={[
+              styles.emptyCard,
+              {
+                backgroundColor: t.colors.surfaceDefault,
+                borderColor: t.colors.borderDefault,
+              },
+            ]}
+          >
+            <View style={[styles.emptyIconCircle, { backgroundColor: t.colors.surfaceSunken }]}>
+              <ShieldCheck size={28} color={t.colors.textTertiary} />
+            </View>
+            <Text style={[styles.emptyTitle, { color: t.colors.textPrimary }]}>
+              {filterTab === 'all'
+                ? 'No documents in vault'
+                : `No ${filterTab} documents`}
+            </Text>
+            <Text style={[styles.emptySubtitle, { color: t.colors.textTertiary }]}>
+              Upload your National ID, tax certificates, or degrees for verified employment.
+            </Text>
 
-        {/* Add Document Form (Collapsible/Conditional) */}
-        {showAddForm && (
-          <Card style={styles.formCard}>
-            <View style={styles.formCardHeader}>
+            <TouchableOpacity
+              style={[styles.emptyUploadBtn, { backgroundColor: t.colors.brandPrimary }]}
+              onPress={() => {
+                setDocName('');
+                setSelectedFileName(null);
+                setIsModalOpen(true);
+              }}
+              activeOpacity={0.85}
+            >
+              <Plus size={16} color="#FFFFFF" strokeWidth={2.5} />
+              <Text style={styles.emptyUploadBtnText}>Upload First Document</Text>
+            </TouchableOpacity>
+          </Card>
+        ) : (
+          <View style={styles.cardsContainer}>
+            {filteredDocs.map((doc) => {
+              const isVerified = doc.status === 'verified';
+              return (
+                <Card
+                  key={doc.id}
+                  style={[
+                    styles.docCard,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                    },
+                  ]}
+                >
+                  <View style={styles.docCardMain}>
+                    {/* Document Icon Box */}
+                    <View
+                      style={[
+                        styles.docIconBox,
+                        {
+                          backgroundColor: isVerified ? '#ECFDF5' : '#EEF2FF',
+                        },
+                      ]}
+                    >
+                      <FileText
+                        size={20}
+                        color={isVerified ? '#059669' : t.colors.brandPrimary}
+                        strokeWidth={2}
+                      />
+                    </View>
+
+                    {/* Content Details */}
+                    <View style={styles.docTextWrap}>
+                      <View style={styles.docTitleRow}>
+                        <Text
+                          style={[styles.docTitle, { color: t.colors.textPrimary }]}
+                          numberOfLines={1}
+                        >
+                          {doc.name || doc.title}
+                        </Text>
+                        <View
+                          style={[
+                            styles.statusBadge,
+                            {
+                              backgroundColor: isVerified ? '#ECFDF5' : '#FFFBEB',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.statusBadgeText,
+                              {
+                                color: isVerified ? '#059669' : '#D97706',
+                              },
+                            ]}
+                          >
+                            {isVerified ? 'VERIFIED' : 'UNDER REVIEW'}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <Text
+                        style={[styles.docSubMeta, { color: t.colors.textTertiary }]}
+                        numberOfLines={1}
+                      >
+                        {doc.kind || 'ID Proof'} • {doc.size} • {doc.uploadedAt}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Actions Row */}
+                  <View
+                    style={[
+                      styles.docActionsBar,
+                      { borderTopColor: t.colors.borderSubtle },
+                    ]}
+                  >
+                    <TouchableOpacity
+                      style={styles.actionBtn}
+                      onPress={() => setPreviewDoc(doc)}
+                      activeOpacity={0.7}
+                    >
+                      <Eye size={14} color={t.colors.brandPrimary} />
+                      <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>
+                        View Details
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.actionBtn}
+                      onPress={() => handleDelete(doc.id, doc.name || doc.title)}
+                      activeOpacity={0.7}
+                    >
+                      <Trash2 size={14} color="#EF4444" />
+                      <Text style={[styles.actionBtnText, { color: '#EF4444' }]}>
+                        Delete
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </Card>
+              );
+            })}
+          </View>
+        )}
+      </ScrollView>
+
+      {/* 5. Upload Document Modal Sheet */}
+      <Modal
+        visible={isModalOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: t.colors.surfaceDefault },
+            ]}
+          >
+            {/* Modal Header */}
+            <View
+              style={[
+                styles.modalHeader,
+                { borderBottomColor: t.colors.borderSubtle },
+              ]}
+            >
               <View>
-                <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-                  Add a document
+                <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>
+                  Upload to Vault
                 </Text>
-                <Text style={[t.typography.caption, { color: t.colors.textTertiary, marginTop: 2 }]}>
-                  Photo or PDF • up to 10 MB
+                <Text style={[styles.modalSub, { color: t.colors.textSecondary }]}>
+                  Encrypted corporate employee storage
                 </Text>
               </View>
-              <View style={[styles.newTag, { backgroundColor: t.colors.surfaceSunken }]}>
-                <Text style={[styles.newTagText, { color: t.colors.textSecondary }]}>NEW</Text>
-              </View>
+
+              <TouchableOpacity
+                onPress={() => setIsModalOpen(false)}
+                style={[styles.closeIconBtn, { backgroundColor: t.colors.surfaceSunken }]}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <X size={16} color={t.colors.textSecondary} />
+              </TouchableOpacity>
             </View>
 
-            {/* Field: What is it? */}
-            <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textPrimary }]}>
-                What is it? <Text style={{ color: t.colors.textTertiary }}>• Required</Text>
+            <ScrollView
+              style={styles.modalScroll}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* Quick Preset Chips */}
+              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
+                QUICK SELECT DOCUMENT TYPE
+              </Text>
+              <View style={styles.presetsGrid}>
+                {DOCUMENT_PRESETS.map((preset, idx) => {
+                  const active = docName === preset.label;
+                  return (
+                    <TouchableOpacity
+                      key={idx}
+                      style={[
+                        styles.presetChip,
+                        {
+                          backgroundColor: active
+                            ? t.colors.brandPrimarySubtle
+                            : t.colors.surfaceCanvas,
+                          borderColor: active
+                            ? t.colors.brandPrimary
+                            : t.colors.borderDefault,
+                        },
+                      ]}
+                      onPress={() => handleApplyPreset(preset)}
+                      activeOpacity={0.7}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          {
+                            color: active
+                              ? t.colors.brandPrimary
+                              : t.colors.textPrimary,
+                            fontWeight: active ? '700' : '500',
+                          },
+                        ]}
+                      >
+                        {preset.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* Custom Document Name Field */}
+              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary, marginTop: 14 }]}>
+                DOCUMENT TITLE
               </Text>
               <TextInput
                 style={[
-                  styles.input,
+                  styles.textInput,
                   {
-                    backgroundColor: t.colors.surfaceDefault,
+                    backgroundColor: t.colors.surfaceCanvas,
                     borderColor: t.colors.borderDefault,
                     color: t.colors.textPrimary,
                   },
                 ]}
-                placeholder="e.g. Passport, Tax Certificate, Address proof"
+                placeholder="e.g. Aadhaar Card, Tax Assessment"
                 placeholderTextColor={t.colors.textTertiary}
                 value={docName}
                 onChangeText={setDocName}
               />
-              <Text style={[styles.fieldHint, { color: t.colors.textTertiary }]}>
-                For example: ID proof, address proof, certificate.
-              </Text>
-            </View>
 
-            {/* Field: File Picker */}
-            <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textPrimary }]}>
-                File <Text style={{ color: t.colors.textTertiary }}>• Required</Text>
+              {/* File Attachment Box */}
+              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary, marginTop: 14 }]}>
+                ATTACH FILE
               </Text>
               <TouchableOpacity
                 style={[
-                  styles.filePickerBox,
+                  styles.fileUploadBox,
                   {
-                    borderColor: t.colors.borderDefault,
                     backgroundColor: t.colors.surfaceCanvas,
+                    borderColor: selectedFileName
+                      ? t.colors.brandPrimary
+                      : t.colors.borderDefault,
                   },
                 ]}
                 onPress={handlePickFile}
+                activeOpacity={0.75}
               >
-                <View style={styles.filePickerTop}>
-                  <View
-                    style={[
-                      styles.chooseBtn,
-                      { backgroundColor: t.colors.brandPrimarySubtle },
-                    ]}
-                  >
-                    <Paperclip size={14} color={t.colors.brandPrimary} />
-                    <Text style={[styles.chooseBtnText, { color: t.colors.brandPrimary }]}>
-                      Choose File
-                    </Text>
+                <View style={styles.fileUploadTopRow}>
+                  <View style={[styles.clipIconCircle, { backgroundColor: t.colors.brandPrimarySubtle }]}>
+                    <Paperclip size={15} color={t.colors.brandPrimary} />
                   </View>
                   <Text
                     style={[
@@ -281,163 +619,142 @@ export default function DocumentsScreen() {
                     ]}
                     numberOfLines={1}
                   >
-                    {selectedFileName || 'No file chosen'}
+                    {selectedFileName || 'Select document image or scan'}
                   </Text>
                 </View>
-                <Text style={[styles.fileFormatsText, { color: t.colors.textTertiary }]}>
-                  Supports JPG, PNG, or PDF formats
+                <Text style={[styles.supportedFormatsText, { color: t.colors.textTertiary }]}>
+                  Supported: JPG, PNG, PDF (Up to 10 MB)
                 </Text>
               </TouchableOpacity>
-            </View>
+            </ScrollView>
 
-            {/* Buttons */}
-            <View style={styles.formBtnRow}>
+            {/* Modal Bottom Action */}
+            <View
+              style={[
+                styles.modalFooter,
+                { borderTopColor: t.colors.borderSubtle },
+              ]}
+            >
               <TouchableOpacity
                 style={[
-                  styles.uploadBtn,
-                  { backgroundColor: t.colors.brandPrimary },
+                  styles.cancelModalBtn,
+                  { backgroundColor: t.colors.surfaceSunken },
                 ]}
+                onPress={() => setIsModalOpen(false)}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.cancelModalBtnText, { color: t.colors.textSecondary }]}>
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.submitUploadBtn, { backgroundColor: t.colors.brandPrimary }]}
                 onPress={handleUpload}
                 disabled={uploading}
+                activeOpacity={0.85}
               >
                 {uploading ? (
                   <ActivityIndicator size="small" color="#FFFFFF" />
                 ) : (
                   <>
-                    <UploadCloud size={16} color="#FFFFFF" />
-                    <Text style={styles.uploadBtnText}>Upload</Text>
+                    <UploadCloud size={16} color="#FFFFFF" strokeWidth={2.5} />
+                    <Text style={styles.submitUploadBtnText}>Encrypt & Upload</Text>
                   </>
                 )}
               </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.cancelBtn,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                  },
-                ]}
-                onPress={() => setShowAddForm(false)}
-              >
-                <Text style={[styles.cancelBtnText, { color: t.colors.textSecondary }]}>
-                  Cancel
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </Card>
-        )}
-
-        {/* Document List / Empty State */}
-        {documents.length === 0 ? (
-          <Card style={styles.emptyCard}>
-            <View style={styles.emptyIllustration}>
-              <View style={[styles.bar1, { backgroundColor: '#FDE68A' }]} />
-              <View style={[styles.bar2, { backgroundColor: '#F59E0B' }]} />
-              <View style={[styles.bar3, { backgroundColor: '#B45309' }]} />
-            </View>
-            <Text style={[styles.emptyTitle, { color: t.colors.textPrimary }]}>
-              No documents yet.
-            </Text>
-            <Text style={[styles.emptySubtitle, { color: t.colors.textSecondary }]}>
-              HR may ask you for ID or address proof.
-            </Text>
-            <View
-              style={[
-                styles.vaultBadge,
-                { backgroundColor: t.colors.surfaceSunken },
-              ]}
-            >
-              <Lock size={12} color={t.colors.accentPositive} />
-              <Text style={[styles.vaultText, { color: t.colors.textSecondary }]}>
-                Vault Encrypted (AES-256)
-              </Text>
-            </View>
-          </Card>
-        ) : (
-          <View style={styles.docListSection}>
-            <Text style={[styles.sectionTitle, { color: t.colors.textSecondary }]}>
-              STORED IN ENCRYPTED VAULT ({documents.length})
-            </Text>
-
-            {documents.map((doc) => (
-              <Card key={doc.id} style={styles.docItemCard}>
-                <View style={styles.docItemTop}>
-                  <View style={styles.docItemLeft}>
-                    <View
-                      style={[
-                        styles.docIconBox,
-                        { backgroundColor: t.colors.brandPrimarySubtle },
-                      ]}
-                    >
-                      <FileText size={20} color={t.colors.brandPrimary} />
-                    </View>
-                    <View style={styles.docInfo}>
-                      <Text style={[styles.docName, { color: t.colors.textPrimary }]}>
-                        {doc.name}
-                      </Text>
-                      <Text style={[t.typography.caption, { color: t.colors.textTertiary }]}>
-                        {doc.fileName} • {doc.size} • {doc.uploadedAt}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <StatusChip
-                    status={
-                      doc.status === 'verified'
-                        ? { key: 'verified', label: 'Verified', tone: 'success' }
-                        : { key: 'pending', label: 'Under Review', tone: 'warning' }
-                    }
-                    size="sm"
-                  />
-                </View>
-
-                <View
-                  style={[
-                    styles.docActionsBar,
-                    { borderTopColor: t.colors.borderSubtle },
-                  ]}
-                >
-                  <TouchableOpacity
-                    style={styles.docActionLink}
-                    onPress={() => Alert.alert('Viewing Document', `Opening ${doc.fileName}...`)}
-                  >
-                    <Eye size={14} color={t.colors.brandPrimary} />
-                    <Text style={[styles.docActionText, { color: t.colors.brandPrimary }]}>
-                      View
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.docActionLink}
-                    onPress={() => handleDelete(doc.id)}
-                  >
-                    <Trash2 size={14} color={t.colors.status.error.fg} />
-                    <Text style={[styles.docActionText, { color: t.colors.status.error.fg }]}>
-                      Delete
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </Card>
-            ))}
-
-            <View
-              style={[
-                styles.vaultNoticeCard,
-                {
-                  backgroundColor: t.colors.surfaceDefault,
-                  borderColor: t.colors.borderDefault,
-                },
-              ]}
-            >
-              <Lock size={14} color={t.colors.accentPositive} />
-              <Text style={[styles.vaultNoticeText, { color: t.colors.textTertiary }]}>
-                All uploaded documents are encrypted and accessible strictly per role scope.
-              </Text>
             </View>
           </View>
-        )}
-      </ScrollView>
+        </View>
+      </Modal>
+
+      {/* 6. Document Details Preview Modal */}
+      <Modal
+        visible={Boolean(previewDoc)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewDoc(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.previewCard,
+              { backgroundColor: t.colors.surfaceDefault },
+            ]}
+          >
+            <View
+              style={[
+                styles.modalHeader,
+                { borderBottomColor: t.colors.borderSubtle },
+              ]}
+            >
+              <View style={styles.previewTitleRow}>
+                <View style={[styles.docIconBox, { backgroundColor: '#EEF2FF', width: 34, height: 34 }]}>
+                  <FileText size={18} color={t.colors.brandPrimary} />
+                </View>
+                <View>
+                  <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>
+                    {previewDoc?.name || previewDoc?.title}
+                  </Text>
+                  <Text style={[styles.modalSub, { color: t.colors.textSecondary }]}>
+                    {previewDoc?.kind || 'ID Proof'} • {previewDoc?.size}
+                  </Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                onPress={() => setPreviewDoc(null)}
+                style={[styles.closeIconBtn, { backgroundColor: t.colors.surfaceSunken }]}
+              >
+                <X size={16} color={t.colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.previewBody}>
+              <View style={styles.previewMetaItem}>
+                <Text style={[styles.metaLabel, { color: t.colors.textTertiary }]}>Status</Text>
+                <Text
+                  style={[
+                    styles.metaValue,
+                    { color: previewDoc?.status === 'verified' ? '#059669' : '#D97706' },
+                  ]}
+                >
+                  {previewDoc?.status === 'verified' ? 'Verified by HR' : 'Under Review'}
+                </Text>
+              </View>
+
+              <View style={styles.previewMetaItem}>
+                <Text style={[styles.metaLabel, { color: t.colors.textTertiary }]}>File Name</Text>
+                <Text style={[styles.metaValue, { color: t.colors.textPrimary }]}>
+                  {previewDoc?.fileName}
+                </Text>
+              </View>
+
+              <View style={styles.previewMetaItem}>
+                <Text style={[styles.metaLabel, { color: t.colors.textTertiary }]}>Uploaded On</Text>
+                <Text style={[styles.metaValue, { color: t.colors.textPrimary }]}>
+                  {previewDoc?.uploadedAt}
+                </Text>
+              </View>
+
+              <View style={styles.previewMetaItem}>
+                <Text style={[styles.metaLabel, { color: t.colors.textTertiary }]}>Security</Text>
+                <Text style={[styles.metaValue, { color: t.colors.textPrimary }]}>
+                  AES-256 Bit Encrypted Storage
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.closePreviewBtn, { backgroundColor: t.colors.brandPrimary }]}
+              onPress={() => setPreviewDoc(null)}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.closePreviewBtnText}>Close</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -456,23 +773,21 @@ const styles = StyleSheet.create({
   },
   backBtn: {
     padding: 6,
-    marginRight: 8,
+    marginRight: 6,
   },
   headerInfo: {
     flex: 1,
   },
-  headerSubtitle: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.3,
-  },
   headerTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
-    letterSpacing: -0.3,
+    letterSpacing: -0.2,
+  },
+  headerSubtitle: {
+    fontSize: 11,
     marginTop: 1,
   },
-  addToggleBtn: {
+  uploadPillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
@@ -480,199 +795,120 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 8,
   },
-  addToggleText: {
+  uploadPillText: {
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '700',
+  },
+  trustPillRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+  },
+  trustLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  trustText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  vaultCountText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  filterTabsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+  },
+  tabChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  tabChipText: {
+    fontSize: 11,
   },
   scrollView: {
     flex: 1,
   },
   scrollContent: {
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 4,
     paddingBottom: 40,
   },
-  privacyBanner: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  privacyIcon: {
-    marginTop: 1,
-  },
-  privacyText: {
-    flex: 1,
-    fontSize: 11.5,
-    lineHeight: 16,
-  },
-  formCard: {
-    padding: 16,
-    marginBottom: 16,
-  },
-  formCardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  newTag: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
-  newTagText: {
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  fieldGroup: {
-    marginBottom: 14,
-  },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  input: {
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-  },
-  fieldHint: {
-    fontSize: 11,
-    marginTop: 4,
-  },
-  filePickerBox: {
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderRadius: 10,
-    padding: 12,
-  },
-  filePickerTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 6,
-  },
-  chooseBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  chooseBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  selectedFileText: {
-    flex: 1,
-    fontSize: 12,
-  },
-  fileFormatsText: {
-    fontSize: 10,
-  },
-  formBtnRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 4,
-  },
-  uploadBtn: {
-    flex: 1,
-    flexDirection: 'row',
+  centerLoading: {
+    paddingVertical: 48,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 12,
-    borderRadius: 10,
+    gap: 8,
   },
-  uploadBtnText: {
+  loadingText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  emptyCard: {
+    paddingVertical: 36,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 16,
+    marginTop: 16,
+  },
+  emptyIconCircle: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  emptySubtitle: {
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 4,
+    lineHeight: 18,
+    maxWidth: 260,
+  },
+  emptyUploadBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
+    marginTop: 18,
+  },
+  emptyUploadBtnText: {
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
   },
-  cancelBtn: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  cancelBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  emptyCard: {
-    padding: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 8,
-  },
-  emptyIllustration: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    backgroundColor: '#FEF3C7',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    marginBottom: 12,
-  },
-  bar1: { width: 24, height: 4, borderRadius: 2 },
-  bar2: { width: 32, height: 4, borderRadius: 2 },
-  bar3: { width: 20, height: 4, borderRadius: 2 },
-  emptyTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  emptySubtitle: {
-    fontSize: 12,
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  vaultBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    marginTop: 16,
-  },
-  vaultText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  docListSection: {
-    gap: 8,
-  },
-  sectionTitle: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    marginBottom: 6,
-  },
-  docItemCard: {
-    padding: 14,
-    marginBottom: 10,
-  },
-  docItemTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-  },
-  docItemLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  cardsContainer: {
     gap: 10,
-    flex: 1,
+  },
+  docCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 0,
+    overflow: 'hidden',
+  },
+  docCardMain: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
   },
   docIconBox: {
     width: 38,
@@ -680,43 +916,212 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: 10,
   },
-  docInfo: {
+  docTextWrap: {
     flex: 1,
   },
-  docName: {
-    fontSize: 13,
+  docTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  docTitle: {
+    fontSize: 13.5,
     fontWeight: '700',
+    flex: 1,
+  },
+  statusBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  statusBadgeText: {
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  docSubMeta: {
+    fontSize: 11,
+    marginTop: 2,
   },
   docActionsBar: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 16,
-    paddingTop: 8,
     borderTopWidth: 1,
   },
-  docActionLink: {
+  actionBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 9,
   },
-  docActionText: {
-    fontSize: 12,
+  actionBtnText: {
+    fontSize: 11,
     fontWeight: '600',
   },
-  vaultNoticeCard: {
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '85%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  modalSub: {
+    fontSize: 11,
+    marginTop: 1,
+  },
+  closeIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalScroll: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 20,
+  },
+  fieldLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    marginBottom: 8,
+  },
+  presetsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  presetChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  presetChipText: {
+    fontSize: 11,
+  },
+  textInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+  },
+  fileUploadBox: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+  },
+  fileUploadTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-    marginTop: 4,
   },
-  vaultNoticeText: {
+  clipIconCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectedFileText: {
+    fontSize: 12,
+    fontWeight: '600',
     flex: 1,
-    fontSize: 11,
-    lineHeight: 15,
+  },
+  supportedFormatsText: {
+    fontSize: 10,
+    marginTop: 6,
+  },
+  modalFooter: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderTopWidth: 1,
+  },
+  cancelModalBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelModalBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  submitUploadBtn: {
+    flex: 1.5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 10,
+  },
+  submitUploadBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  previewCard: {
+    margin: 20,
+    borderRadius: 18,
+    padding: 16,
+    alignSelf: 'center',
+    width: '90%',
+  },
+  previewTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  previewBody: {
+    paddingVertical: 12,
+    gap: 8,
+  },
+  previewMetaItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 4,
+  },
+  metaLabel: {
+    fontSize: 12,
+  },
+  metaValue: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  closePreviewBtn: {
+    paddingVertical: 12,
+    borderRadius: 10,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  closePreviewBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

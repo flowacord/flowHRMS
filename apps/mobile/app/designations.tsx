@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   StyleSheet,
   View,
@@ -8,37 +8,54 @@ import {
   TextInput,
   Alert,
   Modal,
+  ActivityIndicator,
+  RefreshControl,
+  Switch,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
-  UserCheck,
   Plus,
   Edit2,
   Power,
   X,
   Check,
-  Shield,
+  Search,
+  Briefcase,
+  HelpCircle,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
-import { StatusChip } from '@/components/ui/StatusChip';
 import { useToast } from '@/components/ui/Toast';
 import { orgService } from '@/lib/api-service';
 
-interface Designation {
+export interface Role {
   id: string;
   name: string;
-  accessLevel: string;
+  key: string;
+  description: string;
+  rank: number;
+}
+
+export interface Designation {
+  id: string;
+  name: string;
+  roleId: string;
+  roleName: string;
+  roleKey: string;
+  roleDescription?: string;
   count: number;
+  headcount: number;
   enabled: boolean;
+  isActive: boolean;
+  createdAt?: string;
 }
 
 /**
- * FlowHRMS - Mobile Designations Screen
- * Stitch Screen: FlowHRMS - Mobile Designations Screen
+ * FlowHRMS - Clean, Uncluttered Designations & Roles Screen
+ * Connected to live PostgreSQL database
  */
 export default function DesignationsScreen() {
   const colorScheme = useColorScheme();
@@ -46,107 +63,164 @@ export default function DesignationsScreen() {
   const router = useRouter();
   const toast = useToast();
 
-  const [designations, setDesignations] = useState<Designation[]>([
-    { id: 'des-1', name: 'Employee', accessLevel: 'Employee access', count: 2, enabled: true },
-    { id: 'des-2', name: 'Team Leader', accessLevel: 'Team Leader access', count: 0, enabled: true },
-    { id: 'des-3', name: 'Manager', accessLevel: 'Manager access', count: 0, enabled: true },
-    { id: 'des-4', name: 'HR', accessLevel: 'HR access', count: 0, enabled: true },
-    { id: 'des-5', name: 'Admin', accessLevel: 'Admin access', count: 0, enabled: true },
-    { id: 'des-6', name: 'Super Admin', accessLevel: 'Super Admin access', count: 1, enabled: true },
-    { id: 'des-7', name: 'Viewer', accessLevel: 'Viewer access', count: 0, enabled: false },
-  ]);
+  const [designations, setDesignations] = useState<Designation[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
 
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [filterTab, setFilterTab] = useState<'all' | 'active' | 'inactive'>('all');
+
+  const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
+  const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formName, setFormName] = useState('');
-  const [formAccess, setFormAccess] = useState('Employee');
+  const [formName, setFormName] = useState<string>('');
+  const [formRoleId, setFormRoleId] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
 
-  const accessOptions = [
-    'Employee',
-    'Team Leader',
-    'Manager',
-    'HR',
-    'Admin',
-    'Super Admin',
-    'Viewer',
-  ];
+  const fetchDesignations = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoading(true);
+
+    try {
+      const res = await orgService.getDesignations();
+      if (res && res.designations) {
+        setDesignations(res.designations);
+        if (res.roles) setRoles(res.roles);
+      } else if (Array.isArray(res)) {
+        setDesignations(res);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load designations';
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    fetchDesignations();
+  }, [fetchDesignations]);
 
   const handleOpenAdd = () => {
     setEditingId(null);
     setFormName('');
-    setFormAccess('Employee');
+    const employeeRole = roles.find((r) => r.key === 'EMPLOYEE');
+    setFormRoleId(employeeRole?.id || roles[0]?.id || '');
     setIsModalOpen(true);
   };
 
   const handleOpenEdit = (d: Designation) => {
     setEditingId(d.id);
     setFormName(d.name);
-    setFormAccess(d.accessLevel.replace(' access', ''));
+    setFormRoleId(d.roleId);
     setIsModalOpen(true);
   };
 
-  const handleToggle = (id: string) => {
-    setDesignations(
-      designations.map((d) => {
-        if (d.id === id) {
-          const next = !d.enabled;
-          toast.info(`Designation "${d.name}" is now ${next ? 'enabled' : 'turned off'}.`);
-          return { ...d, enabled: next };
-        }
-        return d;
-      })
-    );
+  const handleToggle = async (d: Designation) => {
+    const nextActive = !d.enabled;
+
+    if (!nextActive && d.count > 0) {
+      Alert.alert(
+        'Cannot Turn Off',
+        `${d.count} active ${d.count === 1 ? 'employee has' : 'employees have'} this title. Reassign them first.`,
+        [{ text: 'OK', style: 'default' }]
+      );
+      return;
+    }
+
+    try {
+      const res = await orgService.toggleDesignationActive(d.id, nextActive);
+      if (res.ok) {
+        toast.success(`"${d.name}" ${nextActive ? 'activated' : 'deactivated'}.`);
+        setDesignations((prev) =>
+          prev.map((item) =>
+            item.id === d.id ? { ...item, enabled: nextActive, isActive: nextActive } : item
+          )
+        );
+      } else {
+        toast.error(res.error || 'Failed to update status');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error updating designation';
+      toast.error(msg);
+    }
   };
 
   const handleSave = async () => {
-    if (!formName.trim()) {
-      toast.error('Please enter a designation name.');
+    const trimmed = formName.trim();
+    if (!trimmed) {
+      toast.error('Please enter a designation title.');
       return;
     }
-    if (editingId) {
-      setDesignations(
-        designations.map((d) =>
-          d.id === editingId
-            ? {
-                ...d,
-                name: formName.trim(),
-                accessLevel: `${formAccess} access`,
-              }
-            : d
-        )
-      );
-      toast.success(`Designation "${formName.trim()}" updated.`);
-    } else {
-      const newD: Designation = {
-        id: `des-${Date.now()}`,
-        name: formName.trim(),
-        accessLevel: `${formAccess} access`,
-        count: 0,
-        enabled: true,
-      };
-      try {
-        await orgService.createDesignation({
-          title: newD.name,
-          accessLevel: formAccess,
-        });
-      } catch {
-        // Fallback
-      }
-      setDesignations([...designations, newD]);
-      toast.success(`Designation "${newD.name}" added successfully.`);
+    if (!formRoleId) {
+      toast.error('Please select an access level.');
+      return;
     }
-    setIsModalOpen(false);
+
+    setSubmitting(true);
+    try {
+      const res = await orgService.saveDesignation({
+        id: editingId ?? undefined,
+        name: trimmed,
+        roleId: formRoleId,
+      });
+
+      if (res.ok) {
+        toast.success(editingId ? `Designation updated.` : `Designation created.`);
+        setIsModalOpen(false);
+        fetchDesignations();
+      } else {
+        toast.error(res.error || 'Failed to save');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error saving designation';
+      toast.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const filteredDesignations = useMemo(() => {
+    return designations.filter((d) => {
+      const matchesSearch =
+        d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        d.roleName.toLowerCase().includes(searchQuery.toLowerCase());
+      if (!matchesSearch) return false;
+
+      if (filterTab === 'active') return d.enabled;
+      if (filterTab === 'inactive') return !d.enabled;
+      return true;
+    });
+  }, [designations, searchQuery, filterTab]);
+
+  const activeCount = useMemo(() => designations.filter((d) => d.enabled).length, [designations]);
+  const inactiveCount = useMemo(() => designations.filter((d) => !d.enabled).length, [designations]);
+
+  const getRoleBadgeStyle = (key: string) => {
+    switch (key) {
+      case 'OWNER':
+      case 'SUPER_ADMIN':
+        return { bg: '#F3E8FF', fg: '#7E22CE' };
+      case 'ADMIN':
+      case 'HR':
+        return { bg: '#EFF6FF', fg: '#1D4ED8' };
+      case 'MANAGER':
+        return { bg: '#F0FDF4', fg: '#15803D' };
+      case 'TEAM_LEADER':
+        return { bg: '#FFFBEB', fg: '#B45309' };
+      default:
+        return { bg: '#F1F5F9', fg: '#475569' };
+    }
   };
 
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        { backgroundColor: t.colors.surfaceCanvasWarm },
-      ]}
+      style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}
       edges={['top', 'left', 'right']}
     >
-      {/* Header Bar */}
+      {/* Sleek, Clean Header */}
       <View
         style={[
           styles.headerBar,
@@ -163,19 +237,27 @@ export default function DesignationsScreen() {
         >
           <ArrowLeft size={22} color={t.colors.textPrimary} />
         </TouchableOpacity>
+
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            CONFIGURATION • ROLES
+            SETTINGS
           </Text>
-          <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            Designations
-          </Text>
+          <View style={styles.titleRow}>
+            <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
+              Designations & Roles
+            </Text>
+            <TouchableOpacity
+              onPress={() => setIsInfoModalOpen(true)}
+              style={styles.helpIconBtn}
+              accessibilityLabel="Role Info"
+            >
+              <HelpCircle size={15} color={t.colors.textTertiary} />
+            </TouchableOpacity>
+          </View>
         </View>
+
         <TouchableOpacity
-          style={[
-            styles.addHeaderBtn,
-            { backgroundColor: t.colors.brandPrimary },
-          ]}
+          style={[styles.addHeaderBtn, { backgroundColor: t.colors.brandPrimary }]}
           onPress={handleOpenAdd}
         >
           <Plus size={16} color="#FFFFFF" />
@@ -187,92 +269,241 @@ export default function DesignationsScreen() {
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchDesignations(true)}
+            tintColor={t.colors.brandPrimary}
+            colors={[t.colors.brandPrimary]}
+          />
+        }
       >
-        {/* Description Banner */}
-        <View style={styles.descCard}>
-          <Text style={[styles.descText, { color: t.colors.textSecondary }]}>
-            Your job titles — Delivery Executive, Store Manager, Accountant — each with the access
-            it gives in FlowHRMS. Pick one when you add a person; what they can see follows from it.
-          </Text>
+        {/* Search Bar */}
+        <View
+          style={[
+            styles.searchBar,
+            {
+              backgroundColor: t.colors.surfaceDefault,
+              borderColor: t.colors.borderDefault,
+            },
+          ]}
+        >
+          <Search size={15} color={t.colors.textTertiary} style={styles.searchIcon} />
+          <TextInput
+            style={[styles.searchInput, { color: t.colors.textPrimary }]}
+            placeholder="Search designations..."
+            placeholderTextColor={t.colors.textTertiary}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearSearchBtn}>
+              <X size={14} color={t.colors.textSecondary} />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* Minimal Pill Filters */}
+        <View style={styles.filterTabsRow}>
+          <TouchableOpacity
+            style={[
+              styles.filterTab,
+              filterTab === 'all' && [styles.filterTabActive, { backgroundColor: t.colors.brandPrimary }],
+              filterTab !== 'all' && { backgroundColor: t.colors.surfaceDefault },
+            ]}
+            onPress={() => setFilterTab('all')}
+          >
+            <Text
+              style={[
+                styles.filterTabText,
+                { color: filterTab === 'all' ? '#FFFFFF' : t.colors.textSecondary },
+              ]}
+            >
+              All ({designations.length})
+            </Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={[
-              styles.addBtnCta,
-              { backgroundColor: t.colors.brandPrimary },
+              styles.filterTab,
+              filterTab === 'active' && [styles.filterTabActive, { backgroundColor: t.colors.brandPrimary }],
+              filterTab !== 'active' && { backgroundColor: t.colors.surfaceDefault },
             ]}
-            onPress={handleOpenAdd}
+            onPress={() => setFilterTab('active')}
           >
-            <Plus size={16} color="#FFFFFF" />
-            <Text style={styles.addBtnCtaText}>Add a designation</Text>
+            <Text
+              style={[
+                styles.filterTabText,
+                { color: filterTab === 'active' ? '#FFFFFF' : t.colors.textSecondary },
+              ]}
+            >
+              Active ({activeCount})
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.filterTab,
+              filterTab === 'inactive' && [styles.filterTabActive, { backgroundColor: t.colors.brandPrimary }],
+              filterTab !== 'inactive' && { backgroundColor: t.colors.surfaceDefault },
+            ]}
+            onPress={() => setFilterTab('inactive')}
+          >
+            <Text
+              style={[
+                styles.filterTabText,
+                { color: filterTab === 'inactive' ? '#FFFFFF' : t.colors.textSecondary },
+              ]}
+            >
+              Off ({inactiveCount})
+            </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Designation List Card */}
-        <Card style={styles.listCard}>
-          {designations.map((d, index) => (
-            <View
-              key={d.id}
-              style={[
-                styles.itemRow,
-                index < designations.length - 1 && {
-                  borderBottomWidth: 1,
-                  borderBottomColor: t.colors.borderSubtle,
-                },
-                !d.enabled && { opacity: 0.6 },
-              ]}
-            >
-              <View style={styles.itemInfo}>
-                <View style={styles.nameRow}>
-                  <Text style={[styles.itemName, { color: t.colors.textPrimary }]}>
-                    {d.name}
-                  </Text>
-                  {!d.enabled && (
-                    <View style={[styles.offBadge, { backgroundColor: t.colors.surfaceSunken }]}>
-                      <Text style={[styles.offBadgeText, { color: t.colors.textTertiary }]}>
-                        OFF
-                      </Text>
-                    </View>
-                  )}
-                </View>
-                <Text style={[t.typography.caption, { color: t.colors.textTertiary, marginTop: 2 }]}>
-                  {d.accessLevel} • {d.count} people
-                </Text>
-              </View>
-
-              <View style={styles.itemActions}>
-                <TouchableOpacity
+        {/* Loading State */}
+        {loading && !refreshing ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+            <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
+              Loading designations...
+            </Text>
+          </View>
+        ) : filteredDesignations.length === 0 ? (
+          /* Clean Minimal Empty State */
+          <Card style={styles.emptyCard}>
+            <Briefcase size={28} color={t.colors.textTertiary} style={{ marginBottom: 10 }} />
+            <Text style={[styles.emptyHeadline, { color: t.colors.textPrimary }]}>
+              {searchQuery ? 'No matching designations' : 'No designations created'}
+            </Text>
+            <Text style={[styles.emptySub, { color: t.colors.textSecondary }]}>
+              {searchQuery ? 'Try another keyword.' : 'Tap "+ Add" to create your first job title.'}
+            </Text>
+          </Card>
+        ) : (
+          /* Clean, Uncluttered Designation Cards */
+          <View style={styles.listContainer}>
+            {filteredDesignations.map((d) => {
+              const badge = getRoleBadgeStyle(d.roleKey);
+              return (
+                <View
+                  key={d.id}
                   style={[
-                    styles.editBtn,
+                    styles.card,
                     {
                       backgroundColor: t.colors.surfaceDefault,
                       borderColor: t.colors.borderDefault,
                     },
+                    !d.enabled && { opacity: 0.55 },
                   ]}
-                  onPress={() => handleOpenEdit(d)}
                 >
-                  <Text style={[styles.editBtnText, { color: t.colors.textPrimary }]}>Edit</Text>
-                </TouchableOpacity>
+                  {/* Left: Title & Meta */}
+                  <View style={styles.cardLeft}>
+                    <Text
+                      style={[styles.cardTitle, { color: t.colors.textPrimary }]}
+                      numberOfLines={1}
+                    >
+                      {d.name}
+                    </Text>
 
-                <TouchableOpacity
-                  style={styles.toggleBtn}
-                  onPress={() => handleToggle(d.id)}
-                >
-                  <Text
-                    style={[
-                      styles.toggleBtnText,
-                      { color: d.enabled ? t.colors.brandPrimary : t.colors.accentPositive },
-                    ]}
-                  >
-                    {d.enabled ? 'Turn off' : 'Turn on'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          ))}
-        </Card>
+                    <View style={styles.cardMetaRow}>
+                      <View style={[styles.roleBadge, { backgroundColor: badge.bg }]}>
+                        <Text style={[styles.roleBadgeText, { color: badge.fg }]}>
+                          {d.roleName}
+                        </Text>
+                      </View>
+                      <Text style={[styles.dotSeparator, { color: t.colors.textTertiary }]}>•</Text>
+                      <Text style={[styles.memberCount, { color: t.colors.textTertiary }]}>
+                        {d.count} {d.count === 1 ? 'member' : 'members'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Right: Compact Actions (Never breaks or wraps) */}
+                  <View style={styles.cardRight}>
+                    <TouchableOpacity
+                      style={[styles.actionIconBtn, { backgroundColor: t.colors.surfaceCanvas }]}
+                      onPress={() => handleOpenEdit(d)}
+                      accessibilityLabel="Edit designation"
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Edit2 size={15} color={t.colors.textSecondary} />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.toggleBtn,
+                        {
+                          backgroundColor: d.enabled ? '#DCFCE7' : t.colors.surfaceSunken,
+                        },
+                      ]}
+                      onPress={() => handleToggle(d)}
+                      accessibilityLabel="Toggle active"
+                    >
+                      <Power
+                        size={14}
+                        color={d.enabled ? '#16A34A' : t.colors.textTertiary}
+                      />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
 
-      {/* Add / Edit Designation Modal */}
+      {/* Role Architecture Info Modal Sheet */}
+      <Modal
+        visible={isInfoModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIsInfoModalOpen(false)}
+      >
+        <View style={styles.infoModalOverlay}>
+          <View style={[styles.infoModalContent, { backgroundColor: t.colors.surfaceDefault }]}>
+            <View style={styles.infoModalHeader}>
+              <Text style={[styles.infoModalTitle, { color: t.colors.textPrimary }]}>
+                Designations vs. Roles
+              </Text>
+              <TouchableOpacity onPress={() => setIsInfoModalOpen(false)} style={styles.infoCloseBtn}>
+                <X size={20} color={t.colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.infoBody}>
+              <View style={styles.infoRow}>
+                <Text style={[styles.infoRowLabel, { color: t.colors.brandPrimary }]}>Designation</Text>
+                <Text style={[styles.infoRowText, { color: t.colors.textSecondary }]}>
+                  The real-world job title shown on ID cards, payslips, and profiles (e.g. "Senior Field Agent").
+                </Text>
+              </View>
+
+              <View style={styles.infoRow}>
+                <Text style={[styles.infoRowLabel, { color: t.colors.brandPrimary }]}>Role</Text>
+                <Text style={[styles.infoRowText, { color: t.colors.textSecondary }]}>
+                  The permission tier that controls what features, reports, and approvals a user can access.
+                </Text>
+              </View>
+
+              <View style={styles.infoRow}>
+                <Text style={[styles.infoRowLabel, { color: t.colors.brandPrimary }]}>Safety Rule</Text>
+                <Text style={[styles.infoRowText, { color: t.colors.textSecondary }]}>
+                  A designation cannot be turned off if active employees are currently assigned to it.
+                </Text>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.infoGotItBtn, { backgroundColor: t.colors.brandPrimary }]}
+              onPress={() => setIsInfoModalOpen(false)}
+            >
+              <Text style={styles.infoGotItText}>Got it</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Clean Add / Edit Modal Sheet */}
       <Modal
         visible={isModalOpen}
         transparent
@@ -280,31 +511,21 @@ export default function DesignationsScreen() {
         onRequestClose={() => setIsModalOpen(false)}
       >
         <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalSheet,
-              { backgroundColor: t.colors.surfaceDefault },
-            ]}
-          >
+          <View style={[styles.modalSheet, { backgroundColor: t.colors.surfaceDefault }]}>
             <View style={[styles.modalHeader, { borderBottomColor: t.colors.borderSubtle }]}>
-              <View>
-                <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-                  {editingId ? 'Edit Designation' : 'Add Designation'}
-                </Text>
-                <Text style={[t.typography.caption, { color: t.colors.textTertiary, marginTop: 2 }]}>
-                  Set role name and inherited access level
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setIsModalOpen(false)}>
+              <Text style={[styles.modalHeaderTitle, { color: t.colors.textPrimary }]}>
+                {editingId ? 'Edit Designation' : 'Add Designation'}
+              </Text>
+              <TouchableOpacity onPress={() => setIsModalOpen(false)} style={styles.modalCloseBtn}>
                 <X size={20} color={t.colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <View style={styles.modalBody}>
-              {/* Name */}
+            <ScrollView style={styles.modalBody} showsVerticalScrollIndicator={false}>
+              {/* Job Title Input */}
               <View style={styles.modalField}>
                 <Text style={[styles.modalLabel, { color: t.colors.textPrimary }]}>
-                  Designation Title <Text style={{ color: t.colors.status.error.fg }}>*</Text>
+                  Job Title
                 </Text>
                 <TextInput
                   style={[
@@ -312,28 +533,31 @@ export default function DesignationsScreen() {
                     {
                       borderColor: t.colors.borderDefault,
                       color: t.colors.textPrimary,
+                      backgroundColor: t.colors.surfaceCanvas,
                     },
                   ]}
-                  placeholder="e.g. Senior Delivery Partner, Field Executive"
+                  placeholder="e.g. Operations Lead, Delivery Partner"
                   placeholderTextColor={t.colors.textTertiary}
                   value={formName}
                   onChangeText={setFormName}
+                  autoFocus
                 />
               </View>
 
-              {/* Inherited Access Level */}
+              {/* Inherited Role Picker */}
               <View style={styles.modalField}>
                 <Text style={[styles.modalLabel, { color: t.colors.textPrimary }]}>
-                  Inherited Access Level
+                  Access Level Role
                 </Text>
-                <ScrollView style={styles.accessListScroll}>
-                  {accessOptions.map((opt) => {
-                    const isSelected = formAccess === opt;
+                <View style={styles.roleGrid}>
+                  {roles.map((role) => {
+                    const isSelected = formRoleId === role.id;
+                    const badge = getRoleBadgeStyle(role.key);
                     return (
                       <TouchableOpacity
-                        key={opt}
+                        key={role.id}
                         style={[
-                          styles.accessOption,
+                          styles.roleChip,
                           {
                             backgroundColor: isSelected
                               ? t.colors.brandPrimarySubtle
@@ -343,43 +567,61 @@ export default function DesignationsScreen() {
                               : t.colors.borderDefault,
                           },
                         ]}
-                        onPress={() => setFormAccess(opt)}
+                        onPress={() => setFormRoleId(role.id)}
                       >
-                        <Text
-                          style={[
-                            styles.accessOptionText,
-                            {
-                              color: isSelected
-                                ? t.colors.brandPrimary
-                                : t.colors.textPrimary,
-                            },
-                          ]}
-                        >
-                          {opt} Access
-                        </Text>
+                        <View style={styles.roleChipContent}>
+                          <Text
+                            style={[
+                              styles.roleChipTitle,
+                              {
+                                color: isSelected
+                                  ? t.colors.brandPrimary
+                                  : t.colors.textPrimary,
+                                fontWeight: isSelected ? '700' : '600',
+                              },
+                            ]}
+                          >
+                            {role.name}
+                          </Text>
+                          {role.description ? (
+                            <Text
+                              style={[styles.roleChipDesc, { color: t.colors.textTertiary }]}
+                              numberOfLines={1}
+                            >
+                              {role.description}
+                            </Text>
+                          ) : null}
+                        </View>
                         {isSelected && <Check size={14} color={t.colors.brandPrimary} />}
                       </TouchableOpacity>
                     );
                   })}
-                </ScrollView>
+                </View>
               </View>
 
-              {/* Actions */}
+              {/* Buttons */}
               <View style={styles.modalBtnRow}>
                 <TouchableOpacity
                   style={[
                     styles.saveBtn,
-                    { backgroundColor: t.colors.brandPrimary },
+                    {
+                      backgroundColor: t.colors.brandPrimary,
+                      opacity: submitting ? 0.7 : 1,
+                    },
                   ]}
                   onPress={handleSave}
+                  disabled={submitting}
                 >
-                  <Text style={styles.saveBtnText}>Save Designation</Text>
+                  {submitting ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.saveBtnText}>
+                      {editingId ? 'Save Changes' : 'Create Designation'}
+                    </Text>
+                  )}
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={[
-                    styles.cancelBtn,
-                    { borderColor: t.colors.borderDefault },
-                  ]}
+                  style={[styles.cancelBtn, { borderColor: t.colors.borderDefault }]}
                   onPress={() => setIsModalOpen(false)}
                 >
                   <Text style={[styles.cancelBtnText, { color: t.colors.textSecondary }]}>
@@ -387,7 +629,7 @@ export default function DesignationsScreen() {
                   </Text>
                 </TouchableOpacity>
               </View>
-            </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -419,11 +661,19 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.5,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 1,
+  },
   headerTitle: {
     fontSize: 18,
     fontWeight: '800',
     letterSpacing: -0.3,
-    marginTop: 1,
+  },
+  helpIconBtn: {
+    padding: 2,
   },
   addHeaderBtn: {
     flexDirection: 'row',
@@ -435,7 +685,7 @@ const styles = StyleSheet.create({
   },
   addHeaderBtnText: {
     color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '700',
   },
   scrollView: {
@@ -443,146 +693,255 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 16,
-    paddingBottom: 40,
+    paddingBottom: 36,
   },
-  descCard: {
-    marginBottom: 16,
-  },
-  descText: {
-    fontSize: 12,
-    lineHeight: 17,
-    marginBottom: 14,
-  },
-  addBtnCta: {
+  searchBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 11,
+    borderWidth: 1,
     borderRadius: 10,
+    paddingHorizontal: 12,
+    height: 40,
+    marginBottom: 10,
   },
-  addBtnCtaText: {
+  searchIcon: {
+    marginRight: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+  },
+  clearSearchBtn: {
+    padding: 4,
+  },
+  filterTabsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  filterTab: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 16,
+  },
+  filterTabActive: {
+    borderWidth: 0,
+  },
+  filterTabText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  loadingContainer: {
+    paddingVertical: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  loadingText: {
+    fontSize: 13,
+  },
+  emptyCard: {
+    padding: 24,
+    alignItems: 'center',
+    borderRadius: 14,
+  },
+  emptyHeadline: {
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  emptySub: {
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  listContainer: {
+    gap: 8,
+  },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  cardLeft: {
+    flex: 1,
+    marginRight: 12,
+  },
+  cardTitle: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  cardMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 5,
+  },
+  roleBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  roleBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  dotSeparator: {
+    fontSize: 12,
+  },
+  memberCount: {
+    fontSize: 11,
+  },
+  cardRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  actionIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toggleBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  infoModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  infoModalContent: {
+    width: '100%',
+    borderRadius: 16,
+    padding: 20,
+  },
+  infoModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+  },
+  infoModalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  infoCloseBtn: {
+    padding: 4,
+  },
+  infoBody: {
+    gap: 12,
+    marginBottom: 18,
+  },
+  infoRow: {
+    gap: 2,
+  },
+  infoRowLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  infoRowText: {
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  infoGotItBtn: {
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  infoGotItText: {
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
   },
-  listCard: {
-    padding: 0,
-    overflow: 'hidden',
-  },
-  itemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 14,
-  },
-  itemInfo: {
-    flex: 1,
-  },
-  nameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  itemName: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  offBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 4,
-  },
-  offBadgeText: {
-    fontSize: 9,
-    fontWeight: '800',
-  },
-  itemActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  editBtn: {
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  editBtnText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
-  toggleBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 5,
-  },
-  toggleBtnText: {
-    fontSize: 11.5,
-    fontWeight: '700',
-  },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
     justifyContent: 'flex-end',
   },
   modalSheet: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 20,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingTop: 16,
+    paddingBottom: 28,
     maxHeight: '85%',
   },
   modalHeader: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 14,
+    paddingHorizontal: 20,
+    paddingBottom: 12,
     borderBottomWidth: 1,
-    marginBottom: 16,
+  },
+  modalHeaderTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  modalCloseBtn: {
+    padding: 4,
   },
   modalBody: {
-    gap: 16,
+    paddingHorizontal: 20,
+    paddingTop: 14,
   },
   modalField: {
-    gap: 6,
+    marginBottom: 16,
   },
   modalLabel: {
     fontSize: 12,
     fontWeight: '700',
+    marginBottom: 6,
   },
   modalInput: {
+    height: 42,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
     fontSize: 13,
   },
-  accessListScroll: {
-    maxHeight: 180,
+  roleGrid: {
+    gap: 6,
   },
-  accessOption: {
+  roleChip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 10,
     borderRadius: 8,
     borderWidth: 1,
-    marginBottom: 6,
   },
-  accessOptionText: {
-    fontSize: 12,
-    fontWeight: '600',
+  roleChipContent: {
+    flex: 1,
+    marginRight: 8,
+  },
+  roleChipTitle: {
+    fontSize: 12.5,
+  },
+  roleChipDesc: {
+    fontSize: 10.5,
+    marginTop: 1,
   },
   modalBtnRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginTop: 10,
-    marginBottom: 20,
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 16,
   },
   saveBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    borderRadius: 10,
+    height: 42,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -592,13 +951,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   cancelBtn: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 10,
+    height: 40,
+    borderRadius: 8,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   cancelBtnText: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '600',
   },
 });

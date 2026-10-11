@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -6,7 +6,8 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Switch,
+  ActivityIndicator,
+  RefreshControl,
   Alert,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -14,24 +15,44 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
   MapPin,
-  Calendar,
   Clock,
-  AlertTriangle,
-  Info,
-  Plus,
   Save,
   Check,
+  Building,
+  Calendar,
+  AlertCircle,
+  HelpCircle,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
-import { StatusChip } from '@/components/ui/StatusChip';
 import { useToast } from '@/components/ui/Toast';
 import { attendanceService } from '@/lib/api-service';
 
+const DAYS_OF_WEEK = [
+  { short: 'Sun', full: 'Sunday', index: 0 },
+  { short: 'Mon', full: 'Monday', index: 1 },
+  { short: 'Tue', full: 'Tuesday', index: 2 },
+  { short: 'Wed', full: 'Wednesday', index: 3 },
+  { short: 'Thu', full: 'Thursday', index: 4 },
+  { short: 'Fri', full: 'Friday', index: 5 },
+  { short: 'Sat', full: 'Saturday', index: 6 },
+];
+
+const GRACE_PRESETS = [5, 10, 15, 30];
+const LATE_PRESETS = [2, 3, 4, 5];
+const RADIUS_PRESETS = [100, 300, 500];
+
+interface LiveBranch {
+  id: string;
+  name: string;
+  address: string;
+  radiusM: number;
+}
+
 /**
- * FlowHRMS - Mobile Attendance & Pay Rules Screen
- * Stitch Screen: FlowHRMS - Mobile Attendance & Pay Rules Screen
+ * FlowHRMS - Attendance & Shift Rules Screen
+ * Connected directly to live PostgreSQL database
  */
 export default function AttendanceRulesScreen() {
   const colorScheme = useColorScheme();
@@ -39,64 +60,114 @@ export default function AttendanceRulesScreen() {
   const router = useRouter();
   const toast = useToast();
 
-  const [weeklyOff, setWeeklyOff] = useState<string[]>(['Sunday']);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [hasChanges, setHasChanges] = useState(false);
+
+  // Form State
   const [shiftStart, setShiftStart] = useState('09:30 AM');
   const [shiftEnd, setShiftEnd] = useState('06:30 PM');
-  const [gracePeriod, setGracePeriod] = useState('15');
-  const [latePenaltyRule, setLatePenaltyRule] = useState('3');
-  const [geofenceRadius, setGeofenceRadius] = useState('100');
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [gracePeriod, setGracePeriod] = useState(10);
+  const [weeklyOff, setWeeklyOff] = useState<string[]>(['Sunday']);
+  const [lateDeductionDays, setLateDeductionDays] = useState(3);
+  const [geofenceRadius, setGeofenceRadius] = useState(300);
+  const [branches, setBranches] = useState<LiveBranch[]>([]);
+  const [policyVersion, setPolicyVersion] = useState(1);
 
-  const daysOfWeek = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const fetchRules = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoading(true);
 
-  const toggleDay = (day: string) => {
-    setHasUnsavedChanges(true);
-    if (weeklyOff.includes(day)) {
-      setWeeklyOff(weeklyOff.filter((d) => d !== day));
+    try {
+      const data = await attendanceService.getRules();
+      if (data) {
+        if (data.shift) {
+          setShiftStart(data.shift.startFormatted || '09:30 AM');
+          setShiftEnd(data.shift.endFormatted || '06:30 PM');
+          if (typeof data.shift.graceMinutes === 'number') {
+            setGracePeriod(data.shift.graceMinutes);
+          }
+        }
+        if (Array.isArray(data.weeklyOff)) {
+          setWeeklyOff(data.weeklyOff);
+        }
+        if (typeof data.gracePeriodMinutes === 'number') {
+          setGracePeriod(data.gracePeriodMinutes);
+        }
+        if (typeof data.latePenaltyDays === 'number') {
+          setLateDeductionDays(data.latePenaltyDays);
+        }
+        if (typeof data.geofenceRadiusMeters === 'number') {
+          setGeofenceRadius(data.geofenceRadiusMeters);
+        }
+        if (Array.isArray(data.branches)) {
+          setBranches(data.branches);
+        }
+        if (typeof data.version === 'number') {
+          setPolicyVersion(data.version);
+        }
+      }
+      setHasChanges(false);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load rules';
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    fetchRules();
+  }, [fetchRules]);
+
+  const toggleDay = (dayFull: string) => {
+    setHasChanges(true);
+    if (weeklyOff.includes(dayFull)) {
+      if (weeklyOff.length === 1) {
+        toast.info('Keep at least one weekly off.');
+        return;
+      }
+      setWeeklyOff(weeklyOff.filter((d) => d !== dayFull));
     } else {
-      setWeeklyOff([...weeklyOff, day]);
+      setWeeklyOff([...weeklyOff, dayFull]);
     }
   };
 
-  const handleSave = () => {
-    Alert.alert(
-      'Publish New Policy Version',
-      'Saving creates Version 2 of your Attendance & Pay Rules. Past approved payrolls and attendance remain linked to Version 1.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Publish Version 2',
-          style: 'default',
-          onPress: async () => {
-            setHasUnsavedChanges(false);
-            try {
-              await attendanceService.updateRules({
-                weeklyOff,
-                shiftStart,
-                shiftEnd,
-                gracePeriodMinutes: Number(gracePeriod),
-                latePenaltyDays: Number(latePenaltyRule),
-                geofenceRadiusMeters: Number(geofenceRadius),
-              });
-            } catch {
-              // Fallback
-            }
-            toast.success('Version 2 is now active across your organization.');
-          },
-        },
-      ]
-    );
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const res = await attendanceService.updateRules({
+        shiftStart,
+        shiftEnd,
+        gracePeriodMinutes: gracePeriod,
+        weeklyOff,
+        latePenaltyDays: lateDeductionDays,
+        geofenceRadiusMeters: geofenceRadius,
+      });
+
+      if (res && res.ok) {
+        toast.success(res.message || 'Attendance & Shift rules updated.');
+        setHasChanges(false);
+        fetchRules();
+      } else {
+        toast.error(res?.error || 'Failed to save rules');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error updating rules';
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        { backgroundColor: t.colors.surfaceCanvasWarm },
-      ]}
+      style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}
       edges={['top', 'left', 'right']}
     >
-      {/* Header Bar */}
+      {/* Sleek, Clean Header Bar */}
       <View
         style={[
           styles.headerBar,
@@ -113,23 +184,43 @@ export default function AttendanceRulesScreen() {
         >
           <ArrowLeft size={22} color={t.colors.textPrimary} />
         </TouchableOpacity>
+
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            COMPANY SETTINGS • CONFIGURATION
+            CONFIGURATION • POLICY V{policyVersion}
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            Attendance & pay rules
+            Attendance & Shifts
           </Text>
         </View>
+
         <TouchableOpacity
           style={[
             styles.saveHeaderBtn,
-            { backgroundColor: t.colors.brandPrimary },
+            {
+              backgroundColor: hasChanges ? t.colors.brandPrimary : t.colors.surfaceCanvas,
+              borderColor: hasChanges ? t.colors.brandPrimary : t.colors.borderDefault,
+              borderWidth: 1,
+            },
           ]}
           onPress={handleSave}
+          disabled={saving || !hasChanges}
         >
-          <Save size={14} color="#FFFFFF" />
-          <Text style={styles.saveHeaderBtnText}>Save</Text>
+          {saving ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <>
+              <Save size={14} color={hasChanges ? '#FFFFFF' : t.colors.textTertiary} />
+              <Text
+                style={[
+                  styles.saveHeaderBtnText,
+                  { color: hasChanges ? '#FFFFFF' : t.colors.textTertiary },
+                ]}
+              >
+                Save
+              </Text>
+            </>
+          )}
         </TouchableOpacity>
       </View>
 
@@ -137,247 +228,371 @@ export default function AttendanceRulesScreen() {
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchRules(true)}
+            tintColor={t.colors.brandPrimary}
+            colors={[t.colors.brandPrimary]}
+          />
+        }
       >
-        {/* Immutability Notice Callout */}
-        <View
-          style={[
-            styles.immutabilityBox,
-            {
-              backgroundColor: t.colors.brandPrimarySubtle,
-              borderColor: t.colors.brandPrimarySubtleActive,
-            },
-          ]}
-        >
-          <Info size={18} color={t.colors.brandPrimary} style={styles.immutabilityIcon} />
-          <View style={styles.immutabilityTextWrap}>
-            <Text style={[styles.immutabilityTitle, { color: t.colors.textPrimary }]}>
-              Changing a rule never rewrites the past
-            </Text>
-            <Text style={[styles.immutabilityDesc, { color: t.colors.textSecondary }]}>
-              Saving creates a new policy version. Attendance already recorded and payroll already
-              approved keep the version that applied to them.
+        {loading && !refreshing ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+            <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
+              Loading live attendance policies...
             </Text>
           </View>
-        </View>
-
-        {/* Locations & Permitted Areas */}
-        <Card style={styles.cardSpacing}>
-          <View style={styles.cardHeader}>
-            <View>
-              <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-                Locations & Branches
-              </Text>
-              <Text style={[styles.cardHeaderDesc, { color: t.colors.textSecondary }]}>
-                Where your company works. Each branch sets its own permitted GPS check-in area.
-              </Text>
-            </View>
-          </View>
-
-          <View style={[styles.locationItem, { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.borderDefault }]}>
-            <View style={styles.locLeft}>
-              <View style={[styles.locIconBox, { backgroundColor: t.colors.brandPrimarySubtle }]}>
-                <MapPin size={18} color={t.colors.brandPrimary} />
-              </View>
-              <View>
-                <Text style={[styles.locTitle, { color: t.colors.textPrimary }]}>
-                  Main Warehouse & HQ
-                </Text>
-                <Text style={[t.typography.caption, { color: t.colors.textTertiary }]}>
-                  Sector 62, Noida • Geofence: {geofenceRadius}m radius
+        ) : (
+          <>
+            {/* Section 1: Standard Shift Timings */}
+            <View
+              style={[
+                styles.sectionCard,
+                {
+                  backgroundColor: t.colors.surfaceDefault,
+                  borderColor: t.colors.borderDefault,
+                },
+              ]}
+            >
+              <View style={styles.sectionTitleRow}>
+                <Clock size={16} color={t.colors.brandPrimary} />
+                <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
+                  Regular Shift Hours
                 </Text>
               </View>
-            </View>
-            <StatusChip status={{ key: 'active', label: 'Active Hub', tone: 'success' }} size="sm" />
-          </View>
 
-          <TouchableOpacity
-            style={[
-              styles.addBranchBtn,
-              {
-                backgroundColor: t.colors.surfaceDefault,
-                borderColor: t.colors.borderDefault,
-              },
-            ]}
-            onPress={() => Alert.alert('Add Branch', 'Enter branch coordinates and geofence radius.')}
-          >
-            <Plus size={14} color={t.colors.brandPrimary} />
-            <Text style={[styles.addBranchText, { color: t.colors.textPrimary }]}>
-              Add company branch
-            </Text>
-          </TouchableOpacity>
-        </Card>
-
-        {/* Working Days & Weekly Off */}
-        <Card style={styles.cardSpacing}>
-          <View style={[styles.sectionHeaderRow, { borderBottomColor: t.colors.borderSubtle }]}>
-            <View>
-              <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-                Working days & holidays
-              </Text>
-              <Text style={[t.typography.caption, { color: t.colors.textTertiary, marginTop: 2 }]}>
-                Version 1 • Current
-              </Text>
-            </View>
-            <View style={[styles.currBadge, { backgroundColor: t.colors.surfaceSunken }]}>
-              <Text style={[styles.currBadgeText, { color: t.colors.textSecondary }]}>CURRENT</Text>
-            </View>
-          </View>
-
-          <Text style={[styles.secExplainer, { color: t.colors.textSecondary }]}>
-            Weekly offs and holidays are paid days off. They never count as absent, and anyone who
-            comes in on one is never marked late.
-          </Text>
-
-          <Text style={[styles.subLabel, { color: t.colors.textPrimary }]}>WEEKLY OFF DAYS</Text>
-          <View style={styles.daysGrid}>
-            {daysOfWeek.map((day) => {
-              const isChecked = weeklyOff.includes(day);
-              return (
-                <TouchableOpacity
-                  key={day}
-                  style={[
-                    styles.dayPill,
-                    {
-                      backgroundColor: isChecked
-                        ? t.colors.brandPrimarySubtle
-                        : t.colors.surfaceCanvas,
-                      borderColor: isChecked
-                        ? t.colors.brandPrimary
-                        : t.colors.borderDefault,
-                    },
-                  ]}
-                  onPress={() => toggleDay(day)}
-                >
-                  <Text
+              <View style={styles.timeInputsRow}>
+                <View style={styles.timeCol}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textTertiary }]}>
+                    START TIME
+                  </Text>
+                  <TextInput
                     style={[
-                      styles.dayText,
+                      styles.timeInput,
                       {
-                        color: isChecked
-                          ? t.colors.brandPrimary
-                          : t.colors.textSecondary,
-                        fontWeight: isChecked ? '700' : '500',
+                        backgroundColor: t.colors.surfaceCanvas,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
                       },
                     ]}
-                  >
-                    {day}
+                    value={shiftStart}
+                    onChangeText={(val) => {
+                      setShiftStart(val);
+                      setHasChanges(true);
+                    }}
+                    placeholder="09:30 AM"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+
+                <View style={styles.timeDivider}>
+                  <Text style={{ color: t.colors.textTertiary }}>to</Text>
+                </View>
+
+                <View style={styles.timeCol}>
+                  <Text style={[styles.fieldLabel, { color: t.colors.textTertiary }]}>
+                    END TIME
                   </Text>
-                  {isChecked && <Check size={14} color={t.colors.brandPrimary} />}
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-          <Text style={[styles.noteText, { color: t.colors.textTertiary }]}>
-            {weeklyOff.join(', ')} off for everyone. Individual employee overrides can be configured on employee profiles.
-          </Text>
-        </Card>
+                  <TextInput
+                    style={[
+                      styles.timeInput,
+                      {
+                        backgroundColor: t.colors.surfaceCanvas,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={shiftEnd}
+                    onChangeText={(val) => {
+                      setShiftEnd(val);
+                      setHasChanges(true);
+                    }}
+                    placeholder="06:30 PM"
+                    placeholderTextColor={t.colors.textTertiary}
+                  />
+                </View>
+              </View>
 
-        {/* Shift Timings & Late Penalties */}
-        <Card style={styles.cardSpacing}>
-          <Text style={[t.typography.h3, { color: t.colors.textPrimary }]}>
-            Shift timings & pay effects
-          </Text>
-          <Text style={[styles.secExplainer, { color: t.colors.textSecondary }]}>
-            Define regular operating hours and how tardiness impacts monthly pay calculations.
-          </Text>
-
-          <View style={styles.inputGrid}>
-            <View style={styles.inputCol}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                SHIFT START
-              </Text>
-              <TextInput
-                style={[
-                  styles.timeInput,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                value={shiftStart}
-                onChangeText={(val) => {
-                  setShiftStart(val);
-                  setHasUnsavedChanges(true);
-                }}
-              />
+              {/* Grace Period Chips */}
+              <View style={styles.subFieldBlock}>
+                <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary }]}>
+                  Grace Period (Minutes)
+                </Text>
+                <View style={styles.chipsRow}>
+                  {GRACE_PRESETS.map((m) => {
+                    const isSelected = gracePeriod === m;
+                    return (
+                      <TouchableOpacity
+                        key={m}
+                        style={[
+                          styles.presetChip,
+                          {
+                            backgroundColor: isSelected
+                              ? t.colors.brandPrimarySubtle
+                              : t.colors.surfaceCanvas,
+                            borderColor: isSelected
+                              ? t.colors.brandPrimary
+                              : t.colors.borderDefault,
+                          },
+                        ]}
+                        onPress={() => {
+                          setGracePeriod(m);
+                          setHasChanges(true);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.presetChipText,
+                            {
+                              color: isSelected
+                                ? t.colors.brandPrimary
+                                : t.colors.textPrimary,
+                              fontWeight: isSelected ? '700' : '500',
+                            },
+                          ]}
+                        >
+                          {m} mins
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
             </View>
 
-            <View style={styles.inputCol}>
-              <Text style={[styles.fieldLabel, { color: t.colors.textSecondary }]}>
-                SHIFT END
-              </Text>
-              <TextInput
-                style={[
-                  styles.timeInput,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                    color: t.colors.textPrimary,
-                  },
-                ]}
-                value={shiftEnd}
-                onChangeText={(val) => {
-                  setShiftEnd(val);
-                  setHasUnsavedChanges(true);
-                }}
-              />
-            </View>
-          </View>
-
-          <View style={[styles.ruleRow, { borderTopColor: t.colors.borderSubtle }]}>
-            <View style={styles.ruleLeft}>
-              <Text style={[styles.ruleTitle, { color: t.colors.textPrimary }]}>
-                Grace Period (Minutes)
-              </Text>
-              <Text style={[styles.ruleDesc, { color: t.colors.textTertiary }]}>
-                Late mark recorded if punch-in exceeds {gracePeriod} mins past start
-              </Text>
-            </View>
-            <TextInput
+            {/* Section 2: Weekly Off Days */}
+            <View
               style={[
-                styles.numberInput,
+                styles.sectionCard,
                 {
-                  borderColor: t.colors.borderDefault,
                   backgroundColor: t.colors.surfaceDefault,
-                  color: t.colors.textPrimary,
+                  borderColor: t.colors.borderDefault,
                 },
               ]}
-              keyboardType="numeric"
-              value={gracePeriod}
-              onChangeText={(val) => {
-                setGracePeriod(val);
-                setHasUnsavedChanges(true);
-              }}
-            />
-          </View>
+            >
+              <View style={styles.sectionTitleRow}>
+                <Calendar size={16} color={t.colors.brandPrimary} />
+                <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
+                  Weekly Off Days
+                </Text>
+              </View>
 
-          <View style={[styles.ruleRow, { borderTopColor: t.colors.borderSubtle }]}>
-            <View style={styles.ruleLeft}>
-              <Text style={[styles.ruleTitle, { color: t.colors.textPrimary }]}>
-                Late Mark Deduction Rule
-              </Text>
-              <Text style={[styles.ruleDesc, { color: t.colors.textTertiary }]}>
-                {latePenaltyRule} lates = 1 unpaid day deducted from payroll
+              <View style={styles.daysRow}>
+                {DAYS_OF_WEEK.map((d) => {
+                  const isOff = weeklyOff.includes(d.full);
+                  return (
+                    <TouchableOpacity
+                      key={d.short}
+                      style={[
+                        styles.dayCircle,
+                        {
+                          backgroundColor: isOff
+                            ? t.colors.brandPrimary
+                            : t.colors.surfaceCanvas,
+                          borderColor: isOff
+                            ? t.colors.brandPrimary
+                            : t.colors.borderDefault,
+                        },
+                      ]}
+                      onPress={() => toggleDay(d.full)}
+                    >
+                      <Text
+                        style={[
+                          styles.dayCircleText,
+                          {
+                            color: isOff ? '#FFFFFF' : t.colors.textSecondary,
+                            fontWeight: isOff ? '700' : '500',
+                          },
+                        ]}
+                      >
+                        {d.short}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.hintText, { color: t.colors.textTertiary }]}>
+                {weeklyOff.join(', ')} designated as paid non-working days.
               </Text>
             </View>
-            <TextInput
+
+            {/* Section 3: Permitted Check-in Locations */}
+            <View
               style={[
-                styles.numberInput,
+                styles.sectionCard,
                 {
-                  borderColor: t.colors.borderDefault,
                   backgroundColor: t.colors.surfaceDefault,
-                  color: t.colors.textPrimary,
+                  borderColor: t.colors.borderDefault,
                 },
               ]}
-              keyboardType="numeric"
-              value={latePenaltyRule}
-              onChangeText={(val) => {
-                setLatePenaltyRule(val);
-                setHasUnsavedChanges(true);
-              }}
-            />
-          </View>
-        </Card>
+            >
+              <View style={styles.sectionTitleRow}>
+                <MapPin size={16} color={t.colors.brandPrimary} />
+                <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
+                  Permitted Branches ({branches.length})
+                </Text>
+              </View>
+
+              <View style={styles.branchesList}>
+                {branches.length === 0 ? (
+                  <Text style={[styles.hintText, { color: t.colors.textTertiary }]}>
+                    No physical branch locations configured.
+                  </Text>
+                ) : (
+                  branches.map((b) => (
+                    <View
+                      key={b.id}
+                      style={[
+                        styles.branchItem,
+                        {
+                          backgroundColor: t.colors.surfaceCanvas,
+                          borderColor: t.colors.borderSubtle,
+                        },
+                      ]}
+                    >
+                      <View style={styles.branchLeft}>
+                        <Building size={16} color={t.colors.brandPrimary} />
+                        <View style={{ flex: 1 }}>
+                          <Text style={[styles.branchName, { color: t.colors.textPrimary }]}>
+                            {b.name}
+                          </Text>
+                          <Text style={[styles.branchAddress, { color: t.colors.textTertiary }]}>
+                            {b.address}
+                          </Text>
+                        </View>
+                      </View>
+                      <View
+                        style={[
+                          styles.radiusBadge,
+                          { backgroundColor: t.colors.surfaceDefault },
+                        ]}
+                      >
+                        <Text style={[styles.radiusBadgeText, { color: t.colors.textSecondary }]}>
+                          {b.radiusM}m radius
+                        </Text>
+                      </View>
+                    </View>
+                  ))
+                )}
+              </View>
+
+              {/* Default Geofence Selector */}
+              <View style={[styles.subFieldBlock, { marginTop: 12 }]}>
+                <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary }]}>
+                  Default Permitted Area Radius
+                </Text>
+                <View style={styles.chipsRow}>
+                  {RADIUS_PRESETS.map((r) => {
+                    const isSelected = geofenceRadius === r;
+                    return (
+                      <TouchableOpacity
+                        key={r}
+                        style={[
+                          styles.presetChip,
+                          {
+                            backgroundColor: isSelected
+                              ? t.colors.brandPrimarySubtle
+                              : t.colors.surfaceCanvas,
+                            borderColor: isSelected
+                              ? t.colors.brandPrimary
+                              : t.colors.borderDefault,
+                          },
+                        ]}
+                        onPress={() => {
+                          setGeofenceRadius(r);
+                          setHasChanges(true);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.presetChipText,
+                            {
+                              color: isSelected
+                                ? t.colors.brandPrimary
+                                : t.colors.textPrimary,
+                              fontWeight: isSelected ? '700' : '500',
+                            },
+                          ]}
+                        >
+                          {r} meters
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            </View>
+
+            {/* Section 4: Late Mark Deduction Policy */}
+            <View
+              style={[
+                styles.sectionCard,
+                {
+                  backgroundColor: t.colors.surfaceDefault,
+                  borderColor: t.colors.borderDefault,
+                },
+              ]}
+            >
+              <View style={styles.sectionTitleRow}>
+                <AlertCircle size={16} color={t.colors.brandPrimary} />
+                <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
+                  Tardiness & Payroll Deduction
+                </Text>
+              </View>
+
+              <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary, marginBottom: 8 }]}>
+                Late marks before 1 unpaid day deducted:
+              </Text>
+
+              <View style={styles.chipsRow}>
+                {LATE_PRESETS.map((count) => {
+                  const isSelected = lateDeductionDays === count;
+                  return (
+                    <TouchableOpacity
+                      key={count}
+                      style={[
+                        styles.presetChip,
+                        {
+                          backgroundColor: isSelected
+                            ? t.colors.brandPrimarySubtle
+                            : t.colors.surfaceCanvas,
+                          borderColor: isSelected
+                            ? t.colors.brandPrimary
+                            : t.colors.borderDefault,
+                        },
+                      ]}
+                      onPress={() => {
+                        setLateDeductionDays(count);
+                        setHasChanges(true);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          {
+                            color: isSelected
+                              ? t.colors.brandPrimary
+                              : t.colors.textPrimary,
+                            fontWeight: isSelected ? '700' : '500',
+                          },
+                        ]}
+                      >
+                        {count} late marks
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={[styles.hintText, { color: t.colors.textTertiary, marginTop: 8 }]}>
+                Every {lateDeductionDays} recorded late check-ins calculate as 1 deduction day during monthly payroll.
+              </Text>
+            </View>
+          </>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -422,8 +637,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   saveHeaderBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '700',
   },
   scrollView: {
@@ -431,181 +645,137 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 16,
-    paddingBottom: 40,
-  },
-  immutabilityBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
+    paddingBottom: 36,
     gap: 12,
-    padding: 14,
+  },
+  loadingContainer: {
+    paddingVertical: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  loadingText: {
+    fontSize: 13,
+  },
+  sectionCard: {
     borderRadius: 14,
     borderWidth: 1,
-    marginBottom: 16,
+    padding: 16,
   },
-  immutabilityIcon: {
-    marginTop: 2,
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 14,
   },
-  immutabilityTextWrap: {
+  sectionHeading: {
+    fontSize: 14.5,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  timeInputsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginBottom: 14,
+  },
+  timeCol: {
     flex: 1,
   },
-  immutabilityTitle: {
-    fontSize: 12.5,
-    fontWeight: '700',
-    marginBottom: 3,
+  fieldLabel: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    marginBottom: 5,
   },
-  immutabilityDesc: {
-    fontSize: 11.5,
-    lineHeight: 16,
+  timeInput: {
+    height: 42,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 13.5,
+    fontWeight: '600',
+    textAlign: 'center',
   },
-  cardSpacing: {
-    padding: 16,
-    marginBottom: 16,
+  timeDivider: {
+    paddingTop: 16,
   },
-  cardHeader: {
-    marginBottom: 12,
-  },
-  cardHeaderDesc: {
-    fontSize: 12,
-    lineHeight: 16,
+  subFieldBlock: {
     marginTop: 4,
   },
-  locationItem: {
+  subFieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  chipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  presetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  presetChipText: {
+    fontSize: 12,
+  },
+  daysRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  dayCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  dayCircleText: {
+    fontSize: 12,
+  },
+  hintText: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  branchesList: {
+    gap: 8,
+    marginBottom: 6,
+  },
+  branchItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 12,
-    borderRadius: 12,
+    padding: 10,
+    borderRadius: 8,
     borderWidth: 1,
-    marginBottom: 10,
   },
-  locLeft: {
+  branchLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     flex: 1,
+    marginRight: 8,
   },
-  locIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  locTitle: {
+  branchName: {
     fontSize: 13,
     fontWeight: '700',
   },
-  addBranchBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 8,
-    borderWidth: 1,
+  branchAddress: {
+    fontSize: 11,
+    marginTop: 1,
   },
-  addBranchText: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    marginBottom: 10,
-  },
-  currBadge: {
+  radiusBadge: {
     paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
+    paddingVertical: 4,
+    borderRadius: 6,
   },
-  currBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  secExplainer: {
-    fontSize: 12,
-    lineHeight: 16,
-    marginBottom: 14,
-  },
-  subLabel: {
+  radiusBadgeText: {
     fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    marginBottom: 8,
-  },
-  daysGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 8,
-  },
-  dayPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  dayText: {
-    fontSize: 12,
-  },
-  noteText: {
-    fontSize: 11,
-    lineHeight: 15,
-  },
-  inputGrid: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 16,
-  },
-  inputCol: {
-    flex: 1,
-  },
-  fieldLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    marginBottom: 6,
-  },
-  timeInput: {
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  ruleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 12,
-    borderTopWidth: 1,
-  },
-  ruleLeft: {
-    flex: 1,
-    paddingRight: 10,
-  },
-  ruleTitle: {
-    fontSize: 13,
     fontWeight: '600',
-  },
-  ruleDesc: {
-    fontSize: 11,
-    marginTop: 2,
-  },
-  numberInput: {
-    width: 60,
-    textAlign: 'center',
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingVertical: 6,
-    fontSize: 13,
-    fontWeight: '700',
   },
 });

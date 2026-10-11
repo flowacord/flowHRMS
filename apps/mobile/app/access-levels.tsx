@@ -1,45 +1,55 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   StyleSheet,
   View,
   Text,
   ScrollView,
   TouchableOpacity,
-  Alert,
+  ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useToast } from '@/components/ui/Toast';
-import { orgService } from '@/lib/api-service';
 import {
   ArrowLeft,
   Shield,
-  Info,
   ChevronDown,
-  Check,
   Lock,
-  UserCheck,
   Users,
-  Eye,
-  Sliders,
+  Check,
+  Briefcase,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
-import { StatusChip } from '@/components/ui/StatusChip';
+import { useToast } from '@/components/ui/Toast';
+import { orgService } from '@/lib/api-service';
 
-interface RoleLevel {
+export interface PermissionItem {
   id: string;
+  key: string;
   name: string;
-  badge: string;
-  scope: string;
+  description?: string;
+  isSensitive: boolean;
+}
+
+export interface LiveRole {
+  id: string;
+  key: string;
+  name: string;
   description: string;
-  permissions: { module: string; access: string }[];
+  scope: string;
+  rank: number;
+  isSystem: boolean;
+  memberCount: number;
+  designationCount: number;
+  permissionCount: number;
+  permissions: PermissionItem[];
 }
 
 /**
- * FlowHRMS - Mobile Access Levels Screen
- * Stitch Screen: FlowHRMS - Mobile Access Levels Screen
+ * FlowHRMS - Access Levels & Permissions Screen
+ * Connected to live PostgreSQL backend (/api/v1/access-levels)
  */
 export default function AccessLevelsScreen() {
   const colorScheme = useColorScheme();
@@ -47,106 +57,60 @@ export default function AccessLevelsScreen() {
   const router = useRouter();
   const toast = useToast();
 
-  const [expandedRole, setExpandedRole] = useState<string | null>('owner');
+  const [roles, setRoles] = useState<LiveRole[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [expandedRoleId, setExpandedRoleId] = useState<string | null>(null);
 
-  const roles: RoleLevel[] = [
-    {
-      id: 'owner',
-      name: 'Owner',
-      badge: 'All Permissions',
-      scope: 'Entire Organization',
-      description: 'Full unrestricted control of workspace, billing, company settings, and data retention.',
-      permissions: [
-        { module: 'Company Settings & Billing', access: 'Full Control' },
-        { module: 'Payroll Approval & Disbursement', access: 'Full Control' },
-        { module: 'Attendance & Exceptions', access: 'Approve & Edit All' },
-        { module: 'Employee Data & Salary', access: 'Full Access' },
-        { module: 'Audit Logs & Retention', access: 'Full Export & Audit' },
-      ],
-    },
-    {
-      id: 'super_admin',
-      name: 'Super Admin',
-      badge: 'System Admin',
-      scope: 'All Modules (Except Ownership)',
-      description: 'Manages company policies, rules, roles, and operational workflows across all branches.',
-      permissions: [
-        { module: 'Attendance & Pay Rules', access: 'Manage & Version' },
-        { module: 'Payroll Calculations', access: 'Compute & Review' },
-        { module: 'Module Management', access: 'Toggle Workspace Features' },
-        { module: 'Department & Designations', access: 'Full Management' },
-      ],
-    },
-    {
-      id: 'admin',
-      name: 'Admin',
-      badge: 'Operations',
-      scope: 'Assigned Departments / All',
-      description: 'Day-to-day administrative oversight of attendance logs, employee onboarding, and shifts.',
-      permissions: [
-        { module: 'Attendance & Punch Logs', access: 'View & Edit' },
-        { module: 'Leave Requests', access: 'Approve / Reject' },
-        { module: 'Reports & Exports', access: 'Export CSV' },
-      ],
-    },
-    {
-      id: 'hr',
-      name: 'HR',
-      badge: 'People Ops',
-      scope: 'All Employees',
-      description: 'Manages employee profiles, document verification, leave balances, and onboardings.',
-      permissions: [
-        { module: 'Document Vault', access: 'Verify & Manage' },
-        { module: 'Leave Balances', access: 'Adjust & Approve' },
-        { module: 'Employee Directory', access: 'Add & Edit Profiles' },
-      ],
-    },
-    {
-      id: 'manager',
-      name: 'Manager',
-      badge: 'Team Approver',
-      scope: 'Direct Reports',
-      description: 'Sees attendance, leaves, and assigned tasks for members of their reporting tree.',
-      permissions: [
-        { module: 'Team Attendance', access: 'Review Exceptions' },
-        { module: 'Team Leave Requests', access: 'Initial Approval' },
-        { module: 'Task Assignments', access: 'Create & Assign' },
-      ],
-    },
-    {
-      id: 'team_leader',
-      name: 'Team Leader',
-      badge: 'Field Ops',
-      scope: 'Assigned Shift / Cluster',
-      description: 'Monitors real-time field check-ins and dispatches daily operational task checklists.',
-      permissions: [
-        { module: 'Field Check-in Feed', access: 'View Live Status' },
-        { module: 'Shift Tasks', access: 'Monitor & Sign-off' },
-      ],
-    },
-    {
-      id: 'employee',
-      name: 'Employee',
-      badge: 'Self-Service',
-      scope: 'Own Records Only',
-      description: 'Check-in/out with location, apply for leaves, upload documents, and download payslips.',
-      permissions: [
-        { module: 'Attendance Punch', access: 'Check-in & Check-out' },
-        { module: 'Leave Application', access: 'Submit Requests' },
-        { module: 'My Documents & Payslips', access: 'Upload & Download' },
-      ],
-    },
-  ];
+  const fetchAccessLevels = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoading(true);
+
+    try {
+      const res = await orgService.getAccessLevels();
+      if (res && res.roles) {
+        setRoles(res.roles);
+      } else if (Array.isArray(res)) {
+        setRoles(res);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load access levels';
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    fetchAccessLevels();
+  }, [fetchAccessLevels]);
+
+  const totalMembers = roles.reduce((sum, r) => sum + (r.memberCount || 0), 0);
+
+  const getRoleTheme = (key: string) => {
+    switch (key) {
+      case 'OWNER':
+      case 'SUPER_ADMIN':
+        return { bg: '#F3E8FF', fg: '#7E22CE', border: '#E9D5FF' };
+      case 'ADMIN':
+      case 'HR':
+        return { bg: '#EFF6FF', fg: '#1D4ED8', border: '#DBEAFE' };
+      case 'MANAGER':
+        return { bg: '#F0FDF4', fg: '#15803D', border: '#DCFCE7' };
+      case 'TEAM_LEADER':
+        return { bg: '#FFFBEB', fg: '#B45309', border: '#FEF3C7' };
+      default:
+        return { bg: '#F1F5F9', fg: '#475569', border: '#E2E8F0' };
+    }
+  };
 
   return (
     <SafeAreaView
-      style={[
-        styles.container,
-        { backgroundColor: t.colors.surfaceCanvasWarm },
-      ]}
+      style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}
       edges={['top', 'left', 'right']}
     >
-      {/* Header Bar */}
+      {/* Sleek, Clean Header Bar */}
       <View
         style={[
           styles.headerBar,
@@ -163,23 +127,23 @@ export default function AccessLevelsScreen() {
         >
           <ArrowLeft size={22} color={t.colors.textPrimary} />
         </TouchableOpacity>
+
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            CONFIGURATION • ACCESS
+            SECURITY & PERMISSIONS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            Access levels
+            Access Levels
           </Text>
         </View>
+
         <TouchableOpacity
-          style={[
-            styles.rolesBtn,
-            { backgroundColor: t.colors.brandPrimarySubtle },
-          ]}
+          style={[styles.linkBtn, { backgroundColor: t.colors.brandPrimarySubtle }]}
           onPress={() => router.push('/designations' as any)}
+          accessibilityLabel="Go to Designations"
         >
-          <Text style={[styles.rolesBtnText, { color: t.colors.brandPrimary }]}>
-            Designations ↗
+          <Text style={[styles.linkBtnText, { color: t.colors.brandPrimary }]}>
+            Job Titles ↗
           </Text>
         </TouchableOpacity>
       </View>
@@ -188,160 +152,176 @@ export default function AccessLevelsScreen() {
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => fetchAccessLevels(true)}
+            tintColor={t.colors.brandPrimary}
+            colors={[t.colors.brandPrimary]}
+          />
+        }
       >
-        {/* Scope Callout Card */}
-        <View
-          style={[
-            styles.calloutCard,
-            {
-              backgroundColor: t.colors.surfaceDefault,
-              borderColor: t.colors.brandPrimarySubtleActive,
-            },
-          ]}
-        >
-          <View style={styles.calloutTop}>
-            <View
-              style={[
-                styles.calloutIconBox,
-                { backgroundColor: t.colors.brandPrimarySubtle },
-              ]}
-            >
-              <Info size={16} color={t.colors.brandPrimary} />
-            </View>
-            <View style={styles.calloutTextWrap}>
-              <Text style={[styles.calloutTitle, { color: t.colors.textPrimary }]}>
-                Record scope is applied before every permission
-              </Text>
-              <Text style={[styles.calloutDesc, { color: t.colors.textSecondary }]}>
-                An Admin can be given access to all departments or only their own. A Manager only
-                ever sees their direct reports. Record scopes guarantee data segregation.
-              </Text>
-            </View>
+        {/* Minimal Summary Counters */}
+        <View style={styles.summaryBar}>
+          <View
+            style={[
+              styles.summaryChip,
+              { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderDefault },
+            ]}
+          >
+            <Shield size={13} color={t.colors.brandPrimary} />
+            <Text style={[styles.summaryChipText, { color: t.colors.textPrimary }]}>
+              {roles.length} Access Tiers
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.summaryChip,
+              { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderDefault },
+            ]}
+          >
+            <Users size={13} color={t.colors.textSecondary} />
+            <Text style={[styles.summaryChipText, { color: t.colors.textPrimary }]}>
+              {totalMembers} Assigned Staff
+            </Text>
           </View>
         </View>
 
-        {/* Roles List */}
-        <View style={styles.rolesList}>
-          {roles.map((role) => {
-            const isExpanded = expandedRole === role.id;
-            return (
-              <Card key={role.id} style={styles.roleCard}>
-                <TouchableOpacity
-                  onPress={() => setExpandedRole(isExpanded ? null : role.id)}
-                  activeOpacity={0.7}
+        {/* Loading State */}
+        {loading && !refreshing ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+            <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
+              Loading live access levels...
+            </Text>
+          </View>
+        ) : (
+          /* Live Access Roles List */
+          <View style={styles.rolesList}>
+            {roles.map((role) => {
+              const isExpanded = expandedRoleId === role.id;
+              const theme = getRoleTheme(role.key);
+
+              return (
+                <View
+                  key={role.id}
+                  style={[
+                    styles.roleCard,
+                    {
+                      backgroundColor: t.colors.surfaceDefault,
+                      borderColor: t.colors.borderDefault,
+                    },
+                  ]}
                 >
-                  <View style={styles.roleHeaderRow}>
-                    <View style={styles.roleHeaderLeft}>
-                      <View
-                        style={[
-                          styles.roleIconBox,
-                          {
-                            backgroundColor:
-                              role.id === 'owner'
-                                ? t.colors.brandPrimarySubtle
-                                : t.colors.surfaceSunken,
-                          },
-                        ]}
-                      >
-                        <Shield
-                          size={18}
-                          color={
-                            role.id === 'owner'
-                              ? t.colors.brandPrimary
-                              : t.colors.textSecondary
-                          }
-                        />
-                      </View>
-                      <View>
-                        <View style={styles.roleTitleBadge}>
-                          <Text style={[styles.roleName, { color: t.colors.textPrimary }]}>
-                            {role.name}
-                          </Text>
-                          <View
-                            style={[
-                              styles.scopeTag,
-                              { backgroundColor: t.colors.surfaceSunken },
-                            ]}
-                          >
-                            <Text style={[styles.scopeTagText, { color: t.colors.textSecondary }]}>
-                              {role.badge}
-                            </Text>
-                          </View>
+                  {/* Card Header (Tap to Expand/Collapse) */}
+                  <TouchableOpacity
+                    activeOpacity={0.7}
+                    onPress={() => setExpandedRoleId(isExpanded ? null : role.id)}
+                    style={styles.roleCardHeader}
+                  >
+                    <View style={styles.headerLeftCol}>
+                      {/* Title & Scope Row */}
+                      <View style={styles.roleTitleRow}>
+                        <View style={[styles.roleIconCircle, { backgroundColor: theme.bg }]}>
+                          <Shield size={14} color={theme.fg} />
                         </View>
-                        <Text style={[t.typography.caption, { color: t.colors.textTertiary }]}>
-                          Scope: {role.scope}
+                        <Text style={[styles.roleName, { color: t.colors.textPrimary }]}>
+                          {role.name}
                         </Text>
+                        <View style={[styles.scopeTag, { backgroundColor: theme.bg }]}>
+                          <Text style={[styles.scopeTagText, { color: theme.fg }]}>
+                            {role.scope}
+                          </Text>
+                        </View>
                       </View>
+
+                      {/* Description */}
+                      {role.description ? (
+                        <Text style={[styles.roleDesc, { color: t.colors.textSecondary }]} numberOfLines={2}>
+                          {role.description}
+                        </Text>
+                      ) : null}
                     </View>
 
-                    <ChevronDown
-                      size={18}
-                      color={t.colors.textTertiary}
-                      style={{
-                        transform: [{ rotate: isExpanded ? '180deg' : '0deg' }],
-                      }}
-                    />
-                  </View>
+                    {/* Right: Member Count & Chevron */}
+                    <View style={styles.headerRightCol}>
+                      <View style={styles.memberTag}>
+                        <Text style={[styles.memberTagText, { color: t.colors.textTertiary }]}>
+                          {role.memberCount} {role.memberCount === 1 ? 'user' : 'users'}
+                        </Text>
+                      </View>
+                      <ChevronDown
+                        size={17}
+                        color={t.colors.textTertiary}
+                        style={{
+                          transform: [{ rotate: isExpanded ? '180deg' : '0deg' }],
+                          marginTop: 2,
+                        }}
+                      />
+                    </View>
+                  </TouchableOpacity>
 
-                  <Text style={[styles.roleDesc, { color: t.colors.textSecondary }]}>
-                    {role.description}
-                  </Text>
-
-                  {/* Expanded Permissions Breakdown */}
+                  {/* Clean, Decluttered Expanded Capabilities List */}
                   {isExpanded && (
                     <View
                       style={[
-                        styles.permissionsBox,
+                        styles.expandedBox,
                         {
                           borderTopColor: t.colors.borderSubtle,
                           backgroundColor: t.colors.surfaceCanvas,
                         },
                       ]}
                     >
-                      <Text style={[styles.permHeading, { color: t.colors.textTertiary }]}>
-                        PERMISSIONS & CAPABILITIES
-                      </Text>
-                      {role.permissions.map((p, idx) => (
-                        <TouchableOpacity
-                          key={idx}
-                          activeOpacity={0.7}
-                          onPress={async () => {
-                            try {
-                              await orgService.updatePermissions(role.id, p.module, p.access);
-                              toast.info(
-                                `${role.name} Policy`,
-                                `${p.module}: ${p.access} capability verified.`
-                              );
-                            } catch {
-                              toast.info('Access Policy', `${p.module}: ${p.access}`);
-                            }
-                          }}
-                          style={[
-                            styles.permRow,
-                            idx < role.permissions.length - 1 && {
-                              borderBottomColor: t.colors.borderSubtle,
-                              borderBottomWidth: 1,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.permModule, { color: t.colors.textPrimary }]}>
-                            {p.module}
+                      <View style={styles.capHeaderRow}>
+                        <Text style={[styles.capHeading, { color: t.colors.textTertiary }]}>
+                          GRANTED CAPABILITIES ({role.permissionCount})
+                        </Text>
+                      </View>
+
+                      {role.permissions.length === 0 ? (
+                        <View style={styles.emptyPerms}>
+                          <Text style={[styles.emptyPermsText, { color: t.colors.textSecondary }]}>
+                            Self-service tier: acts only on own punch-in/out, personal leave requests, and payslips.
                           </Text>
-                          <View style={styles.permPill}>
-                            <Check size={12} color={t.colors.accentPositive} />
-                            <Text style={[styles.permPillText, { color: t.colors.textSecondary }]}>
-                              {p.access}
-                            </Text>
-                          </View>
-                        </TouchableOpacity>
-                      ))}
+                        </View>
+                      ) : (
+                        <View style={styles.permsList}>
+                          {role.permissions.map((p) => (
+                            <View
+                              key={p.id}
+                              style={[
+                                styles.permItem,
+                                { borderBottomColor: t.colors.borderSubtle },
+                              ]}
+                            >
+                              <View style={styles.permLeft}>
+                                <Check size={12} color={t.colors.accentPositive} />
+                                <Text
+                                  style={[styles.permName, { color: t.colors.textPrimary }]}
+                                  numberOfLines={1}
+                                >
+                                  {p.name}
+                                </Text>
+                              </View>
+
+                              {p.isSensitive && (
+                                <View style={styles.sensitiveBadge}>
+                                  <Lock size={10} color="#D97706" />
+                                  <Text style={styles.sensitiveText}>Sensitive</Text>
+                                </View>
+                              )}
+                            </View>
+                          ))}
+                        </View>
+                      )}
                     </View>
                   )}
-                </TouchableOpacity>
-              </Card>
-            );
-          })}
-        </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -377,13 +357,13 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
     marginTop: 1,
   },
-  rolesBtn: {
+  linkBtn: {
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingVertical: 6,
     borderRadius: 8,
   },
-  rolesBtnText: {
-    fontSize: 11,
+  linkBtnText: {
+    fontSize: 11.5,
     fontWeight: '700',
   },
   scrollView: {
@@ -391,73 +371,70 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 16,
-    paddingBottom: 40,
+    paddingBottom: 36,
   },
-  calloutCard: {
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginBottom: 16,
-  },
-  calloutTop: {
+  summaryBar: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
+    gap: 8,
+    marginBottom: 14,
   },
-  calloutIconBox: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  calloutTextWrap: {
-    flex: 1,
-  },
-  calloutTitle: {
-    fontSize: 12,
-    fontWeight: '700',
-    marginBottom: 3,
-  },
-  calloutDesc: {
-    fontSize: 11.5,
-    lineHeight: 16,
-  },
-  rolesList: {
-    gap: 12,
-  },
-  roleCard: {
-    padding: 16,
-    marginBottom: 0,
-  },
-  roleHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  roleHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  roleIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  roleTitleBadge: {
+  summaryChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  summaryChipText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  loadingContainer: {
+    paddingVertical: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  loadingText: {
+    fontSize: 13,
+  },
+  rolesList: {
+    gap: 10,
+  },
+  roleCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  roleCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 14,
+  },
+  headerLeftCol: {
+    flex: 1,
+    marginRight: 10,
+  },
+  roleTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  roleIconCircle: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   roleName: {
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   scopeTag: {
     paddingHorizontal: 6,
@@ -469,40 +446,76 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   roleDesc: {
-    fontSize: 12,
+    fontSize: 11.5,
     lineHeight: 16,
+    marginTop: 2,
   },
-  permissionsBox: {
-    marginTop: 12,
-    paddingTop: 10,
-    paddingHorizontal: 12,
-    paddingBottom: 4,
-    borderRadius: 8,
+  headerRightCol: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  memberTag: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  memberTagText: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  expandedBox: {
     borderTopWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
-  permHeading: {
-    fontSize: 9,
+  capHeaderRow: {
+    marginBottom: 8,
+  },
+  capHeading: {
+    fontSize: 9.5,
     fontWeight: '800',
     letterSpacing: 0.5,
-    marginBottom: 6,
   },
-  permRow: {
+  emptyPerms: {
+    paddingVertical: 6,
+  },
+  emptyPermsText: {
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  permsList: {
+    gap: 2,
+  },
+  permItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
   },
-  permModule: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  permPill: {
+  permLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 8,
+    flex: 1,
+    marginRight: 8,
   },
-  permPillText: {
-    fontSize: 11,
-    fontWeight: '600',
+  permName: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  sensitiveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  sensitiveText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: '#D97706',
   },
 });

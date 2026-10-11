@@ -329,10 +329,15 @@ export const reportsService = {
 export const orgService = {
   async getDepartments() {
     const res = await apiClient<any>('/departments', { method: 'GET' });
-    return res.data?.data ?? [];
+    return {
+      ok: res.data?.ok ?? true,
+      departments: res.data?.data ?? [],
+      candidates: res.data?.candidates ?? [],
+      data: res.data?.data ?? [],
+    };
   },
 
-  async createDepartment(payload: { name: string; lead?: string; code?: string; description?: string }) {
+  async createDepartment(payload: { name: string; lead?: string; headId?: string; code?: string; description?: string }) {
     const res = await apiClient<any>('/departments', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -340,15 +345,46 @@ export const orgService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, department: res.data.department };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to create department' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to create department' };
+  },
+
+  async deleteDepartment(id: string) {
+    const res = await apiClient<any>(`/departments?id=${id}`, {
+      method: 'DELETE',
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to delete department' };
   },
 
   async getDesignations() {
     const res = await apiClient<any>('/designations', { method: 'GET' });
-    return res.data?.data ?? [];
+    return {
+      ok: res.data?.ok ?? true,
+      designations: res.data?.designations ?? res.data?.data ?? [],
+      roles: res.data?.roles ?? [],
+      data: res.data?.data ?? [],
+    };
   },
 
-  async createDesignation(payload: { title: string; department?: string; accessLevel?: string }) {
+  async createDesignation(payload: { title?: string; name?: string; department?: string; accessLevel?: string; roleId?: string }) {
+    const res = await apiClient<any>('/designations', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: payload.name || payload.title,
+        title: payload.title || payload.name,
+        roleId: payload.roleId,
+        accessLevel: payload.accessLevel,
+      }),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message, designation: res.data.designation };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to create designation' };
+  },
+
+  async saveDesignation(payload: { id?: string; name: string; roleId?: string; accessLevel?: string }) {
     const res = await apiClient<any>('/designations', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -356,12 +392,37 @@ export const orgService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, designation: res.data.designation };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to create designation' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to save designation' };
+  },
+
+  async toggleDesignationActive(id: string, active: boolean) {
+    const res = await apiClient<any>('/designations', {
+      method: 'PATCH',
+      body: JSON.stringify({ id, active }),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message, designation: res.data.designation };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update designation' };
+  },
+
+  async deleteDesignation(id: string) {
+    const res = await apiClient<any>(`/designations?id=${id}`, {
+      method: 'DELETE',
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to delete designation' };
   },
 
   async getAccessLevels() {
     const res = await apiClient<any>('/access-levels', { method: 'GET' });
-    return res.data?.data ?? null;
+    return {
+      ok: res.data?.ok ?? true,
+      roles: res.data?.data?.roles ?? [],
+      allPermissions: res.data?.data?.allPermissions ?? [],
+    };
   },
 
   async updatePermissions(roleOrPayload: any, moduleName?: string, accessLevel?: string) {
@@ -449,8 +510,11 @@ export const featureService = {
     return { ok: false, success: false, error: res.error || 'Failed to save ID Card settings' };
   },
 
-  async getDocuments() {
-    const res = await apiClient<any>('/documents', { method: 'GET' });
+  async getDocuments(all?: boolean) {
+    const res = await apiClient<any>('/documents', {
+      method: 'GET',
+      params: all ? { all: 'true' } : undefined,
+    });
     return res.data?.data ?? [];
   },
 
@@ -459,19 +523,33 @@ export const featureService = {
       typeof first === 'object'
         ? {
             title: first.name || first.title || first.fileName,
-            type: first.type || 'ID Proof',
-            issueDate: first.uploadedAt || '2026-10-04',
+            name: first.name || first.title || first.fileName,
+            type: first.type || first.kind || 'ID Proof',
+            kind: first.kind || first.type || 'ID Proof',
+            fileName: first.fileName || first.name,
+            mime: first.mime,
+            sizeBytes: first.sizeBytes,
           }
-        : { title: first, type: typeParam || 'ID Proof', issueDate };
+        : { title: first, name: first, type: typeParam || 'ID Proof', kind: typeParam || 'ID Proof', issueDate };
 
     const res = await apiClient<any>('/documents', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
     if (res.data?.ok) {
-      return { ok: true, success: true, message: res.data.message, data: res.data.document ?? res.data };
+      return { ok: true, success: true, message: res.data.message, data: res.data.document ?? res.data.data };
     }
     return { ok: false, success: false, error: res.error || 'Failed to upload document' };
+  },
+
+  async deleteDocument(id: string) {
+    const res = await apiClient<any>(`/documents?id=${id}`, {
+      method: 'DELETE',
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message };
+    }
+    return { ok: false, success: false, error: res.error || 'Failed to delete document' };
   },
 
   async getAuditLogs(category?: string) {
