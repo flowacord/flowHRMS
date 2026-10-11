@@ -124,6 +124,7 @@ function RootLayoutNav() {
               <Stack.Screen name="id-card" options={{ headerShown: false }} />
               <Stack.Screen name="account" options={{ headerShown: false }} />
               <Stack.Screen name="consent" options={{ headerShown: false }} />
+              <Stack.Screen name="help" options={{ headerShown: false }} />
               <Stack.Screen
                 name="modal"
                 options={{

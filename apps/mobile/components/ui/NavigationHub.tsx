@@ -273,13 +273,14 @@ export function NavigationHub({
           title: 'DPDP Privacy & Consent',
           subtitle: 'Statutory compliance & data processing rights',
           icon: ShieldCheck,
-          onPress: onConsentPress,
+          route: '/consent',
+          onPress: onConsentPress || (() => router.push('/consent')),
         },
         {
           title: 'Help & Knowledge Base',
           subtitle: 'User manuals, walkthroughs, and support',
           icon: HelpCircle,
-          route: '/company-settings',
+          route: '/help',
         },
         {
           title: 'Sign Out',
@@ -329,13 +330,14 @@ export function NavigationHub({
           title: 'DPDP Privacy & Consent',
           subtitle: 'Statutory privacy terms & declarations',
           icon: ShieldCheck,
-          onPress: onConsentPress,
+          route: '/consent',
+          onPress: onConsentPress || (() => router.push('/consent')),
         },
         {
           title: 'Help & Support',
           subtitle: 'FAQs, contact HR, and feedback',
           icon: HelpCircle,
-          route: '/company-settings',
+          route: '/help',
         },
         {
           title: 'Sign Out',

@@ -580,15 +580,34 @@ export const featureService = {
     return res.data?.data ?? null;
   },
 
-  async changePassword(currentPassword: string, newPassword: string) {
+  async changePassword(currentPassword: string, newPassword: string, confirmPassword?: string) {
     const res = await apiClient<any>('/account', {
       method: 'PUT',
-      body: JSON.stringify({ action: 'change-password', currentPassword, newPassword }),
+      body: JSON.stringify({ action: 'change-password', currentPassword, newPassword, confirmPassword }),
     });
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message };
     }
     return { ok: false, success: false, error: res.error || res.data?.error || 'Password update failed' };
+  },
+
+  async getConsentStanding() {
+    const res = await apiClient<any>('/consent', { method: 'GET' });
+    return {
+      accepted: Boolean(res.data?.accepted),
+      consent: res.data?.consent ?? null,
+    };
+  },
+
+  async recordConsent(payload?: { marketingConsent?: boolean }) {
+    const res = await apiClient<any>('/consent', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message, consent: res.data.consent };
+    }
+    return { ok: false, success: false, error: res.error || 'Failed to record consent' };
   },
 };
 

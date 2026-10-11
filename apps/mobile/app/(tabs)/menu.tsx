@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { View, StyleSheet, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import { NavigationHub } from '@/components/ui/NavigationHub';
-import { ConsentModal } from '@/components/ui/ConsentModal';
 import { useAuth } from '@/lib/auth-context';
 
 import { getTheme } from '@/constants/Theme';
@@ -17,7 +16,6 @@ export default function MenuScreen() {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
   const { user, signOut } = useAuth();
-  const [consentVisible, setConsentVisible] = useState(false);
 
   const handleSignOut = () => {
     Alert.alert(
@@ -49,15 +47,7 @@ export default function MenuScreen() {
         workspaceName={resolvedWorkspace}
         trialDaysLeft={26}
         onSignOut={handleSignOut}
-        onConsentPress={() => setConsentVisible(true)}
-      />
-
-      <ConsentModal
-        visible={consentVisible}
-        userName={resolvedUserName}
-        onAgree={() => setConsentVisible(false)}
-        onDecline={() => setConsentVisible(false)}
-        onClose={() => setConsentVisible(false)}
+        onConsentPress={() => router.push('/consent')}
       />
     </View>
   );

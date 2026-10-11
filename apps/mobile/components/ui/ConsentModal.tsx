@@ -11,6 +11,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   ShieldCheck,
   Check,
+  CheckCircle2,
   X,
   FileText,
   ExternalLink,
@@ -26,6 +27,15 @@ interface ConsentModalProps {
   onAgree: () => void;
   onDecline: () => void;
   onClose?: () => void;
+  alreadyAccepted?: boolean;
+  consentDetails?: {
+    status?: string;
+    version?: string;
+    acceptedAt?: string;
+    acceptedBy?: string;
+    tenantName?: string;
+    role?: string;
+  } | null;
 }
 
 interface AffirmationItem {
@@ -83,13 +93,35 @@ export function ConsentModal({
   onAgree,
   onDecline,
   onClose,
+  alreadyAccepted = false,
+  consentDetails,
 }: ConsentModalProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
 
-  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
+  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>(() => {
+    if (alreadyAccepted) {
+      const initial: Record<string, boolean> = {};
+      AFFIRMATIONS.forEach((a) => {
+        initial[a.id] = true;
+      });
+      return initial;
+    }
+    return {};
+  });
+
+  React.useEffect(() => {
+    if (alreadyAccepted) {
+      const all: Record<string, boolean> = {};
+      AFFIRMATIONS.forEach((a) => {
+        all[a.id] = true;
+      });
+      setCheckedIds(all);
+    }
+  }, [alreadyAccepted]);
 
   const toggleCheck = (id: string) => {
+    if (alreadyAccepted) return; // Locked once on record
     setCheckedIds((prev) => ({
       ...prev,
       [id]: !prev[id],
@@ -97,7 +129,7 @@ export function ConsentModal({
   };
 
   const requiredItems = AFFIRMATIONS.filter((item) => item.required);
-  const allRequiredChecked = requiredItems.every((item) => checkedIds[item.id]);
+  const allRequiredChecked = alreadyAccepted || requiredItems.every((item) => checkedIds[item.id]);
 
   return (
     <Modal
@@ -154,59 +186,83 @@ export function ConsentModal({
         >
           {/* Greeting Header */}
           <Text style={[styles.mainTitle, { color: t.colors.brandNavy }]}>
-            Before you continue
+            {alreadyAccepted ? 'DPDP Privacy & Consent' : 'Before you continue'}
           </Text>
           <Text style={[styles.subtitle, { color: t.colors.textSecondary }]}>
             <Text style={[styles.boldText, { color: t.colors.brandNavy }]}>
               {userName}
             </Text>
-            , please read how your personal data is used in FlowHRMS and give
-            your consent. You can withdraw it later from{' '}
-            <Text style={{ color: t.colors.brandPrimary, fontWeight: '600' }}>
-              Account → Privacy & consent
-            </Text>
-            .
+            {alreadyAccepted
+              ? ', your DPDP Act 2023 data governance affirmations are active on record. You can review your consent scope below.'
+              : ', please read how your personal data is used in FlowHRMS and give your consent. You can withdraw it later from Account → Privacy & consent.'}
           </Text>
 
-          {/* DPDP Trust Reassurance Banner */}
-          <View
-            style={[
-              styles.reassuranceBanner,
-              {
-                backgroundColor: t.colors.brandPrimarySubtle,
-                borderColor: t.colors.brandPrimarySubtleHover,
-              },
-            ]}
-          >
+          {/* Already Accepted Status Banner vs Trust Reassurance Banner */}
+          {alreadyAccepted ? (
             <View
               style={[
-                styles.shieldIconWrap,
-                { backgroundColor: t.colors.brandPrimary },
+                styles.verifiedBanner,
+                {
+                  backgroundColor: '#ECFDF5',
+                  borderColor: '#A7F3D0',
+                },
               ]}
             >
-              <ShieldCheck size={16} color="#FFFFFF" />
+              <View style={styles.verifiedIconWrap}>
+                <CheckCircle2 size={20} color="#059669" />
+              </View>
+              <View style={styles.verifiedTextCol}>
+                <Text style={[styles.verifiedTitle, { color: '#065F46' }]}>
+                  Consent on Record • Active & Valid
+                </Text>
+                <Text style={[styles.verifiedDesc, { color: '#047857' }]}>
+                  Affirmed on {consentDetails?.acceptedAt || 'Record'} • {consentDetails?.version || 'v1.0 (DPDP Act, 2023)'}
+                  {consentDetails?.acceptedBy
+                    ? `\nDigitally affirmed by ${consentDetails.acceptedBy} (${consentDetails?.role || 'Member'})`
+                    : ''}
+                </Text>
+              </View>
             </View>
-            <View style={styles.reassuranceTextCol}>
-              <Text
+          ) : (
+            <View
+              style={[
+                styles.reassuranceBanner,
+                {
+                  backgroundColor: t.colors.brandPrimarySubtle,
+                  borderColor: t.colors.brandPrimarySubtleHover,
+                },
+              ]}
+            >
+              <View
                 style={[
-                  styles.reassuranceTitle,
-                  { color: t.colors.brandNavy },
+                  styles.shieldIconWrap,
+                  { backgroundColor: t.colors.brandPrimary },
                 ]}
               >
-                Evidence, not surveillance
-              </Text>
-              <Text
-                style={[
-                  styles.reassuranceDesc,
-                  { color: t.colors.textSecondary },
-                ]}
-              >
-                Location is captured strictly at check-in/out moments. Continuous
-                background tracking is disabled by default adhering to Indian DPDP
-                Act 2023 principles.
-              </Text>
+                <ShieldCheck size={16} color="#FFFFFF" />
+              </View>
+              <View style={styles.reassuranceTextCol}>
+                <Text
+                  style={[
+                    styles.reassuranceTitle,
+                    { color: t.colors.brandNavy },
+                  ]}
+                >
+                  Evidence, not surveillance
+                </Text>
+                <Text
+                  style={[
+                    styles.reassuranceDesc,
+                    { color: t.colors.textSecondary },
+                  ]}
+                >
+                  Location is captured strictly at check-in/out moments. Continuous
+                  background tracking is disabled by default adhering to Indian DPDP
+                  Act 2023 principles.
+                </Text>
+              </View>
             </View>
-          </View>
+          )}
 
           {/* Legal Notice Box */}
           <View
@@ -253,7 +309,7 @@ export function ConsentModal({
                     { color: t.colors.textTertiary },
                   ]}
                 >
-                  v2.0 (India)
+                  {consentDetails?.version ? consentDetails.version : 'v2.0 (India)'}
                 </Text>
               </View>
             </View>
@@ -315,15 +371,15 @@ export function ConsentModal({
               <Text
                 style={[
                   styles.affirmationsCounter,
-                  { color: t.colors.textTertiary },
+                  { color: alreadyAccepted ? '#059669' : t.colors.textTertiary },
                 ]}
               >
-                6 Required
+                {alreadyAccepted ? '✓ All on Record' : '* Mandatory terms'}
               </Text>
             </View>
 
             {AFFIRMATIONS.map((item) => {
-              const isChecked = !!checkedIds[item.id];
+              const isChecked = alreadyAccepted ? true : !!checkedIds[item.id];
               return (
                 <TouchableOpacity
                   key={item.id}
@@ -332,11 +388,14 @@ export function ConsentModal({
                     {
                       backgroundColor: t.colors.surfaceDefault,
                       borderColor: isChecked
-                        ? t.colors.brandPrimary
+                        ? alreadyAccepted
+                          ? '#A7F3D0'
+                          : t.colors.brandPrimary
                         : t.colors.borderDefault,
                     },
                   ]}
                   onPress={() => toggleCheck(item.id)}
+                  disabled={alreadyAccepted}
                   activeOpacity={0.7}
                 >
                   <View
@@ -344,10 +403,14 @@ export function ConsentModal({
                       styles.checkboxSquare,
                       {
                         borderColor: isChecked
-                          ? t.colors.brandPrimary
+                          ? alreadyAccepted
+                            ? '#059669'
+                            : t.colors.brandPrimary
                           : t.colors.borderStrong,
                         backgroundColor: isChecked
-                          ? t.colors.brandPrimary
+                          ? alreadyAccepted
+                            ? '#059669'
+                            : t.colors.brandPrimary
                           : 'transparent',
                       },
                     ]}
@@ -363,17 +426,15 @@ export function ConsentModal({
                       ]}
                     >
                       {item.text}
+                      {item.required && !alreadyAccepted && (
+                        <Text style={{ color: t.colors.status.error.text, fontWeight: '700' }}> *</Text>
+                      )}
                     </Text>
-                    <Text
-                      style={[
-                        styles.requiredTag,
-                        item.required
-                          ? { color: t.colors.status.error.text }
-                          : { color: t.colors.textTertiary },
-                      ]}
-                    >
-                      {item.required ? 'Required' : 'Optional'}
-                    </Text>
+                    {alreadyAccepted && (
+                      <Text style={[styles.requiredTag, { color: '#059669' }]}>
+                        ✓ Affirmed on Record
+                      </Text>
+                    )}
                   </View>
                 </TouchableOpacity>
               );
@@ -391,53 +452,78 @@ export function ConsentModal({
             },
           ]}
         >
-          <TouchableOpacity
-            style={[
-              styles.agreeButton,
-              allRequiredChecked
-                ? { backgroundColor: t.colors.brandPrimary }
-                : { backgroundColor: t.colors.surfaceDisabled },
-            ]}
-            disabled={!allRequiredChecked}
-            onPress={onAgree}
-            activeOpacity={0.8}
-          >
-            <Text
-              style={[
-                styles.agreeButtonText,
-                allRequiredChecked
-                  ? { color: '#FFFFFF' }
-                  : { color: t.colors.textDisabled },
-              ]}
-            >
-              I agree — continue
-            </Text>
-            <ArrowRight
-              size={16}
-              color={allRequiredChecked ? '#FFFFFF' : t.colors.textDisabled}
-            />
-          </TouchableOpacity>
+          {alreadyAccepted ? (
+            <>
+              <TouchableOpacity
+                style={[styles.agreeButton, { backgroundColor: t.colors.brandPrimary }]}
+                onPress={onClose || onAgree}
+                activeOpacity={0.8}
+              >
+                <Text style={[styles.agreeButtonText, { color: '#FFFFFF' }]}>
+                  Consent on Record • Done
+                </Text>
+                <Check size={16} color="#FFFFFF" strokeWidth={2.5} />
+              </TouchableOpacity>
 
-          <Text
-            style={[
-              styles.helperText,
-              allRequiredChecked
-                ? { color: t.colors.status.success.text }
-                : { color: t.colors.textTertiary },
-            ]}
-          >
-            {allRequiredChecked
-              ? '✓ All requirements met. You can now proceed.'
-              : 'Tick every box marked Required to continue.'}
-          </Text>
+              <Text style={[styles.helperText, { color: '#059669' }]}>
+                ✓ Your DPDP consent is recorded in the live registry. No re-acceptance is required.
+              </Text>
 
-          <TouchableOpacity onPress={onDecline} activeOpacity={0.7}>
-            <Text
-              style={[styles.declineText, { color: t.colors.brandPrimary }]}
-            >
-              I don't agree — sign out
-            </Text>
-          </TouchableOpacity>
+              <TouchableOpacity onPress={onClose || onAgree} activeOpacity={0.7}>
+                <Text style={[styles.declineText, { color: t.colors.textTertiary }]}>
+                  Questions about your data? Write to help@flowacord.com
+                </Text>
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.agreeButton,
+                  allRequiredChecked
+                    ? { backgroundColor: t.colors.brandPrimary }
+                    : { backgroundColor: t.colors.surfaceDisabled },
+                ]}
+                disabled={!allRequiredChecked}
+                onPress={onAgree}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[
+                    styles.agreeButtonText,
+                    allRequiredChecked
+                      ? { color: '#FFFFFF' }
+                      : { color: t.colors.textDisabled },
+                  ]}
+                >
+                  I agree — continue
+                </Text>
+                <ArrowRight
+                  size={16}
+                  color={allRequiredChecked ? '#FFFFFF' : t.colors.textDisabled}
+                />
+              </TouchableOpacity>
+
+              <Text
+                style={[
+                  styles.helperText,
+                  allRequiredChecked
+                    ? { color: t.colors.status.success.text }
+                    : { color: t.colors.textTertiary },
+                ]}
+              >
+                {allRequiredChecked
+                  ? '✓ All requirements met. You can now proceed.'
+                  : 'Tick every box marked Required to continue.'}
+              </Text>
+
+              <TouchableOpacity onPress={onDecline} activeOpacity={0.7}>
+                <Text style={[styles.declineText, { color: t.colors.brandPrimary }]}>
+                  I don't agree — sign out
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       </SafeAreaView>
     </Modal>
@@ -498,6 +584,30 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     marginBottom: 16,
+  },
+  verifiedBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 16,
+  },
+  verifiedIconWrap: {
+    marginTop: 2,
+  },
+  verifiedTextCol: {
+    flex: 1,
+  },
+  verifiedTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 3,
+  },
+  verifiedDesc: {
+    fontSize: 11.5,
+    lineHeight: 16,
   },
   shieldIconWrap: {
     width: 26,
