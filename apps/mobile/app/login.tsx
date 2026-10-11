@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -6,14 +6,21 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Alert,
   ActivityIndicator,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Modal,
+  LayoutAnimation,
+  UIManager,
 } from 'react-native';
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
 import {
   Mail,
   Lock,
@@ -23,53 +30,45 @@ import {
   User,
   Phone,
   CheckCircle2,
-  ShieldCheck,
-  Sparkles,
   ArrowRight,
-  KeyRound,
   Fingerprint,
-  Users,
-  Briefcase,
-  ExternalLink,
   X,
+  Sparkles,
 } from 'lucide-react-native';
-import { getTheme } from '@/constants/Theme';
+import { getTheme, FlowTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
-import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
-import { StatusChip } from '@/components/ui/StatusChip';
 import { ConsentModal } from '@/components/ui/ConsentModal';
 import { useToast } from '@/components/ui/Toast';
-import { authService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
-import { FlowHRMSAppIcon } from '@/components/brand/FlowHRMSAppIcon';
 
 type AuthMode = 'sign-in' | 'sign-up';
+const SAVED_EMAIL_KEY = '@flowhrms_saved_email';
 
 /**
- * Mobile Authentication Screen (Sign In & Sign Up / Start Free Trial)
- * Designed to mirror FlowHRMS web authentication (Screen E1 & /start)
- * following the "Respectful Field Utility" design system with warm canvas,
- * crisp inputs, instant demo profile switchers, and full DPDP 2023 compliance.
+ * Mobile Authentication Screen
+ * Clean, elegant, generalized login & workspace registration.
+ * Fully responsive, keyboard-friendly, with zero hardcoded account switches.
  */
 export default function LoginScreen() {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
+  const isDark = colorScheme === 'dark';
   const router = useRouter();
   const toast = useToast();
-  const { signIn, signInDemo, signUp } = useAuth();
+  const { signIn, signUp } = useAuth();
 
   const [mode, setMode] = useState<AuthMode>('sign-in');
   const [loading, setLoading] = useState(false);
 
-  // Sign In Form State
-  const [email, setEmail] = useState('codeschoolrp@gmail.com');
-  const [password, setPassword] = useState('flowacord2026');
+  // Sign In Form State (Generalized - no hardcoded demo credentials)
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [focusedInput, setFocusedInput] = useState<string | null>(null);
 
-  // Sign Up / Trial Form State
+  // Sign Up / Workspace Registration Form State
   const [companyName, setCompanyName] = useState('');
   const [fullName, setFullName] = useState('');
   const [workEmail, setWorkEmail] = useState('');
@@ -77,59 +76,99 @@ export default function LoginScreen() {
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [teamSize, setTeamSize] = useState('11-50');
-  const [industry, setIndustry] = useState('Logistics & Fleet');
   const [consentAgreed, setConsentAgreed] = useState(false);
 
   // Modals
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotSent, setForgotSent] = useState(false);
   const [consentModalVisible, setConsentModalVisible] = useState(false);
 
-  // Quick Demo Account Selectors
-  const fillDemoAccount = (role: 'owner' | 'field') => {
-    if (role === 'owner') {
-      setEmail('codeschoolrp@gmail.com');
-      setPassword('flowacord2026');
-    } else {
-      setEmail('rishabh17704@gmail.com');
-      setPassword('flowacord2026');
+  const scrollViewRef = useRef<ScrollView>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  // Preload remembered email on mount if user previously opted in
+  useEffect(() => {
+    async function loadSavedEmail() {
+      try {
+        const saved = await SecureStore.getItemAsync(SAVED_EMAIL_KEY);
+        if (saved) {
+          setEmail(saved);
+        }
+      } catch {}
     }
+    loadSavedEmail();
+  }, []);
+
+  // Track keyboard height and animate smooth upward shift when drawer opens
+  useEffect(() => {
+    const showSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      (e) => {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setKeyboardHeight(e.endCoordinates.height);
+      }
+    );
+    const hideSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setKeyboardHeight(0);
+      }
+    );
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  // Smoothly scroll focused input into clear view above the native keyboard drawer
+  const handleInputFocus = (field: string) => {
+    setFocusedInput(field);
+    setTimeout(() => {
+      if (field === 'password' || field === 'newPassword' || field === 'mobile') {
+        scrollViewRef.current?.scrollToEnd({ animated: true });
+      } else if (field === 'email' || field === 'workEmail' || field === 'fullName' || field === 'company') {
+        scrollViewRef.current?.scrollTo({ y: 30, animated: true });
+      }
+    }, 120);
   };
 
-  /**
-   * Step 2 Authentication -> Step 3 Role Resolution
-   */
   const handleSignIn = async () => {
-    if (!email.trim() || !password.trim()) {
+    const trimmedEmail = email.trim();
+    const trimmedPassword = password.trim();
+
+    if (!trimmedEmail || !trimmedPassword) {
       toast.error('Please enter your work email and password.');
       return;
     }
 
     setLoading(true);
     try {
-      const res = await signIn(email.trim(), password);
+      // Save or clear remembered email
+      if (rememberMe) {
+        await SecureStore.setItemAsync(SAVED_EMAIL_KEY, trimmedEmail).catch(() => {});
+      } else {
+        await SecureStore.deleteItemAsync(SAVED_EMAIL_KEY).catch(() => {});
+      }
+
+      const res = await signIn(trimmedEmail, trimmedPassword);
       setLoading(false);
+
       if (res.ok) {
-        const isAdmin = res.role === 'Owner' || res.role === 'Admin';
-        toast.success(
-          isAdmin
-            ? 'Welcome back! Opening Admin Dashboard...'
-            : 'Welcome back! Opening your Home...'
-        );
+        toast.success('Welcome back!');
         router.replace('/(tabs)');
       } else {
-        toast.error(res.error || 'Invalid credentials. Please verify and try again.');
+        toast.error(res.error || 'Invalid email or password. Please verify and try again.');
       }
     } catch {
       setLoading(false);
-      toast.error('Unable to connect. Please check your internet and try again.');
+      toast.error('Unable to connect. Please check your internet connection.');
     }
   };
 
   const handleSignUp = async () => {
     if (!companyName.trim()) {
-      toast.error('Please enter your registered company or warehouse name.');
+      toast.error('Please enter your company or organization name.');
       return;
     }
     if (!fullName.trim()) {
@@ -141,7 +180,7 @@ export default function LoginScreen() {
       return;
     }
     if (!mobileNumber.trim() || mobileNumber.length < 10) {
-      toast.error('Please enter a valid 10-digit Indian mobile number.');
+      toast.error('Please enter a valid 10-digit mobile number.');
       return;
     }
     if (!newPassword || newPassword.length < 8) {
@@ -149,7 +188,7 @@ export default function LoginScreen() {
       return;
     }
     if (!consentAgreed) {
-      toast.error('Please review and agree to DPDP Act 2023 terms to activate trial.');
+      toast.error('Please review and agree to DPDP Act 2023 terms to proceed.');
       return;
     }
 
@@ -162,30 +201,20 @@ export default function LoginScreen() {
         mobileNumber: mobileNumber.trim(),
         password: newPassword,
         teamSize,
-        industry,
+        industry: 'General Enterprise',
         dpdpConsent: consentAgreed,
       });
       setLoading(false);
+
       if (res.ok) {
-        toast.success('Workspace created successfully! Opening Dashboard...');
+        toast.success('Company workspace created! Welcome to FlowHRMS.');
         router.replace('/(tabs)');
       } else {
-        toast.error(res.error || 'Failed to activate trial workspace.');
+        toast.error(res.error || 'Failed to create workspace. Please try again.');
       }
     } catch {
       setLoading(false);
       toast.error('Unable to connect. Please check your internet connection.');
-    }
-  };
-
-  const handleBiometricAuth = async () => {
-    toast.info('Scanning biometric sensor...');
-    try {
-      await signIn('codeschoolrp@gmail.com', 'flowacord2026');
-      toast.success('Biometric verified. Opening Dashboard...');
-      router.replace('/(tabs)');
-    } catch {
-      toast.error('Biometric verification failed.');
     }
   };
 
@@ -194,208 +223,153 @@ export default function LoginScreen() {
       toast.error('Please enter a valid registered email address.');
       return;
     }
-    setForgotSent(true);
-    toast.success(`Password recovery link dispatched to ${forgotEmail}.`);
+    toast.success(`Password reset instructions sent to ${forgotEmail}.`);
+    setForgotModalVisible(false);
   };
 
   return (
     <SafeAreaView
-      style={[styles.safeArea, { backgroundColor: t.colors.surfaceCanvasWarm }]}
+      style={[styles.safeArea, { backgroundColor: isDark ? FlowTheme.colors.surfaceCanvas : t.colors.surfaceCanvasWarm }]}
       edges={['top', 'left', 'right', 'bottom']}
     >
       <KeyboardAvoidingView
-        style={styles.container}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+        style={styles.keyboardView}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          ref={scrollViewRef}
           style={styles.scrollView}
-          contentContainerStyle={styles.scrollContent}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              justifyContent: keyboardHeight > 0 ? 'flex-start' : 'center',
+              paddingTop: keyboardHeight > 0 ? 16 : 24,
+              paddingBottom: keyboardHeight > 0 ? keyboardHeight + 40 : 24,
+            },
+          ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
         >
           <View style={styles.centerContainer}>
             {/* Header Brand Lockup */}
-            <View style={styles.brandLockup}>
-              <FlowHRMSAppIcon size={52} />
-              <View style={{ marginTop: 12, marginBottom: 4 }}>
-                <FlowHRMSLogo width={190} height={35} variant={colorScheme === 'dark' ? 'dark' : 'light'} />
-              </View>
-              <Text style={[styles.brandTagline, { color: t.colors.textSecondary }]}>
-                Modern Field Workforce Management & Indian SME Compliance
-              </Text>
+            <View style={styles.brandContainer}>
+              <FlowHRMSLogo width={210} variant={isDark ? 'dark' : 'light'} />
             </View>
 
-          {/* Mode Switcher Segmented Tabs */}
-          <View
-            style={[
-              styles.segmentContainer,
-              {
-                backgroundColor: t.colors.surfaceSunken,
-                borderColor: t.colors.borderSubtle,
-              },
-            ]}
-          >
-            <TouchableOpacity
+            {/* Mode Switcher Tabs */}
+            <View
               style={[
-                styles.segmentTab,
-                mode === 'sign-in' && [
-                  styles.segmentTabActive,
-                  { backgroundColor: t.colors.surfaceDefault },
-                ],
+                styles.tabSwitcher,
+                {
+                  backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                  borderColor: t.colors.borderSubtle,
+                },
               ]}
-              onPress={() => setMode('sign-in')}
-              activeOpacity={0.8}
             >
-              <Text
+              <TouchableOpacity
                 style={[
-                  styles.segmentTabText,
-                  { color: mode === 'sign-in' ? t.colors.brandNavy : t.colors.textTertiary },
-                  mode === 'sign-in' && styles.segmentTabTextActive,
+                  styles.tabButton,
+                  mode === 'sign-in' && [
+                    styles.tabButtonActive,
+                    { backgroundColor: isDark ? FlowTheme.colors.surfaceDefault : t.colors.surfaceDefault },
+                  ],
                 ]}
-              >
-                Sign In
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.segmentTab,
-                mode === 'sign-up' && [
-                  styles.segmentTabActive,
-                  { backgroundColor: t.colors.surfaceDefault },
-                ],
-              ]}
-              onPress={() => setMode('sign-up')}
-              activeOpacity={0.8}
-            >
-              <Text
-                style={[
-                  styles.segmentTabText,
-                  { color: mode === 'sign-up' ? t.colors.brandNavy : t.colors.textTertiary },
-                  mode === 'sign-up' && styles.segmentTabTextActive,
-                ]}
-              >
-                Start Free Trial
-              </Text>
-              <View
-                style={[
-                  styles.freePill,
-                  { backgroundColor: t.colors.accentPositiveBg },
-                ]}
+                onPress={() => setMode('sign-in')}
+                activeOpacity={0.8}
               >
                 <Text
                   style={[
-                    styles.freePillText,
-                    { color: t.colors.status.success.text },
+                    styles.tabButtonText,
+                    { color: mode === 'sign-in' ? t.colors.textPrimary : t.colors.textTertiary },
+                    mode === 'sign-in' && styles.tabButtonTextActive,
                   ]}
                 >
-                  30D FREE
+                  Sign In
                 </Text>
-              </View>
-            </TouchableOpacity>
-          </View>
+              </TouchableOpacity>
 
-          {/* ========================================================
-              MODE 1: SIGN IN
-             ======================================================== */}
-          {mode === 'sign-in' ? (
-            <View style={styles.formSection}>
-              {/* Demo Account Quick Switcher */}
-              <View style={styles.demoSwitcherBox}>
-                <Text style={[styles.demoSwitcherLabel, { color: t.colors.textTertiary }]}>
-                  QUICK 1-TAP ROLE SWITCH
+              <TouchableOpacity
+                style={[
+                  styles.tabButton,
+                  mode === 'sign-up' && [
+                    styles.tabButtonActive,
+                    { backgroundColor: isDark ? FlowTheme.colors.surfaceDefault : t.colors.surfaceDefault },
+                  ],
+                ]}
+                onPress={() => setMode('sign-up')}
+                activeOpacity={0.8}
+              >
+                <Text
+                  style={[
+                    styles.tabButtonText,
+                    { color: mode === 'sign-up' ? t.colors.textPrimary : t.colors.textTertiary },
+                    mode === 'sign-up' && styles.tabButtonTextActive,
+                  ]}
+                >
+                  New Company
                 </Text>
-                <View style={styles.demoChipsRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.demoChip,
-                      email === 'codeschoolrp@gmail.com' && {
-                        backgroundColor: t.colors.brandPrimarySubtle,
-                        borderColor: t.colors.brandPrimary,
-                      },
-                      { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceDefault },
-                    ]}
-                    onPress={() => fillDemoAccount('owner')}
-                  >
-                    <Text style={styles.demoChipEmoji}>👑</Text>
-                    <Text
-                      style={[
-                        styles.demoChipText,
-                        { color: email === 'codeschoolrp@gmail.com' ? t.colors.brandPrimary : t.colors.textPrimary },
-                      ]}
-                    >
-                      Owner (CodeSchool)
-                    </Text>
-                  </TouchableOpacity>
+              </TouchableOpacity>
+            </View>
 
-                  <TouchableOpacity
-                    style={[
-                      styles.demoChip,
-                      email === 'rishabh17704@gmail.com' && {
-                        backgroundColor: t.colors.brandPrimarySubtle,
-                        borderColor: t.colors.brandPrimary,
-                      },
-                      { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceDefault },
-                    ]}
-                    onPress={() => fillDemoAccount('field')}
-                  >
-                    <Text style={styles.demoChipEmoji}>👤</Text>
-                    <Text
-                      style={[
-                        styles.demoChipText,
-                        { color: email === 'rishabh17704@gmail.com' ? t.colors.brandPrimary : t.colors.textPrimary },
-                      ]}
-                    >
-                      Employee (Rishabh)
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              {/* Inputs Form */}
-              <Card style={styles.formCard}>
+            {/* ========================================================
+                SIGN IN FORM
+               ======================================================== */}
+            {mode === 'sign-in' ? (
+              <View
+                style={[
+                  styles.formCard,
+                  {
+                    backgroundColor: isDark ? FlowTheme.colors.surfaceDefault : t.colors.surfaceDefault,
+                    borderColor: t.colors.borderDefault,
+                  },
+                ]}
+              >
+                {/* Email or Employee Code */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    WORK EMAIL OR EMPLOYEE CODE
+                    Work Email or Employee ID
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'email' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
-                    <Mail size={18} color={t.colors.textTertiary} />
+                    <Mail size={18} color={focusedInput === 'email' ? FlowTheme.colors.brandPrimary : t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="you@company.in or EMP-0001"
+                      placeholder="name@company.com"
                       placeholderTextColor={t.colors.textTertiary}
                       value={email}
                       onChangeText={setEmail}
                       keyboardType="email-address"
                       autoCapitalize="none"
                       autoCorrect={false}
+                      onFocus={() => handleInputFocus('email')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                   </View>
                 </View>
 
+                {/* Password */}
                 <View style={styles.inputGroup}>
                   <View style={styles.labelRow}>
                     <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                      PASSWORD
+                      Password
                     </Text>
                     <TouchableOpacity
                       onPress={() => {
                         setForgotEmail(email);
-                        setForgotSent(false);
                         setForgotModalVisible(true);
                       }}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                     >
-                      <Text style={[styles.forgotLink, { color: t.colors.brandPrimary }]}>
+                      <Text style={[styles.forgotLink, { color: FlowTheme.colors.brandPrimary }]}>
                         Forgot?
                       </Text>
                     </TouchableOpacity>
@@ -404,19 +378,21 @@ export default function LoginScreen() {
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'password' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
-                    <Lock size={18} color={t.colors.textTertiary} />
+                    <Lock size={18} color={focusedInput === 'password' ? FlowTheme.colors.brandPrimary : t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="Enter password"
+                      placeholder="Enter your password"
                       placeholderTextColor={t.colors.textTertiary}
                       value={password}
                       onChangeText={setPassword}
                       secureTextEntry={!showPassword}
+                      onFocus={() => handleInputFocus('password')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                     <TouchableOpacity
                       onPress={() => setShowPassword(!showPassword)}
@@ -441,22 +417,22 @@ export default function LoginScreen() {
                   <View
                     style={[
                       styles.checkbox,
-                      { borderColor: rememberMe ? t.colors.brandPrimary : t.colors.borderDefault },
-                      rememberMe && { backgroundColor: t.colors.brandPrimary },
+                      { borderColor: rememberMe ? FlowTheme.colors.brandPrimary : t.colors.borderDefault },
+                      rememberMe && { backgroundColor: FlowTheme.colors.brandPrimary },
                     ]}
                   >
                     {rememberMe && <CheckCircle2 size={13} color="#FFFFFF" />}
                   </View>
                   <Text style={[styles.rememberText, { color: t.colors.textSecondary }]}>
-                    Keep me signed in on this mobile device
+                    Remember my email on this device
                   </Text>
                 </TouchableOpacity>
 
                 {/* Primary Sign In Button */}
                 <TouchableOpacity
                   style={[
-                    styles.primaryBtn,
-                    { backgroundColor: t.colors.brandPrimary },
+                    styles.primaryButton,
+                    { backgroundColor: FlowTheme.colors.brandPrimary },
                     loading && { opacity: 0.8 },
                   ]}
                   onPress={handleSignIn}
@@ -467,110 +443,75 @@ export default function LoginScreen() {
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
                     <>
-                      <Text style={styles.primaryBtnText}>Sign In to Workspace</Text>
-                      <ArrowRight size={17} color="#FFFFFF" />
+                      <Text style={styles.primaryButtonText}>Sign In</Text>
+                      <ArrowRight size={18} color="#FFFFFF" />
                     </>
                   )}
                 </TouchableOpacity>
-
-                {/* Biometric Sign In Option */}
-                <View style={styles.dividerRow}>
-                  <View style={[styles.dividerLine, { backgroundColor: t.colors.borderSubtle }]} />
-                  <Text style={[styles.dividerText, { color: t.colors.textTertiary }]}>OR</Text>
-                  <View style={[styles.dividerLine, { backgroundColor: t.colors.borderSubtle }]} />
-                </View>
-
-                <TouchableOpacity
-                  style={[
-                    styles.biometricBtn,
-                    {
-                      backgroundColor: t.colors.surfaceDefault,
-                      borderColor: t.colors.borderDefault,
-                    },
-                  ]}
-                  onPress={handleBiometricAuth}
-                  activeOpacity={0.7}
-                >
-                  <Fingerprint size={20} color={t.colors.brandPrimary} />
-                  <Text style={[styles.biometricBtnText, { color: t.colors.textPrimary }]}>
-                    Sign in with Fingerprint / Face ID
-                  </Text>
-                </TouchableOpacity>
-              </Card>
-            </View>
-          ) : (
-            /* ========================================================
-               MODE 2: SIGN UP / START FREE TRIAL
-               ======================================================== */
-            <View style={styles.formSection}>
-              {/* Free Trial Banner */}
+              </View>
+            ) : (
+              /* ========================================================
+                  REGISTER / NEW WORKSPACE FORM
+                 ======================================================== */
               <View
                 style={[
-                  styles.trialBanner,
+                  styles.formCard,
                   {
-                    backgroundColor: t.colors.brandPrimarySubtle,
-                    borderColor: t.colors.borderSubtle,
+                    backgroundColor: isDark ? FlowTheme.colors.surfaceDefault : t.colors.surfaceDefault,
+                    borderColor: t.colors.borderDefault,
                   },
                 ]}
               >
-                <Sparkles size={20} color={t.colors.brandPrimary} />
-                <View style={styles.trialBannerTextWrap}>
-                  <Text style={[styles.trialBannerTitle, { color: t.colors.brandNavy }]}>
-                    30-Day Unrestricted Free Trial
-                  </Text>
-                  <Text style={[styles.trialBannerSub, { color: t.colors.textSecondary }]}>
-                    No credit card required. Full Pro features for your field team.
-                  </Text>
-                </View>
-              </View>
-
-              <Card style={styles.formCard}>
                 {/* Company Name */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    COMPANY / WAREHOUSE LEGAL NAME *
+                    Company Legal or Operating Name
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'company' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
                     <Building2 size={18} color={t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="e.g. Jaipur Float Logistics Pvt Ltd"
+                      placeholder="e.g. Acme Logistics Pvt Ltd"
                       placeholderTextColor={t.colors.textTertiary}
                       value={companyName}
                       onChangeText={setCompanyName}
+                      onFocus={() => handleInputFocus('company')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                   </View>
                 </View>
 
-                {/* Owner Name */}
+                {/* Full Name */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    YOUR FULL NAME *
+                    Your Full Name
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'fullName' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
                     <User size={18} color={t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="e.g. Ankit Sharma"
+                      placeholder="e.g. Rahul Sharma"
                       placeholderTextColor={t.colors.textTertiary}
                       value={fullName}
                       onChangeText={setFullName}
+                      onFocus={() => handleInputFocus('fullName')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                   </View>
                 </View>
@@ -578,46 +519,48 @@ export default function LoginScreen() {
                 {/* Work Email */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    WORK EMAIL ADDRESS *
+                    Work Email Address
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'workEmail' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
                     <Mail size={18} color={t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="you@company.in"
+                      placeholder="admin@company.com"
                       placeholderTextColor={t.colors.textTertiary}
                       value={workEmail}
                       onChangeText={setWorkEmail}
                       keyboardType="email-address"
                       autoCapitalize="none"
+                      onFocus={() => handleInputFocus('workEmail')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                   </View>
                 </View>
 
-                {/* Mobile / WhatsApp Number */}
+                {/* Mobile Number */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    WHATSAPP / MOBILE NUMBER (+91) *
+                    Mobile Number
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'mobile' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
                     <Phone size={18} color={t.colors.textTertiary} />
-                    <Text style={[styles.prefixText, { color: t.colors.textSecondary }]}>+91</Text>
+                    <Text style={[styles.phonePrefix, { color: t.colors.textSecondary }]}>+91</Text>
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
                       placeholder="98765 43210"
@@ -626,32 +569,36 @@ export default function LoginScreen() {
                       onChangeText={setMobileNumber}
                       keyboardType="phone-pad"
                       maxLength={10}
+                      onFocus={() => handleInputFocus('mobile')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                   </View>
                 </View>
 
-                {/* Password */}
+                {/* Create Password */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    CREATE MASTER PASSWORD *
+                    Create Password
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
+                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                        borderColor: focusedInput === 'newPassword' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
                     <Lock size={18} color={t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="Minimum 8 characters"
+                      placeholder="At least 8 characters"
                       placeholderTextColor={t.colors.textTertiary}
                       value={newPassword}
                       onChangeText={setNewPassword}
                       secureTextEntry={!showNewPassword}
+                      onFocus={() => handleInputFocus('newPassword')}
+                      onBlur={() => setFocusedInput(null)}
                     />
                     <TouchableOpacity
                       onPress={() => setShowNewPassword(!showNewPassword)}
@@ -666,30 +613,34 @@ export default function LoginScreen() {
                   </View>
                 </View>
 
-                {/* Team Size Selector */}
+                {/* Team Size Pills */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    TOTAL FIELD & WAREHOUSE STAFF
+                    Total Employees
                   </Text>
-                  <View style={styles.pillsGrid}>
+                  <View style={styles.pillsRow}>
                     {['1-10', '11-50', '51-200', '200+'].map((sz) => (
                       <TouchableOpacity
                         key={sz}
                         style={[
-                          styles.pillOption,
-                          teamSize === sz && [
-                            styles.pillOptionActive,
-                            { backgroundColor: t.colors.brandPrimarySubtle, borderColor: t.colors.brandPrimary },
-                          ],
-                          { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceSunken },
+                          styles.sizePill,
+                          {
+                            borderColor: teamSize === sz ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                            backgroundColor:
+                              teamSize === sz
+                                ? t.colors.brandPrimarySubtle
+                                : t.colors.surfaceSunken,
+                          },
                         ]}
                         onPress={() => setTeamSize(sz)}
                       >
                         <Text
                           style={[
-                            styles.pillOptionText,
-                            { color: teamSize === sz ? t.colors.brandPrimary : t.colors.textSecondary },
-                            teamSize === sz && { fontWeight: '700' },
+                            styles.sizePillText,
+                            {
+                              color: teamSize === sz ? FlowTheme.colors.brandPrimary : t.colors.textSecondary,
+                              fontWeight: teamSize === sz ? '700' : '500',
+                            },
                           ]}
                         >
                           {sz}
@@ -699,76 +650,38 @@ export default function LoginScreen() {
                   </View>
                 </View>
 
-                {/* Industry Selector */}
-                <View style={styles.inputGroup}>
-                  <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    PRIMARY INDUSTRY
-                  </Text>
-                  <View style={styles.pillsGrid}>
-                    {[
-                      'Logistics & Fleet',
-                      'Wholesale & Trade',
-                      'Manufacturing',
-                      'Field Services',
-                    ].map((ind) => (
-                      <TouchableOpacity
-                        key={ind}
-                        style={[
-                          styles.pillOptionWide,
-                          industry === ind && [
-                            styles.pillOptionActive,
-                            { backgroundColor: t.colors.brandPrimarySubtle, borderColor: t.colors.brandPrimary },
-                          ],
-                          { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceSunken },
-                        ]}
-                        onPress={() => setIndustry(ind)}
-                      >
-                        <Text
-                          style={[
-                            styles.pillOptionText,
-                            { color: industry === ind ? t.colors.brandPrimary : t.colors.textSecondary },
-                            industry === ind && { fontWeight: '700' },
-                          ]}
-                        >
-                          {ind}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                </View>
-
                 {/* DPDP Consent Checkbox */}
-                <View style={styles.consentRow}>
-                  <TouchableOpacity
+                <TouchableOpacity
+                  style={styles.consentRow}
+                  onPress={() => setConsentAgreed(!consentAgreed)}
+                  activeOpacity={0.8}
+                >
+                  <View
                     style={[
                       styles.checkbox,
-                      { borderColor: consentAgreed ? t.colors.brandPrimary : t.colors.borderDefault },
-                      consentAgreed && { backgroundColor: t.colors.brandPrimary },
+                      { borderColor: consentAgreed ? FlowTheme.colors.brandPrimary : t.colors.borderDefault },
+                      consentAgreed && { backgroundColor: FlowTheme.colors.brandPrimary },
                     ]}
-                    onPress={() => setConsentAgreed(!consentAgreed)}
-                    activeOpacity={0.8}
                   >
                     {consentAgreed && <CheckCircle2 size={13} color="#FFFFFF" />}
-                  </TouchableOpacity>
-                  <View style={styles.consentTextWrap}>
-                    <Text style={[styles.consentText, { color: t.colors.textSecondary }]}>
-                      I agree to the processing of employee attendance data under the{' '}
-                      <Text
-                        style={[styles.consentLink, { color: t.colors.brandPrimary }]}
-                        onPress={() => setConsentModalVisible(true)}
-                      >
-                        Digital Personal Data Protection (DPDP Act 2023)
-                      </Text>{' '}
-                      and Terms of Service.
-                    </Text>
                   </View>
-                </View>
+                  <Text style={[styles.consentText, { color: t.colors.textSecondary }]}>
+                    I agree to the processing of employee data under the{' '}
+                    <Text
+                      style={{ color: FlowTheme.colors.brandPrimary, fontWeight: '600' }}
+                      onPress={() => setConsentModalVisible(true)}
+                    >
+                      DPDP Act 2023
+                    </Text>{' '}
+                    and Terms of Service.
+                  </Text>
+                </TouchableOpacity>
 
-                {/* Submit Sign Up Button */}
+                {/* Create Workspace Button */}
                 <TouchableOpacity
                   style={[
-                    styles.primaryBtn,
-                    { backgroundColor: t.colors.brandPrimary },
+                    styles.primaryButton,
+                    { backgroundColor: FlowTheme.colors.brandPrimary },
                     loading && { opacity: 0.8 },
                   ]}
                   onPress={handleSignUp}
@@ -779,158 +692,74 @@ export default function LoginScreen() {
                     <ActivityIndicator size="small" color="#FFFFFF" />
                   ) : (
                     <>
-                      <Text style={styles.primaryBtnText}>Create Company & Start Trial</Text>
-                      <ArrowRight size={17} color="#FFFFFF" />
+                      <Text style={styles.primaryButtonText}>Create Workspace & Start Trial</Text>
+                      <ArrowRight size={18} color="#FFFFFF" />
                     </>
                   )}
                 </TouchableOpacity>
-              </Card>
-
-              {/* What You Get Card */}
-              <View
-                style={[
-                  styles.featuresNotice,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: t.colors.borderDefault,
-                  },
-                ]}
-              >
-                <Text style={[styles.featuresHeading, { color: t.colors.brandNavy }]}>
-                  What happens next?
-                </Text>
-                <View style={styles.featureItem}>
-                  <CheckCircle2 size={16} color={t.colors.status.success.fg} />
-                  <Text style={[styles.featureText, { color: t.colors.textSecondary }]}>
-                    Instant workspace access with 2 pre-seeded sample field employees.
-                  </Text>
-                </View>
-                <View style={styles.featureItem}>
-                  <CheckCircle2 size={16} color={t.colors.status.success.fg} />
-                  <Text style={[styles.featureText, { color: t.colors.textSecondary }]}>
-                    Pre-configured Rajasthan Jaipur Geofence radius (200m).
-                  </Text>
-                </View>
-                <View style={styles.featureItem}>
-                  <CheckCircle2 size={16} color={t.colors.status.success.fg} />
-                  <Text style={[styles.featureText, { color: t.colors.textSecondary }]}>
-                    Ready-to-compute October 2026 payroll run simulation.
-                  </Text>
-                </View>
               </View>
-            </View>
-          )}
+            )}
 
-          {/* Footer Security Badge */}
-          <View style={styles.securityFooter}>
-            <View style={styles.securityBadge}>
-              <ShieldCheck size={14} color={t.colors.status.success.fg} />
+            {/* Footer security note */}
+            <View style={styles.securityFooter}>
               <Text style={[styles.securityText, { color: t.colors.textTertiary }]}>
-                256-Bit Encrypted • ISO 27001 & DPDP 2023 Compliant • Indian SMEs
+                🔒 256-bit encrypted • Tenant isolated • DPDP Act 2023 compliant
               </Text>
             </View>
           </View>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Forgot Password Modal */}
-      <Modal
-        visible={forgotModalVisible}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setForgotModalVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
+      <Modal visible={forgotModalVisible} animationType="fade" transparent>
+        <View style={styles.modalBackdrop}>
           <View
             style={[
               styles.modalCard,
               {
-                backgroundColor: t.colors.surfaceDefault,
+                backgroundColor: isDark ? FlowTheme.colors.surfaceDefault : t.colors.surfaceDefault,
                 borderColor: t.colors.borderDefault,
               },
             ]}
           >
             <View style={styles.modalHeader}>
-              <View style={styles.modalTitleRow}>
-                <KeyRound size={20} color={t.colors.brandPrimary} />
-                <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>
-                  Reset Password
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setForgotModalVisible(false)}
-                style={styles.modalCloseBtn}
-              >
-                <X size={20} color={t.colors.textTertiary} />
+              <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>Reset Password</Text>
+              <TouchableOpacity onPress={() => setForgotModalVisible(false)}>
+                <X size={20} color={t.colors.textSecondary} />
               </TouchableOpacity>
             </View>
+            <Text style={[styles.modalSubhead, { color: t.colors.textSecondary }]}>
+              Enter your work email address to receive password recovery instructions.
+            </Text>
 
-            {forgotSent ? (
-              <View style={styles.modalSuccessBody}>
-                <CheckCircle2 size={36} color={t.colors.status.success.fg} />
-                <Text style={[styles.modalSuccessTitle, { color: t.colors.textPrimary }]}>
-                  Reset Link Dispatched
-                </Text>
-                <Text style={[styles.modalSuccessDesc, { color: t.colors.textSecondary }]}>
-                  We have sent password recovery instructions to{' '}
-                  <Text style={{ fontWeight: '700', color: t.colors.textPrimary }}>
-                    {forgotEmail}
-                  </Text>
-                  . Please check your inbox and WhatsApp notification.
-                </Text>
-                <Button
-                  variant="primary"
-                  size="md"
-                  onPress={() => setForgotModalVisible(false)}
-                  style={{ width: '100%', marginTop: 12 }}
-                >
-                  Back to Sign In
-                </Button>
-              </View>
-            ) : (
-              <View style={styles.modalBody}>
-                <Text style={[styles.modalDesc, { color: t.colors.textSecondary }]}>
-                  Enter your registered work email or employee code. We will send you an official
-                  recovery link verified by your company admin.
-                </Text>
+            <View
+              style={[
+                styles.inputWrapper,
+                {
+                  backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
+                  borderColor: t.colors.borderDefault,
+                  marginVertical: 16,
+                },
+              ]}
+            >
+              <Mail size={18} color={t.colors.textTertiary} />
+              <TextInput
+                style={[styles.textInput, { color: t.colors.textPrimary }]}
+                placeholder="name@company.com"
+                placeholderTextColor={t.colors.textTertiary}
+                value={forgotEmail}
+                onChangeText={setForgotEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+              />
+            </View>
 
-                <View style={styles.inputGroup}>
-                  <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    REGISTERED EMAIL
-                  </Text>
-                  <View
-                    style={[
-                      styles.inputWrapper,
-                      {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderDefault,
-                      },
-                    ]}
-                  >
-                    <Mail size={18} color={t.colors.textTertiary} />
-                    <TextInput
-                      style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="you@company.in"
-                      placeholderTextColor={t.colors.textTertiary}
-                      value={forgotEmail}
-                      onChangeText={setForgotEmail}
-                      keyboardType="email-address"
-                      autoCapitalize="none"
-                    />
-                  </View>
-                </View>
-
-                <Button
-                  variant="primary"
-                  size="lg"
-                  onPress={handleSendResetLink}
-                  style={{ width: '100%', marginTop: 8 }}
-                >
-                  Send Recovery Link
-                </Button>
-              </View>
-            )}
+            <TouchableOpacity
+              style={[styles.primaryButton, { backgroundColor: FlowTheme.colors.brandPrimary }]}
+              onPress={handleSendResetLink}
+            >
+              <Text style={styles.primaryButtonText}>Send Reset Link</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -938,7 +767,7 @@ export default function LoginScreen() {
       {/* DPDP Consent Modal */}
       <ConsentModal
         visible={consentModalVisible}
-        userName={fullName || 'Valued User'}
+        userName={fullName || 'Company Administrator'}
         onAgree={() => {
           setConsentAgreed(true);
           setConsentModalVisible(false);
@@ -954,308 +783,155 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
   },
-  container: {
+  keyboardView: {
     flex: 1,
   },
   scrollView: {
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 24,
-    paddingBottom: 140,
     flexGrow: 1,
+    paddingHorizontal: 24,
+    alignItems: 'center',
     justifyContent: 'center',
   },
   centerContainer: {
     width: '100%',
     maxWidth: 420,
-    alignSelf: 'center',
-  },
-  brandLockup: {
     alignItems: 'center',
+  },
+  brandContainer: {
+    alignItems: 'center',
+    marginBottom: 28,
+  },
+  tabSwitcher: {
+    flexDirection: 'row',
+    width: '100%',
+    padding: 4,
+    borderRadius: 14,
+    borderWidth: 1,
     marginBottom: 20,
   },
-  brandIconWrap: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
-    shadowColor: '#6366F1',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 8,
-    elevation: 4,
-  },
-  brandTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 2,
-  },
-  brandName: {
-    fontSize: 26,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  brandNameBold: {
-    fontSize: 26,
-    fontWeight: '900',
-    letterSpacing: -0.5,
-  },
-  brandTagline: {
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 4,
-    maxWidth: 290,
-  },
-  segmentContainer: {
-    flexDirection: 'row',
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 4,
-    marginBottom: 16,
-  },
-  segmentTab: {
+  tabButton: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
     paddingVertical: 10,
     borderRadius: 10,
-    gap: 6,
-  },
-  segmentTabActive: {
-    shadowColor: 'rgba(0, 0, 0, 0.04)',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 1,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  segmentTabText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  segmentTabTextActive: {
-    fontWeight: '800',
-  },
-  freePill: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  freePillText: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.3,
-  },
-  formSection: {
-    gap: 14,
-  },
-  livePulseCard: {
-    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1,
+    justifyContent: 'center',
   },
-  livePulseLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  tabButtonActive: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.12,
+    shadowRadius: 2,
+    elevation: 2,
   },
-  liveDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  livePulseText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  demoSwitcherBox: {
-    gap: 8,
-  },
-  demoSwitcherLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-  },
-  demoChipsRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  demoChip: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    gap: 6,
-  },
-  demoChipEmoji: {
+  tabButtonText: {
     fontSize: 14,
+    fontWeight: '500',
   },
-  demoChipText: {
-    fontSize: 12,
+  tabButtonTextActive: {
     fontWeight: '700',
   },
   formCard: {
-    padding: 18,
-    borderRadius: 18,
-    gap: 14,
+    width: '100%',
+    borderRadius: FlowTheme.radius.card,
+    borderWidth: 1,
+    padding: 22,
+    gap: 18,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 3,
   },
   inputGroup: {
-    gap: 6,
+    width: '100%',
   },
   labelRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'baseline',
+    alignItems: 'center',
+    marginBottom: 8,
   },
   inputLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.5,
-  },
-  forgotLink: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
+    marginBottom: 8,
   },
   inputWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    borderRadius: 12,
+    height: 48,
+    borderRadius: FlowTheme.radius.button,
     borderWidth: 1,
+    paddingHorizontal: 14,
     gap: 10,
   },
   textInput: {
     flex: 1,
-    fontSize: 14,
-    padding: 0,
+    height: '100%',
+    fontSize: 15,
   },
-  prefixText: {
+  phonePrefix: {
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   eyeBtn: {
-    padding: 2,
+    padding: 4,
+  },
+  forgotLink: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   rememberRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginTop: 2,
+    marginVertical: 2,
   },
   checkbox: {
-    width: 18,
-    height: 18,
-    borderRadius: 5,
+    width: 20,
+    height: 20,
+    borderRadius: 6,
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
   },
   rememberText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '500',
   },
-  primaryBtn: {
+  primaryButton: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 14,
-    borderRadius: 14,
+    height: 52, // 52px ergonomic height
+    borderRadius: FlowTheme.radius.button,
+    width: '100%',
     gap: 8,
     marginTop: 4,
-    shadowColor: '#6366F1',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 3,
   },
-  primaryBtnText: {
+  primaryButtonText: {
     color: '#FFFFFF',
-    fontSize: 14,
+    fontSize: 16,
     fontWeight: '700',
+    letterSpacing: 0.3,
   },
-  dividerRow: {
+  pillsRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginVertical: 4,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-  },
-  dividerText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  biometricBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
     gap: 8,
   },
-  biometricBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  trialBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    gap: 12,
-  },
-  trialBannerTextWrap: {
+  sizePill: {
     flex: 1,
-  },
-  trialBannerTitle: {
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  trialBannerSub: {
-    fontSize: 11,
-    marginTop: 2,
-  },
-  pillsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  pillOption: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 10,
+    height: 38,
+    borderRadius: 8,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pillOptionWide: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  pillOptionActive: {
-    borderWidth: 1.5,
-  },
-  pillOptionText: {
-    fontSize: 12,
-    fontWeight: '600',
+  sizePillText: {
+    fontSize: 13,
   },
   consentRow: {
     flexDirection: 'row',
@@ -1263,106 +939,46 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 2,
   },
-  consentTextWrap: {
-    flex: 1,
-  },
   consentText: {
-    fontSize: 11,
-    lineHeight: 16,
-  },
-  consentLink: {
-    fontWeight: '700',
-    textDecorationLine: 'underline',
-  },
-  featuresNotice: {
-    padding: 16,
-    borderRadius: 16,
-    borderWidth: 1,
-    gap: 10,
-  },
-  featuresHeading: {
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  featureItem: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-  },
-  featureText: {
     flex: 1,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 18,
   },
   securityFooter: {
-    alignItems: 'center',
     marginTop: 24,
-  },
-  securityBadge: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
   },
   securityText: {
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '500',
+    textAlign: 'center',
   },
-  modalOverlay: {
+  modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.6)',
-    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
     justifyContent: 'center',
-    padding: 20,
+    alignItems: 'center',
+    padding: 24,
   },
   modalCard: {
     width: '100%',
-    borderRadius: 20,
+    maxWidth: 380,
+    borderRadius: FlowTheme.radius.card,
     borderWidth: 1,
-    padding: 20,
-    maxWidth: 400,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 8,
+    padding: 24,
   },
   modalHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  modalTitleRow: {
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    marginBottom: 8,
   },
   modalTitle: {
-    fontSize: 17,
-    fontWeight: '800',
+    ...FlowTheme.typography.h3,
   },
-  modalCloseBtn: {
-    padding: 4,
-  },
-  modalBody: {
-    gap: 14,
-  },
-  modalDesc: {
+  modalSubhead: {
+    ...FlowTheme.typography.caption,
     fontSize: 13,
-    lineHeight: 18,
-  },
-  modalSuccessBody: {
-    alignItems: 'center',
-    paddingVertical: 12,
-    gap: 10,
-  },
-  modalSuccessTitle: {
-    fontSize: 17,
-    fontWeight: '800',
-  },
-  modalSuccessDesc: {
-    fontSize: 13,
-    textAlign: 'center',
     lineHeight: 18,
   },
 });

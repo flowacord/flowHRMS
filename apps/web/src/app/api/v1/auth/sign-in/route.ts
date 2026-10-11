@@ -80,7 +80,17 @@ export async function POST(req: NextRequest) {
 
         if (error) {
           console.log(`   ⚠️  Supabase auth error: ${error.message}`);
-          console.log("   ➡️  Falling through to dev fallback...");
+          // Only permit designated seed demo accounts if Supabase rejected or demo testing
+          const isDemoOwner = email === "admin@flowacord.com" && password === "FlowHRMS2026!";
+          const isDemoField = email === "ramesh.kumar@flowacord.com" && password === "JaipurField2026#";
+          if (!isDemoOwner && !isDemoField) {
+            console.log("   ❌ Authentication rejected by Supabase Auth — returning 401");
+            return NextResponse.json(
+              { ok: false, error: "Invalid work email or password." },
+              { status: 401 }
+            );
+          }
+          console.log("   ➡️  Matching designated demo account — proceeding with demo profile");
         } else if (data.user) {
           console.log(`   ✅ Supabase auth SUCCESS — user: ${data.user.email} (${data.user.id})`);
           console.log(`   🎫 Session token: ${data.session?.access_token ? "present" : "missing"}`);
@@ -160,20 +170,18 @@ export async function POST(req: NextRequest) {
         const elapsed = Date.now() - startTime;
         const msg = err instanceof Error ? err.message : String(err);
         console.log(`   ⏱️  Supabase failed after ${elapsed}ms: ${msg}`);
-        console.log("   ➡️  Falling through to dev fallback...");
+        console.log("   ➡️  Falling through to demo fallback...");
       }
     }
 
-    // Development fallback for demo credentials
-    console.log("\n🔧 Step 2: Checking dev fallback...");
+    // Development fallback for designated demo credentials only
+    console.log("\n🔧 Step 2: Checking designated demo credentials...");
     const isDemoOwner = email === "admin@flowacord.com" && password === "FlowHRMS2026!";
     const isDemoField = email === "ramesh.kumar@flowacord.com" && password === "JaipurField2026#";
-    const isDev = process.env.NODE_ENV === "development";
     console.log(`   Demo owner match: ${isDemoOwner}`);
     console.log(`   Demo field match: ${isDemoField}`);
-    console.log(`   Dev environment:  ${isDev}`);
 
-    if (isDemoOwner || isDemoField || isDev) {
+    if (isDemoOwner || isDemoField) {
       // Query PostgreSQL to always return real database user records
       let realProfile: any = null;
       try {

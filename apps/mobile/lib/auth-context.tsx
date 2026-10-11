@@ -157,15 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const storedToken = await storage.getItem(STORAGE_KEY_TOKEN);
 
       if (storedUserJson) {
-        let parsedUser: UserProfile = JSON.parse(storedUserJson);
-        // Auto-heal legacy mock cached names
-        if (
-          parsedUser.email?.toLowerCase().includes('codeschoolrp') &&
-          (parsedUser.name === 'Rishabh Kedia' || parsedUser.name === 'Rishabh')
-        ) {
-          parsedUser.name = 'CodeSchool Admin';
-          await storage.setItem(STORAGE_KEY_USER, JSON.stringify(parsedUser));
-        }
+        const parsedUser: UserProfile = JSON.parse(storedUserJson);
         setUser(parsedUser);
         setSessionToken(storedToken || 'token-restored');
         setIsLoading(false);
@@ -233,15 +225,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await authService.signIn(email.trim(), password);
       if (res.ok && res.data) {
         const apiUser = res.data.user || {};
-        const isOwnerAccount = email.toLowerCase().includes('admin') || email.toLowerCase().includes('codeschoolrp');
+        const isOwnerAccount = email.toLowerCase().includes('admin');
         const role = normalizeRole(apiUser.role || (isOwnerAccount ? 'Owner' : 'Employee'));
         const userProfile: UserProfile = {
           id: apiUser.id || 'usr-' + Date.now(),
           email: apiUser.email || email,
-          name: apiUser.name || (isOwnerAccount ? 'Admin' : (email.split('@')[0] || 'Employee')),
+          name: apiUser.name || (apiUser.displayName || (isOwnerAccount ? 'Admin' : (email.split('@')[0] || 'User'))),
           role,
           employeeCode: apiUser.employeeCode || (role === 'Owner' ? 'EMP-0001' : 'EMP-0428'),
-          cluster: res.data.tenant?.cluster || 'Jaipur Central Cluster',
+          cluster: res.data.tenant?.cluster || 'Main Cluster',
           tenant: res.data.tenant,
         };
 
@@ -374,7 +366,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isAdmin =
     user?.role === 'Owner' ||
     user?.role === 'Admin' ||
-    (user?.email ? user.email.toLowerCase().includes('codeschoolrp') || user.email.toLowerCase().includes('admin') : false);
+    (user?.email ? user.email.toLowerCase().includes('admin') : false);
   const isEmployee = !isAdmin;
 
   return (
