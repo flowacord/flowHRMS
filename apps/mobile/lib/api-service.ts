@@ -580,6 +580,17 @@ export const featureService = {
     return res.data?.data ?? null;
   },
 
+  async updateAccount(payload: { name?: string; phone?: string }) {
+    const res = await apiClient<any>('/account', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message, data: res.data.data };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update personal details' };
+  },
+
   async changePassword(currentPassword: string, newPassword: string, confirmPassword?: string) {
     const res = await apiClient<any>('/account', {
       method: 'PUT',

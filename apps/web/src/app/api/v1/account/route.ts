@@ -303,6 +303,50 @@ export async function PUT(req: NextRequest) {
       });
     }
 
+    // Handle personal info update (displayName, phone)
+    const updateData: { displayName?: string; phone?: string | null } = {};
+    if (body.name && typeof body.name === "string" && body.name.trim()) {
+      updateData.displayName = body.name.trim();
+    }
+    if (body.phone !== undefined) {
+      updateData.phone = typeof body.phone === "string" && body.phone.trim() ? body.phone.trim() : null;
+    }
+
+    if (Object.keys(updateData).length > 0) {
+      const updatedUser = await db.user.update({
+        where: { id: dbUser.id },
+        data: updateData,
+      });
+
+      // Record Audit Event in PostgreSQL
+      await db.auditEvent.create({
+        data: {
+          tenantId,
+          actorUserId: dbUser.id,
+          actorType: "USER",
+          action: "account.profile_updated",
+          entityType: "user",
+          entityId: dbUser.id,
+          reason: "User updated personal contact information from FlowHRMS Mobile",
+          metadata: {
+            changes: updateData,
+            timestamp: new Date().toISOString(),
+          },
+        },
+      }).catch(() => null);
+
+      return NextResponse.json({
+        ok: true,
+        message: "Personal details updated successfully.",
+        data: {
+          id: updatedUser.id,
+          name: updatedUser.displayName,
+          phone: updatedUser.phone || "+91 (Not set)",
+          email: updatedUser.email,
+        },
+      });
+    }
+
     return NextResponse.json({
       ok: true,
       message: "Account details updated.",
