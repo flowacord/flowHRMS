@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -13,13 +13,14 @@ import {
   Modal,
   LayoutAnimation,
   UIManager,
+  BackHandler,
 } from 'react-native';
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import {
   Mail,
@@ -57,6 +58,19 @@ export default function LoginScreen() {
   const router = useRouter();
   const toast = useToast();
   const { signIn, signUp } = useAuth();
+
+  // On Android, pressing back from the login screen exits the app instead of popping back to splash
+  useFocusEffect(
+    useCallback(() => {
+      const onBackPress = () => {
+        BackHandler.exitApp();
+        return true;
+      };
+
+      const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+      return () => subscription.remove();
+    }, [])
+  );
 
   const [mode, setMode] = useState<AuthMode>('sign-in');
   const [loading, setLoading] = useState(false);

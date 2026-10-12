@@ -1,7 +1,8 @@
 {
   "expo": {
     "name": "FlowHRMS",
-    "slug": "flowhrms-mobile",
+    "slug": "flowacord",
+    "owner": "flowacord1s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -62,6 +63,11 @@
       ],
       "expo-sharing"
     ],
+    "extra": {
+      "eas": {
+        "projectId": "683a74bd-a590-46cd-9b96-964df159d16b"
+      }
+    },
     "experiments": {
       "typedRoutes": true
     }

@@ -56,13 +56,13 @@ export function SplashScreenView({ onLoaded }: SplashScreenViewProps) {
       useNativeDriver: true,
     }).start();
 
-    // 3. Graceful timing before resolving session navigation (900ms)
+    // 3. Graceful timing before resolving session navigation (1200ms)
     const resolveTimer = setTimeout(() => {
       if (!hasFiredRef.current && onLoadedRef.current) {
         hasFiredRef.current = true;
         onLoadedRef.current();
       }
-    }, 950);
+    }, 1200);
 
     return () => {
       clearTimeout(resolveTimer);

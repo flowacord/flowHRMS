@@ -7,8 +7,9 @@ import {
   RefreshControl,
   TouchableOpacity,
   Alert,
+  BackHandler,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import {
   Clock,
   CheckSquare,
@@ -46,6 +47,19 @@ export default function RoleResolvedDashboardScreen() {
   const router = useRouter();
   const toast = useToast();
   const { user, isAdmin } = useAuth();
+
+  // On Android, pressing back from the dashboard exits the app instead of popping back to login or splash
+  useFocusEffect(
+    useCallback(() => {
+      const onBackPress = () => {
+        BackHandler.exitApp();
+        return true;
+      };
+
+      const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+      return () => subscription.remove();
+    }, [])
+  );
 
   const [refreshing, setRefreshing] = useState(false);
   const [isCheckedIn, setIsCheckedIn] = useState(false);

@@ -16,8 +16,8 @@ export {
 } from 'expo-router';
 
 export const unstable_settings = {
-  // Main app entry point: splash verifies auth session before routing
-  initialRouteName: 'splash',
+  // Main app entry point: index splash verifies auth session before routing
+  initialRouteName: 'index',
 };
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
@@ -85,8 +85,12 @@ function AuthNavigationGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (isLoading) return;
     const firstSegment = segments[0] as string | undefined;
-    const inAuthGroup = firstSegment === 'login' || firstSegment === 'splash';
-    if (!user && !inAuthGroup) {
+    // Allow the initial splash screen (undefined or 'index' or 'splash') to resolve session
+    if (!firstSegment || firstSegment === 'index' || firstSegment === 'splash') {
+      return;
+    }
+
+    if (!user && firstSegment !== 'login') {
       router.replace('/login');
     }
   }, [user, isLoading, segments, router]);
@@ -104,7 +108,8 @@ function RootLayoutNav() {
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <ToastProvider>
           <AuthNavigationGate>
-            <Stack initialRouteName="splash">
+            <Stack initialRouteName="index">
+              <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="splash" options={{ headerShown: false }} />
               <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
               <Stack.Screen name="login" options={{ headerShown: false }} />
