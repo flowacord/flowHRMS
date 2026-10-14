@@ -32,7 +32,7 @@ admin area), and their **employees** (a phone-first area). Formerly "Sudarshan T
  Postgres 17 + Auth   (invites, codes, Routes API          /api/razorpay/webhook
  + Storage (4 private crash alerts)    (field visits)      (keys not set yet)
  buckets)
- Expo app (apps/mobile) ──► /api/v1/* — exists only on Rishabh's branch, not live
+ Expo app (apps/mobile) ──► /api/v1/* — LIVE since 12-10 (main 7f0feba); NOT behind the guards above (§5)
  GitHub ankitkedia24/FLOWHRMS main ──push──► Hostinger auto-build (~5–6 min) ──► live
  Office PC ──npm run backup──► G:\My Drive\FlowHRMS-Backups (encrypted; not started yet)
 ```
@@ -44,10 +44,10 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 **Process**
 1. Pull, resolve, then push. Owner, 29-09-2026: *"Always pull from repo, check for conflicts, resolve everything then only push."* Reason: Rishabh pushes to the same repo, and a push was rejected on 29-09.
 2. Work on a branch; main stays untouched. Owner: *"do the development work on a different branch always so that main is not disturbed."* Name branches `<area>/<short-name>`, e.g. `platform/support-login`.
-3. **Nothing reaches main without the owner's explicit OK for that piece of work** (owner, 09-10-2026). Merging to main deploys to the live site.
+3. **Nothing reaches main without the owner's explicit OK for that piece of work** (owner, 09-10-2026). Merging to main deploys to the live site. Owner, 14-10-2026: *"Do not make any code changes without asking me."* Ask before every code or repo change, however small; reading is always fine. Every push names its remote explicitly (`git push ankit …`, `git push origin …`) and happens only after the owner's OK.
 4. Plan before any new feature. Owner: *"if you develop any new feature then ask me before developing, start with you whole fix plan first."* Every phase starts only when the owner says so (`docs/md/IMPLEMENTATION_PHASES.md`).
 5. Keep both mains identical: push main to `ankit` AND `origin`. Never force-push main, never rebase shared history.
-6. After every change, report: the local path, the branch and commit id, and GitHub links for both repos. Owner, 07-10-2026: *"always give me the link of the repo where you update, local and GitHub both."*
+6. After every change, commit or repo sync, report: the local path, the branch and commit id, and GitHub links for both repos (say which repo did NOT get it). Owner, 07-10-2026: *"always give me the link of the repo where you update, local and GitHub both."* Owner, 14-10-2026 ("very important"): keep this handbook updated with each session's chats and important updates, so a session on any other computer understands the whole project and its edge cases from this file alone.
 7. Keep Rishabh's monorepo layout (`apps/web`, `apps/mobile`, `packages/*`). Don't merge or rewrite his branches without asking.
 8. Docs before code (`docs/md/PRODUCT-CONSTITUTION.md` §8). Record material decisions in `DECISIONS.md`, which is append-only.
 
@@ -82,7 +82,7 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 
 | Repo | Local path | GitHub | Role |
 |---|---|---|---|
-| **FlowHRMS** (main) | `C:\Users\ankit\OneDrive\Desktop\FlowHRMS` | https://github.com/ankitkedia24/FLOWHRMS (remote `ankit`) and https://github.com/FLOWACORD1/FLOWHRMS (remote `origin`) | Everything: web, mobile, database schema, docs |
+| **FlowHRMS** (main) | Ankit's PC: `C:\Users\ankit\OneDrive\Desktop\FlowHRMS` · Office PC: `C:\dev\FlowHRMS` | https://github.com/ankitkedia24/FLOWHRMS (remote `ankit`) and https://github.com/FLOWACORD1/FLOWHRMS (remote `origin`) | Everything: web, mobile, database schema, docs |
 | SudarshanTaskForce (archive) | `C:\Users\ankit\OneDrive\Desktop\SudarshanTaskForce` | https://github.com/INETIAFLOW/STF, https://github.com/ankitkedia24/SudarshanTaskForce | Pre-rebrand STF, frozen at `5eb82c1`. Never work here. |
 
 - **Push rules:** push to `ankit` and `origin` only. `hostinger` and `inetiaflow` in FlowHRMS are archive remotes; never push to them. Tags `pre-flowhrms-rebrand` (`5eb82c1`) and `pre-flowhrms-rebrand-deploy` are safety points.
@@ -98,7 +98,8 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 
 **Database** — Supabase project **FLOWACORD**, ref `qmhvwnepdxrfreivevle` (verified from the `.env.local` host), ap-south-1, PostgreSQL 17.6, **PRODUCTION**.
 - The app connects via the transaction pooler `aws-0-ap-south-1.pooler.supabase.com:6543` (`DATABASE_URL`). The CLI and scripts use the session pooler `:5432` (`DIRECT_URL`). Never use the direct host; Hostinger is IPv4-only.
-- Migrations: `prisma/migrations` (28 so far, additive). Apply with root `npm run db:migrate` BEFORE pushing code that needs them, then `cd apps/web && npx tsx scripts/setup-rls.ts` (RLS on every table, no permissive policy).
+- Migrations: `prisma/migrations` (28 so far, additive). Apply with root `npm run db:migrate` BEFORE pushing code that needs them, then `cd apps/web && npx tsx scripts/setup-rls.ts` (RLS on a hand-kept list of 61 tables, no permissive policy; the catalog tables `modules`, `features`, `permissions`, `module_dependencies` are not on it).
+- **Tenant isolation is in the app, not the database** (checked 14-10-2026). There are no per-tenant RLS policies, and the app connects as the table owner, which bypasses RLS anyway. RLS only blocks Supabase's public REST API. Every query must filter by `session.tenant.id` itself; `lib/db.ts` adds no tenant filter (it only hides SUPPORT members).
 - Storage buckets, all private: `task-proof`, `employee-documents`, `expense-receipts`, `company-media`. Set up with `npm run setup-storage --workspace=@flowhrms/web`.
 
 **Machines**
@@ -106,12 +107,13 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 | Machine | Role | Quirks |
 |---|---|---|
 | Ankit's Windows 11 PC | Owner's machine, Claude Code sessions, backups | Repo is in OneDrive. Node 22.22.3, npm 10.9.8, Git 2.51. PostgreSQL 17 installed (used by backup rehearsal). Docker installed but not running. `gh` CLI not installed. Google Drive at `G:\My Drive`. ~12 GB disk free. Timezone IST. |
+| Office PC (Windows 11 Home) | Second owner machine, Claude Code desktop sessions from 14-10-2026 | Repo at `C:\dev\FlowHRMS` (not OneDrive). Node 24.16 (Hostinger uses 22), npm 11.13, Git 2.54, Git Credential Manager. `.env.local` sits in the repo ROOT, not `apps/web` (§7). Private notes, incl. the exported chat history, in `C:\dev\notes\` (never in the repo). |
 | Rishabh's computer | Mobile app development | Details unknown (unverified). He should add his own §11 section. |
 | Hostinger build server | Builds and serves production | Linux, Node 22, fresh clone each build. Downloads Google Fonts at build time (§7). |
 
 **Key IDs**
 - Tenants: `demo-co` (placeholder test company); `sunrise-traders-sample`, id `14cb54d0-1e6f-40cd-b6aa-e6bc7ff056f7` (test company); `group-g`, id `adc8ab92-c152-4d7a-bb7d-65360946e94d` (real customer).
-- Platform admin account: info@flowacord.com ("Flowacord Admin"), Owner of the sample company. Grant platform admin with `apps/web/scripts/grant-platform-admin.ts`; there is no UI for it.
+- Platform admin account: info@flowacord.com ("Flowacord Admin"), Owner of the sample company. As of 14-10-2026 one other account is also a platform admin (§5, open issue). Grant platform admin with `apps/web/scripts/grant-platform-admin.ts`; there is no UI for it.
 - Google Cloud project `flowhrms` (Maps keys). Mobile bundle id `com.flowhrms.app`.
 
 ## 4. Project structure
@@ -156,7 +158,16 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 **Does NOT work:** `npx tsx` on scripts that import server code (use the npm scripts, run in `apps/web` or with `--workspace=@flowhrms/web`). `npm run tokens` from the root (web workspace only). The dev fixture session never writes audit rows or shows action tiles.
 
-## 5. Current state (09-10-2026)
+## 5. Current state (14-10-2026)
+
+**⚠ OPEN SECURITY ISSUE — live, not fixed, owner decides (14-10-2026)**
+- 12-10-2026: Rishabh's `feature/Mobile_App` work (28 commits, 08–12 Oct) reached `ankit` main as a fast-forward with no merge commit; main's tip is `7f0feba` (12-10-2026 18:16). It went in without the owner's OK, and Hostinger deployed it. `origin` (FLOWACORD1) main was held at `c804bf8` on purpose.
+- The merge made `/api/v1/*` public in `proxy.ts`, and those routes check no sign-in. They take the caller's identity from request data the caller controls, so they skip `requireSession`, permissions, team scope and tenant checks. They read and write payroll, roles, members, settings, leave, attendance rules, audit and consent records (the consent route breaks the hash chain).
+- The mobile sign-in route, the account route and three scripts in `apps/web/scripts` contain hard-coded passwords. This repo is public, so treat them as leaked.
+- A read-only DB check (14-10-2026) found that one of those scripts WAS run on the live DB (01-10-2026), and that an account it set up is still a platform admin today.
+- **Owner's decision 14-10-2026: no code fix yet** ("2 is not allowed"). Do not start one without a new, explicit OK. Full details are in the owner's private notes on the office PC, not in this public repo.
+
+**Since 09-10-2026:** `feature/Mobile_App` is merged (above), so the old priority 1 below ("review it before merging") is overtaken. It now means: review, contain and redo the mobile API — only when the owner says so.
 
 **Works today (live):**
 - Self-serve 30-day trial with DPDP consent. Invitations are held until the owner confirms their email.
@@ -191,7 +202,7 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 ## 6. How things work
 
-1. **Request path.** `proxy.ts` refreshes the Supabase session (public paths skip it). Layouts and pages call `requireSession()` / `checkAccess()` in `lib/authz/guard.ts`. `getAppSession()` in `lib/auth/session.ts` resolves user → ACTIVE membership → tenant → role permissions. Mutations are Server Actions in `lib/<domain>/actions.ts` and write `audit_events` via `lib/audit.ts`.
+1. **Request path.** (Web only — `/api/v1/*` currently bypasses all of this; §5.) `proxy.ts` refreshes the Supabase session (public paths skip it). Layouts and pages call `requireSession()` / `checkAccess()` in `lib/authz/guard.ts`. `getAppSession()` in `lib/auth/session.ts` resolves user → ACTIVE membership → tenant → role permissions. Mutations are Server Actions in `lib/<domain>/actions.ts` and write `audit_events` via `lib/audit.ts`.
 2. **Access model.** `lib/catalog.ts` holds the modules, features, permissions and role templates (Owner, Super Admin, Admin, HR, Manager, Team Leader, Employee, Viewer). `lib/authz/entitlements.ts` and `flags.ts` give each company its modules; unbuilt features never count as on. `lib/authz/scope.ts` limits Manager, Team Leader and Viewer to their team. `lib/authz/approvals.ts` lets only the Owner decide their own requests.
 3. **Consent (DPDP).** Texts live in `lib/consent/documents.ts` (versioned) → `npm run publish-notices` → `consent_notices`. `requireSession` sends anyone without current consent to `/consent`. Records are hash-chained (`chain.ts`, `record.ts`) and can't be deleted.
 4. **Trial and billing.** `/start` → `lib/signup/actions.ts` → `provisionTenant` (`lib/platform/provision.ts`). Access state comes from `accessState()` in `lib/billing/pricing.ts`, and paused companies go to `/trial-ended`. Paying: `/subscription` → `lib/billing/actions.ts` → Razorpay → confirm or webhook → `lib/billing/activate.ts` (invoice + modules).
@@ -227,6 +238,12 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 01-10-2026: The built-in browser pane auto-cancels `window.confirm` (e.g. the "Mark reviewed" button). A background tab stays on "Loading" until it is brought to the front.
 - Ongoing: deploys take ~5–6 min, sometimes much longer. Don't call a slow build failed before checking hPanel. Consecutive pushes may produce one build.
 - Ongoing: `NEXT_PUBLIC_*` values are baked in at build time; changing them needs a rebuild. Server-only env changes need a restart or redeploy.
+- 12-10-2026: Work reached `ankit` main by a direct push (fast-forward), skipping review, and went live within minutes. A push to `ankit` main IS a deploy. GitHub branch protection on `main` would stop this; it's the owner's call (rule 14: don't change repo access without asking).
+- 14-10-2026: The `/api/v1/*` routes don't go through `requireSession`. Any new route must check the caller itself. Being listed in `PUBLIC_PATHS` means NO check at all, not "checked later".
+- 14-10-2026: `git fetch origin` (private FLOWACORD1) fails with "Repository not found" until Git Credential Manager has signed in. Claude Code's shell can't show the sign-in prompt ("terminal prompts disabled"), so the owner runs the first `git fetch origin` in a normal terminal once.
+- 14-10-2026: Office PC keeps `.env.local` in the repo root. `prisma.config.ts` also reads the root file. The web app and the `apps/web` scripts read `apps/web/.env.local`, so they probably won't see it there (unverified; check before running the dev server or scripts).
+- 14-10-2026: For a read-only live-DB check, keep the script OUTSIDE the repo (session scratchpad), load `pg`/`dotenv` from the repo with `createRequire`, wrap it in `BEGIN TRANSACTION READ ONLY` … `ROLLBACK`, and print no connection details.
+- 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
 ## 8. Domain knowledge (read before redoing research)
 
@@ -242,7 +259,7 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 ## 9. How to work on this project (every session)
 
-1. `cd C:\Users\ankit\OneDrive\Desktop\FlowHRMS`, then `git fetch ankit origin`. If either main moved, merge it into local main first.
+1. `cd C:\Users\ankit\OneDrive\Desktop\FlowHRMS` (office PC: `C:\dev\FlowHRMS`), then `git fetch ankit` and `git fetch origin`. If either main moved, merge it into local main first.
 2. Read this file. Say which repo and branch you are working in.
 3. New feature? Show the plan and wait for the owner's go-ahead (rule 4).
 4. `git switch -c <area>/<name>` from the updated main.
@@ -257,7 +274,8 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 09-10-2026 · FlowHRMS · (this) · Add PROJECT-HANDBOOK.md and CLAUDE/AGENTS pointers, so every session starts from the same facts (Ankit's PC)
+- 14-10-2026 · FlowHRMS · (this) · Handbook only: record the live `/api/v1` security issue (owner: no fix yet), the office PC, the "ask before any code change" rule, and the RLS correction (Office PC)
+- 09-10-2026 · FlowHRMS · 61d9904 · Add PROJECT-HANDBOOK.md and CLAUDE/AGENTS pointers, so every session starts from the same facts (Ankit's PC)
 - 01-10-2026 · FlowHRMS · c804bf8 · Publish lawyer-approved v3 Terms; support may open real companies once their owner accepts (Ankit's PC)
 - 30-09-2026 · FlowHRMS · f96d7a0 · Flowacord support login, changes recorded as "Flowacord support" (Ankit's PC)
 - 30-09-2026 · FlowHRMS · 4b289f1 · Crash emails, `/api/health`, encrypted backups + restore rehearsal, `/platform/system` (Ankit's PC)
@@ -296,5 +314,11 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
 
 ### Rishabh's computer
 - (no entries yet — Rishabh adds his machine, OS, Node version and quirks here)
+
+### Office PC (Claude Code desktop; from 14-10-2026)
+- Set up 14-10-2026: cloned `ankit` into `C:\dev\FlowHRMS`, renamed the remote to `ankit`, added `origin` = FLOWACORD1. Local `main` tracks `ankit/main`; the owner said leave it that way. `npm install` gave 1223 packages and 49 audit warnings. Owner: do NOT run `npm audit fix`.
+- Claude's memory notes for this PC: `~/.claude/projects/C--dev-FlowHRMS/memory/`.
+- Session 14-10-2026: read-only review of the web core and every `/api/v1` route. The web app's guards are sound: 39 of 43 server-action files guard, and the other 4 are the public sign-up and invite flows. The holes are in `/api/v1` (§5). Location exception found: the admin "use my location" button in `components/maps/LocationPicker.tsx` (setting office or place coordinates) reads the browser location outside check-in, check-out and field taps.
+- One read-only live-DB query was run, with the owner's OK. No writes. No code changed.
 
 ### (next computer — add a dated section here)
