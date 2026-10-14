@@ -19,12 +19,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
+  Clock,
   Info,
   WifiOff,
   X,
 } from 'lucide-react-native';
 
-export type ToastVariant = 'neutral' | 'success' | 'info' | 'error' | 'offline';
+export type ToastVariant = 'neutral' | 'success' | 'info' | 'error' | 'offline' | 'warning' | 'pending';
 
 export interface ToastInput {
   variant: ToastVariant;
@@ -51,6 +53,8 @@ interface ToastContextValue {
   show: (t: ToastInput) => void;
   success: ToastFn;
   error: ToastFn;
+  warning: ToastFn;
+  pending: ToastFn;
   info: ToastFn;
   offline: ToastFn;
 }
@@ -70,7 +74,9 @@ const DEFAULT_DURATIONS: Record<ToastVariant, number> = {
   neutral: 3200,
   info: 3600,
   offline: 4000,
-  error: 4200,
+  warning: 4000,
+  pending: 4000,
+  error: 4500,
 };
 
 /**
@@ -92,6 +98,17 @@ function humanizeNotification(
   }
 
   const combined = `${title} ${desc}`.toLowerCase();
+
+  // Never alter positive confirmation messages
+  if (
+    combined.includes('success') ||
+    combined.includes('submitted') ||
+    combined.includes('created') ||
+    combined.includes('completed') ||
+    combined.includes('approved')
+  ) {
+    return { title, description: desc || undefined };
+  }
 
   // 1. Network / Server Connection errors
   if (
@@ -249,33 +266,89 @@ function ToastMessageItem({
     switch (toast.variant) {
       case 'success':
         return {
-          iconBg: 'rgba(16, 185, 129, 0.16)',
-          iconColor: '#10B981',
-          accentBorder: 'rgba(16, 185, 129, 0.35)',
-          icon: <CheckCircle2 size={16} color="#10B981" strokeWidth={2.5} />,
+          cardBg: '#F0FDF4',
+          cardBorder: '#BBF7D0',
+          iconBg: '#DCFCE7',
+          iconColor: '#16A34A',
+          titleColor: '#14532D',
+          descColor: '#166534',
+          shadowColor: '#16A34A',
+          actionBg: '#DCFCE7',
+          actionText: '#14532D',
+          closeColor: '#16A34A',
+          icon: <CheckCircle2 size={17} color="#16A34A" strokeWidth={2.4} />,
         };
       case 'error':
         return {
-          iconBg: 'rgba(244, 63, 94, 0.16)',
-          iconColor: '#F43F5E',
-          accentBorder: 'rgba(244, 63, 94, 0.35)',
-          icon: <AlertCircle size={16} color="#F43F5E" strokeWidth={2.5} />,
+          cardBg: '#FEF2F2',
+          cardBorder: '#FECACA',
+          iconBg: '#FEE2E2',
+          iconColor: '#DC2626',
+          titleColor: '#7F1D1D',
+          descColor: '#991B1B',
+          shadowColor: '#DC2626',
+          actionBg: '#FEE2E2',
+          actionText: '#7F1D1D',
+          closeColor: '#DC2626',
+          icon: <AlertCircle size={17} color="#DC2626" strokeWidth={2.4} />,
+        };
+      case 'warning':
+        return {
+          cardBg: '#FFFBEB',
+          cardBorder: '#FDE68A',
+          iconBg: '#FEF3C7',
+          iconColor: '#D97706',
+          titleColor: '#78350F',
+          descColor: '#92400E',
+          shadowColor: '#D97706',
+          actionBg: '#FEF3C7',
+          actionText: '#78350F',
+          closeColor: '#D97706',
+          icon: <AlertTriangle size={17} color="#D97706" strokeWidth={2.4} />,
+        };
+      case 'pending':
+        return {
+          cardBg: '#FFFBEB',
+          cardBorder: '#FDE68A',
+          iconBg: '#FEF3C7',
+          iconColor: '#D97706',
+          titleColor: '#78350F',
+          descColor: '#92400E',
+          shadowColor: '#D97706',
+          actionBg: '#FEF3C7',
+          actionText: '#78350F',
+          closeColor: '#D97706',
+          icon: <Clock size={17} color="#D97706" strokeWidth={2.4} />,
         };
       case 'offline':
         return {
-          iconBg: 'rgba(245, 158, 11, 0.16)',
-          iconColor: '#F59E0B',
-          accentBorder: 'rgba(245, 158, 11, 0.35)',
-          icon: <WifiOff size={16} color="#F59E0B" strokeWidth={2.5} />,
+          cardBg: '#FFFBEB',
+          cardBorder: '#FDE68A',
+          iconBg: '#FEF3C7',
+          iconColor: '#D97706',
+          titleColor: '#78350F',
+          descColor: '#92400E',
+          shadowColor: '#D97706',
+          actionBg: '#FEF3C7',
+          actionText: '#78350F',
+          closeColor: '#D97706',
+          icon: <WifiOff size={17} color="#D97706" strokeWidth={2.4} />,
         };
       case 'info':
       case 'neutral':
       default:
         return {
-          iconBg: 'rgba(99, 102, 241, 0.16)',
-          iconColor: '#818CF8',
-          accentBorder: 'rgba(99, 102, 241, 0.35)',
-          icon: <Info size={16} color="#818CF8" strokeWidth={2.5} />,
+          cardBg: '#EEF2FF',
+          cardBorder: '#C7D2FE',
+          iconBg: '#E0E7FF',
+          iconColor: '#4F46E5',
+          titleColor: '#312E81',
+          descColor: '#3730A3',
+          shadowColor: '#4F46E5',
+          actionBg: '#E0E7FF',
+          actionText: '#312E81',
+          closeColor: '#4F46E5',
+          icon: <Info size={17} color="#4F46E5" strokeWidth={2.4} />,
         };
     }
   };
@@ -297,7 +370,14 @@ function ToastMessageItem({
       <TouchableOpacity
         activeOpacity={0.94}
         onPress={handleDismiss}
-        style={[styles.toastCard, { borderColor: cfg.accentBorder }]}
+        style={[
+          styles.toastCard,
+          {
+            backgroundColor: cfg.cardBg,
+            borderColor: cfg.cardBorder,
+            shadowColor: cfg.shadowColor,
+          },
+        ]}
       >
         {/* Leading Accent Icon */}
         <View style={[styles.iconBadge, { backgroundColor: cfg.iconBg }]}>
@@ -306,11 +386,17 @@ function ToastMessageItem({
 
         {/* Content */}
         <View style={styles.textContainer}>
-          <Text style={styles.titleText} numberOfLines={2}>
+          <Text
+            style={[styles.titleText, { color: cfg.titleColor }]}
+            numberOfLines={2}
+          >
             {displayTitle}
           </Text>
           {displayDesc ? (
-            <Text style={styles.descText} numberOfLines={2}>
+            <Text
+              style={[styles.descText, { color: cfg.descColor }]}
+              numberOfLines={2}
+            >
               {displayDesc}
             </Text>
           ) : null}
@@ -319,14 +405,16 @@ function ToastMessageItem({
         {/* Action Button (optional) */}
         {toast.action && (
           <TouchableOpacity
-            style={styles.actionBtn}
+            style={[styles.actionBtn, { backgroundColor: cfg.actionBg }]}
             onPress={() => {
               toast.action?.onClick();
               handleDismiss();
             }}
             activeOpacity={0.7}
           >
-            <Text style={styles.actionBtnText}>{toast.action.label}</Text>
+            <Text style={[styles.actionBtnText, { color: cfg.actionText }]}>
+              {toast.action.label}
+            </Text>
           </TouchableOpacity>
         )}
 
@@ -336,7 +424,7 @@ function ToastMessageItem({
           onPress={handleDismiss}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
         >
-          <X size={14} color="#64748B" />
+          <X size={15} color={cfg.closeColor} />
         </TouchableOpacity>
       </TouchableOpacity>
     </Animated.View>
@@ -387,7 +475,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           actionObj = descOrAction;
         }
 
-        const { title, description } = humanizeNotification(titleOrMessage, rawDesc);
+        const isErrorVariant = variant === 'error';
+        const { title, description } = isErrorVariant
+          ? humanizeNotification(titleOrMessage, rawDesc)
+          : { title: (titleOrMessage || '').trim(), description: rawDesc ? String(rawDesc).trim() : undefined };
+
         show({
           variant,
           title,
@@ -401,12 +493,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const success = useMemo(() => makeToastFn('success'), [makeToastFn]);
   const error = useMemo(() => makeToastFn('error'), [makeToastFn]);
+  const warning = useMemo(() => makeToastFn('warning'), [makeToastFn]);
+  const pending = useMemo(() => makeToastFn('pending'), [makeToastFn]);
   const info = useMemo(() => makeToastFn('info'), [makeToastFn]);
   const offline = useMemo(() => makeToastFn('offline'), [makeToastFn]);
 
   const value = useMemo(
-    () => ({ show, success, error, info, offline }),
-    [show, success, error, info, offline]
+    () => ({ show, success, error, warning, pending, info, offline }),
+    [show, success, error, warning, pending, info, offline]
   );
 
   return (
@@ -448,16 +542,14 @@ const styles = StyleSheet.create({
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0B0F19', // Sleek obsidian midnight
     paddingVertical: 10,
     paddingHorizontal: 14,
-    borderRadius: 20,
-    borderWidth: 1,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.35,
-    shadowRadius: 18,
-    elevation: 12,
+    borderRadius: 16,
+    borderWidth: 1.2,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    elevation: 5,
   },
   iconBadge: {
     width: 28,
@@ -473,14 +565,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   titleText: {
-    color: '#F8FAFC',
     fontSize: 13,
     fontWeight: '600',
     letterSpacing: -0.15,
     lineHeight: 18,
   },
   descText: {
-    color: '#94A3B8',
     fontSize: 11.5,
     fontWeight: '400',
     lineHeight: 15,
@@ -490,11 +580,9 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 8,
     borderRadius: 6,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
     marginRight: 6,
   },
   actionBtnText: {
-    color: '#FFFFFF',
     fontSize: 11.5,
     fontWeight: '600',
   },

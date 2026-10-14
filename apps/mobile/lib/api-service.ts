@@ -184,10 +184,10 @@ export const tasksService = {
     return { ok: false, success: false, error: res.error || 'Failed to create task' };
   },
 
-  async updateTaskStatus(id: string, status: string, note?: string) {
+  async updateTaskStatus(id: string, status: string, note?: string, photoUrl?: string) {
     const res = await apiClient<any>('/tasks', {
       method: 'PATCH',
-      body: JSON.stringify({ id, status, note }),
+      body: JSON.stringify({ id, status, note, photoUrl }),
     });
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, updated: res.data.updated };

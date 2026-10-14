@@ -179,77 +179,120 @@ export async function uploadToCloudinary(
         ? 'image/png'
         : 'image/jpeg');
 
-    // 2. Prepare Base64 payload (bulletproof across iOS, Android, Hermes, and Web)
+    // 2. Prepare Upload Strategy
     let base64Payload = providedBase64;
-
-    if (!base64Payload && uri && Platform.OS !== 'web') {
-      try {
-        base64Payload = await FileSystem.readAsStringAsync(uri, {
-          encoding: 'base64',
-        });
-      } catch (readErr) {
-        console.warn('📱 [Cloudinary] FileSystem base64 read notice:', readErr);
-      }
-    }
 
     const uploadEndpoint = `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`;
     let responseJson: any;
 
-    if (base64Payload) {
-      // Clean Data URI
-      const dataUri = base64Payload.startsWith('data:')
-        ? base64Payload
-        : `data:${mimeType};base64,${base64Payload}`;
+    if (Platform.OS !== 'web' && uri) {
+      // 2A. Native Mobile (iOS/Android): Try base64 JSON first if available, otherwise stream natively via FileSystem.uploadAsync
+      let uploadedViaJson = false;
 
-      console.log(`📱 [Cloudinary] Direct JSON upload starting to ${uploadEndpoint}`);
+      if (base64Payload && base64Payload.length < 8_000_000) {
+        try {
+          const dataUri = base64Payload.startsWith('data:')
+            ? base64Payload
+            : `data:${mimeType};base64,${base64Payload}`;
 
-      const uploadResponse = await fetch(uploadEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          file: dataUri,
-          api_key: apiKey,
-          timestamp,
-          signature,
-          folder,
-        }),
-      });
+          console.log(`📱 [Cloudinary] Direct JSON upload starting to ${uploadEndpoint}`);
 
-      responseJson = await uploadResponse.json();
+          const uploadResponse = await fetch(uploadEndpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({
+              file: dataUri,
+              api_key: apiKey,
+              timestamp,
+              signature,
+              folder,
+            }),
+          });
+
+          responseJson = await uploadResponse.json();
+          if (!responseJson?.error) {
+            uploadedViaJson = true;
+          } else {
+            console.warn('📱 [Cloudinary] JSON upload returned error, trying native FileSystem streaming:', responseJson.error);
+          }
+        } catch (jsonErr) {
+          console.warn('📱 [Cloudinary] JSON upload exception, falling back to native stream:', jsonErr);
+        }
+      }
+
+      // 2B. Native Streaming Fallback (handles full-res camera photos, large files, no-base64 URIs)
+      if (!uploadedViaJson) {
+        console.log(`📱 [Cloudinary] Native FileSystem.uploadAsync streaming to ${uploadEndpoint}`);
+        const uploadResult = await FileSystem.uploadAsync(uploadEndpoint, uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+          fieldName: 'file',
+          mimeType: mimeType || 'image/jpeg',
+          parameters: {
+            api_key: apiKey,
+            timestamp: String(timestamp),
+            signature,
+            folder,
+          },
+          headers: {
+            Accept: 'application/json',
+          },
+        });
+
+        if (uploadResult.body) {
+          try {
+            responseJson = JSON.parse(uploadResult.body);
+          } catch {
+            responseJson = { error: { message: `Server returned status ${uploadResult.status}: ${uploadResult.body.substring(0, 100)}` } };
+          }
+        } else {
+          responseJson = { error: { message: `Native upload failed with status ${uploadResult.status}` } };
+        }
+      }
     } else {
-      // Fallback for Web/Browser environments
-      const formData = new FormData();
-      if (Platform.OS === 'web') {
+      // 2C. Web / Browser Environment
+      if (base64Payload) {
+        const dataUri = base64Payload.startsWith('data:')
+          ? base64Payload
+          : `data:${mimeType};base64,${base64Payload}`;
+
+        const uploadResponse = await fetch(uploadEndpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            file: dataUri,
+            api_key: apiKey,
+            timestamp,
+            signature,
+            folder,
+          }),
+        });
+        responseJson = await uploadResponse.json();
+      } else {
+        const formData = new FormData();
         const resp = await fetch(uri);
         const blob = await resp.blob();
         formData.append('file', blob, cleanFileName);
-      } else {
-        formData.append('file', {
-          uri,
-          name: cleanFileName,
-          type: mimeType,
-        } as any);
+        formData.append('api_key', apiKey);
+        formData.append('timestamp', String(timestamp));
+        formData.append('signature', signature);
+        formData.append('folder', folder);
+
+        const uploadResponse = await fetch(uploadEndpoint, {
+          method: 'POST',
+          body: formData,
+          headers: {
+            Accept: 'application/json',
+          },
+        });
+        responseJson = await uploadResponse.json();
       }
-
-      formData.append('api_key', apiKey);
-      formData.append('timestamp', String(timestamp));
-      formData.append('signature', signature);
-      formData.append('folder', folder);
-
-      console.log(`📱 [Cloudinary] Multipart upload starting to ${uploadEndpoint}`);
-
-      const uploadResponse = await fetch(uploadEndpoint, {
-        method: 'POST',
-        body: formData,
-        headers: {
-          Accept: 'application/json',
-        },
-      });
-
-      responseJson = await uploadResponse.json();
     }
 
     if (responseJson.error) {

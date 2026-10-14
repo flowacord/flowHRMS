@@ -141,10 +141,31 @@ export default async function TaskDetailPage({
                   />
                 </div>
                 {proof.note && (
-                  <p className="mt-1 text-secondary text-text-secondary">
+                  <p className="mt-1 whitespace-pre-line text-secondary text-text-secondary">
                     {proof.note}
                   </p>
                 )}
+                {(() => {
+                  const filePath = proof.files?.[0]?.path;
+                  const isImage = filePath && (filePath.startsWith("http") || /\.(jpg|jpeg|png|webp|gif)/i.test(filePath));
+                  const noteMatch = proof.note?.match(/https?:\/\/[^\s\]]+\.(?:jpg|jpeg|png|webp|gif)/i);
+                  const imgUrl = isImage ? filePath : noteMatch ? noteMatch[0] : null;
+                  if (!imgUrl) return null;
+                  return (
+                    <div className="mt-2 overflow-hidden rounded-lg border border-border-default bg-surface-sunken p-2">
+                      <a href={imgUrl} target="_blank" rel="noopener noreferrer" className="group inline-block">
+                        <img
+                          src={imgUrl}
+                          alt="Submitted proof"
+                          className="max-h-52 max-w-full rounded-md object-contain transition-transform group-hover:scale-[1.01]"
+                        />
+                        <span className="mt-1 block text-xs font-semibold text-brand-primary underline">
+                          Open Full Image ↗
+                        </span>
+                      </a>
+                    </div>
+                  );
+                })()}
                 {proof.files.length > 0 && (
                   <ul className="mt-1 flex flex-col gap-1">
                     {/* Your own proof opens the way a reviewer's does

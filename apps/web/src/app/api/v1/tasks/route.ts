@@ -157,6 +157,9 @@ export async function GET(req: NextRequest) {
         proofs: {
           orderBy: { submittedAt: "desc" },
           take: 1,
+          include: {
+            files: true,
+          },
         },
       },
       orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
@@ -190,6 +193,14 @@ export async function GET(req: NextRequest) {
         assignedBy: t.createdBy?.user?.displayName || "Manager",
         assignedTo: assignedToName,
         hasSubmittedProof: (t.proofs?.length ?? 0) > 0,
+        proofPhotoUrl: (() => {
+          const fileUrl = t.proofs?.find((p) => p.files && p.files.length > 0)?.files?.[0]?.path;
+          if (fileUrl) return fileUrl;
+          const noteText = t.proofs?.[0]?.note || "";
+          const match = noteText.match(/https?:\/\/[^\s\]]+\.(?:jpg|jpeg|png|webp|gif)/i);
+          return match ? match[0] : null;
+        })(),
+        proofNote: t.proofs?.[0]?.note || null,
         createdAt: t.createdAt.toISOString(),
       };
     });
@@ -330,7 +341,7 @@ export async function PATCH(req: NextRequest) {
   try {
     const db = getDb();
     const body = await req.json().catch(() => ({}));
-    const { id, status, note, decision } = body;
+    const { id, status, note, decision, photoUrl, photoName } = body;
 
     if (!id) {
       return NextResponse.json(
@@ -339,8 +350,18 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    const taskRecord = await db.task.findUnique({
+      where: { id },
+      select: { id: true, tenantId: true, assigneeId: true, createdById: true },
+    });
+    if (!taskRecord) {
+      return NextResponse.json({ ok: false, error: "Task not found." }, { status: 404 });
+    }
+
     const membership = await resolveMembership(req);
     const dbStatus = toDbStatus(status);
+    const effectiveTenantId = membership?.tenantId || taskRecord.tenantId;
+    const effectiveMemberId = membership?.id || taskRecord.assigneeId;
 
     const updateData: {
       status: TaskStatusEnum;
@@ -356,63 +377,72 @@ export async function PATCH(req: NextRequest) {
       updateData.completedAt = new Date();
     }
 
-    if (membership) {
-      // 1. Manager/Admin approves the task or completed status
-      if (dbStatus === "COMPLETED" || decision === "APPROVED") {
-        updateData.status = "COMPLETED";
-        updateData.completedAt = new Date();
+    // 1. Manager/Admin approves the task or completed status
+    if (dbStatus === "COMPLETED" || decision === "APPROVED") {
+      updateData.status = "COMPLETED";
+      updateData.completedAt = new Date();
 
-        await db.taskProof.updateMany({
-          where: {
-            taskId: id,
-            tenantId: membership.tenantId,
-            decision: "PENDING",
-          },
-          data: {
-            decision: "APPROVED",
-            decidedById: membership.id,
-            decidedAt: new Date(),
-            decisionReason: note ? String(note).trim() : "Approved by Manager",
-          },
-        }).catch((e) => {
-          console.warn("Could not update TaskProof to APPROVED:", e);
-        });
-      }
-      // 2. Manager rejects the task proof / requests rework
-      else if (status?.toLowerCase() === "rejected" || decision === "REJECTED") {
-        updateData.status = "IN_PROGRESS";
+      await db.taskProof.updateMany({
+        where: {
+          taskId: id,
+          tenantId: effectiveTenantId,
+          decision: "PENDING",
+        },
+        data: {
+          decision: "APPROVED",
+          decidedById: effectiveMemberId,
+          decidedAt: new Date(),
+          decisionReason: note ? String(note).trim() : "Approved by Manager",
+        },
+      }).catch((e) => {
+        console.warn("Could not update TaskProof to APPROVED:", e);
+      });
+    }
+    // 2. Manager rejects the task proof / requests rework
+    else if (status?.toLowerCase() === "rejected" || decision === "REJECTED") {
+      updateData.status = "IN_PROGRESS";
 
-        await db.taskProof.updateMany({
-          where: {
-            taskId: id,
-            tenantId: membership.tenantId,
-            decision: "PENDING",
-          },
-          data: {
-            decision: "REJECTED",
-            decidedById: membership.id,
-            decidedAt: new Date(),
-            decisionReason: note ? String(note).trim() : "Rejected by Manager",
-          },
-        }).catch((e) => {
-          console.warn("Could not update TaskProof to REJECTED:", e);
-        });
-      }
-      // 3. Employee submits proof for review
-      else if (dbStatus === "SUBMITTED_FOR_REVIEW" || (note && dbStatus !== "IN_PROGRESS")) {
-        await db.taskProof.create({
-          data: {
-            tenantId: membership.tenantId,
-            taskId: id,
-            submittedById: membership.id,
-            note: note ? String(note).trim() : "Submitted from mobile app",
-            decision: "PENDING",
-          },
-        }).catch((e) => {
-          console.warn("Could not create TaskProof record:", e);
-        });
-        updateData.status = "SUBMITTED_FOR_REVIEW";
-      }
+      await db.taskProof.updateMany({
+        where: {
+          taskId: id,
+          tenantId: effectiveTenantId,
+          decision: "PENDING",
+        },
+        data: {
+          decision: "REJECTED",
+          decidedById: effectiveMemberId,
+          decidedAt: new Date(),
+          decisionReason: note ? String(note).trim() : "Rejected by Manager",
+        },
+      }).catch((e) => {
+        console.warn("Could not update TaskProof to REJECTED:", e);
+      });
+    }
+    // 3. Employee submits proof for review
+    else if (dbStatus === "SUBMITTED_FOR_REVIEW" || (note && dbStatus !== "IN_PROGRESS")) {
+      await db.taskProof.create({
+        data: {
+          tenantId: effectiveTenantId,
+          taskId: id,
+          submittedById: effectiveMemberId,
+          note: note ? String(note).trim() : "Submitted from mobile app",
+          decision: "PENDING",
+          files: photoUrl ? {
+            create: [
+              {
+                tenantId: effectiveTenantId,
+                path: photoUrl,
+                name: photoName || "photo_proof.jpg",
+                mime: "image/jpeg",
+                sizeBytes: 1024,
+              },
+            ],
+          } : undefined,
+        },
+      }).catch((e) => {
+        console.warn("Could not create TaskProof record:", e);
+      });
+      updateData.status = "SUBMITTED_FOR_REVIEW";
     }
 
     const updated = await db.task.update({

@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { CircleCheck, CircleX, CloudOff, Info, X } from "lucide-react";
+import { CircleCheck, CircleX, CloudOff, Info, TriangleAlert, Clock, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 /**
@@ -20,7 +20,14 @@ import { cn } from "@/lib/cn";
  *   desktop, max 3 visible.
  * - A toast never carries the only copy of important information.
  */
-export type ToastVariant = "neutral" | "success" | "info" | "error" | "offline";
+export type ToastVariant =
+  | "neutral"
+  | "success"
+  | "info"
+  | "error"
+  | "offline"
+  | "warning"
+  | "pending";
 
 export interface ToastInput {
   variant: ToastVariant;
@@ -47,15 +54,36 @@ const DURATIONS: Record<ToastVariant, number | null> = {
   neutral: 4000,
   info: 5000,
   offline: 5000,
+  warning: 5000,
+  pending: 5000,
   error: null, // persistent until dismissed
 };
 
 const icons: Record<ToastVariant, ReactNode> = {
-  success: <CircleCheck aria-hidden="true" className="size-5 shrink-0" />,
-  info: <Info aria-hidden="true" className="size-5 shrink-0" />,
-  error: <CircleX aria-hidden="true" className="size-5 shrink-0" />,
-  neutral: <Info aria-hidden="true" className="size-5 shrink-0" />,
-  offline: <CloudOff aria-hidden="true" className="size-5 shrink-0" />,
+  success: <CircleCheck aria-hidden="true" className="size-5 shrink-0 text-status-success-fg" />,
+  error: <CircleX aria-hidden="true" className="size-5 shrink-0 text-status-error-fg" />,
+  warning: <TriangleAlert aria-hidden="true" className="size-5 shrink-0 text-status-warning-fg" />,
+  pending: <Clock aria-hidden="true" className="size-5 shrink-0 text-status-warning-fg" />,
+  offline: <CloudOff aria-hidden="true" className="size-5 shrink-0 text-status-warning-fg" />,
+  info: <Info aria-hidden="true" className="size-5 shrink-0 text-status-info-fg" />,
+  neutral: <Info aria-hidden="true" className="size-5 shrink-0 text-text-secondary" />,
+};
+
+const variantClasses: Record<ToastVariant, string> = {
+  success:
+    "border border-status-success-border bg-status-success-bg text-status-success-text shadow-md shadow-emerald-500/10",
+  error:
+    "border border-status-error-border bg-status-error-bg text-status-error-text shadow-md shadow-red-500/10",
+  warning:
+    "border border-status-warning-border bg-status-warning-bg text-status-warning-text shadow-md shadow-amber-500/10",
+  pending:
+    "border border-status-warning-border bg-status-warning-bg text-status-warning-text shadow-md shadow-amber-500/10",
+  offline:
+    "border border-status-warning-border bg-status-warning-bg text-status-warning-text shadow-md shadow-amber-500/10",
+  info:
+    "border border-status-info-border bg-status-info-bg text-status-info-text shadow-md shadow-indigo-500/10",
+  neutral:
+    "border border-border-default bg-surface-default text-text-primary shadow-md",
 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -118,16 +146,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             onFocus={() => pauseTimer(toast.id)}
             onBlur={() => startTimer(toast.id, toast.variant)}
             className={cn(
-              "pointer-events-auto flex w-full max-w-[420px] items-center gap-3 rounded-md p-3.5 shadow-elevation-3",
-              toast.variant === "error"
-                ? "border border-status-error-border bg-status-error-bg text-status-error-text"
-                : toast.variant === "offline"
-                  ? "border border-status-info-border bg-status-info-bg text-status-info-text"
-                  : "bg-surface-inverse text-text-inverse",
+              "pointer-events-auto flex w-full max-w-[420px] items-center gap-3 rounded-xl p-3.5 shadow-elevation-3 transition-all",
+              variantClasses[toast.variant] || variantClasses.neutral,
             )}
           >
             {icons[toast.variant]}
-            <p className="min-w-0 flex-1 text-secondary">{toast.message}</p>
+            <p className="min-w-0 flex-1 text-sm font-medium leading-snug">{toast.message}</p>
             {toast.action && (
               <button
                 type="button"
@@ -135,7 +159,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   toast.action?.onClick();
                   dismiss(toast.id);
                 }}
-                className="shrink-0 text-label underline underline-offset-2"
+                className="shrink-0 text-xs font-semibold underline underline-offset-2 opacity-90 hover:opacity-100"
               >
                 {toast.action.label}
               </button>
@@ -144,7 +168,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               type="button"
               aria-label="Dismiss"
               onClick={() => dismiss(toast.id)}
-              className="shrink-0 rounded-xs p-1 opacity-80 hover:opacity-100"
+              className="shrink-0 rounded-xs p-1 opacity-70 hover:opacity-100 transition-opacity"
             >
               <X aria-hidden="true" className="size-4" />
             </button>

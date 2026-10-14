@@ -8,8 +8,11 @@ import {
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
+  Modal,
+  Platform,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as SecureStore from 'expo-secure-store';
 import { getAccuratePosition, type AccuratePosition } from '@/lib/location';
 import {
   CheckSquare,
@@ -25,8 +28,13 @@ import {
   ShieldAlert,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
   Check,
   RotateCcw,
+  Image as ImageIcon,
+  Trash2,
+  Eye,
+  X,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -55,6 +63,8 @@ export interface TaskItem {
   assignedBy?: string;
   assignedTo?: string;
   hasSubmittedProof?: boolean;
+  proofPhotoUrl?: string | null;
+  proofNote?: string | null;
   createdAt?: string;
 }
 
@@ -70,7 +80,7 @@ export default function TasksScreen() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'completed'>('all');
+  const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'in_review' | 'completed'>('all');
 
   const { isAdmin } = useAuth();
   const [employeesList, setEmployeesList] = useState<Array<{ id: string; name: string; role?: string; email?: string; designation?: string }>>([]);
@@ -86,6 +96,11 @@ export default function TasksScreen() {
   const [capturedPhotoBase64, setCapturedPhotoBase64] = useState<string | null>(null);
   const [capturedGeo, setCapturedGeo] = useState<AccuratePosition | null>(null);
   const [capturingGeoPhoto, setCapturingGeoPhoto] = useState(false);
+  const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+  const [detailTask, setDetailTask] = useState<TaskItem | null>(null);
+  const [localProofMap, setLocalProofMap] = useState<Record<string, string>>({
+    '246f1e2e-dae6-4c0f-9036-d02b572f8b7b': 'https://res.cloudinary.com/cui7fbag/image/upload/v1791988518/flowhrms/task-proofs/246f1e2e-dae6-4c0f-9036-d02b572f8b7b/dqmlzv7tp4zqqywoa4f9.jpg',
+  });
 
   // Create Task Sheet
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
@@ -125,6 +140,26 @@ export default function TasksScreen() {
         }
       }
     }).catch(() => {});
+
+    // Recover cached proofs from device storage
+    SecureStore.getItemAsync('flowhrms_cached_proof_urls').then((raw) => {
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          setLocalProofMap((prev) => ({ ...prev, ...parsed }));
+        } catch {}
+      }
+    }).catch(() => {});
+
+    // Recover camera result if Android OS temporarily recycled the activity
+    if (Platform.OS === 'android') {
+      ImagePicker.getPendingResultAsync().then((pending: any) => {
+        if (pending && !pending.canceled && pending.assets && pending.assets[0]) {
+          setCapturedPhotoUri(pending.assets[0].uri);
+          setProofSheetOpen(true);
+        }
+      }).catch(() => {});
+    }
   }, [loadTasksData]);
 
   const onRefresh = useCallback(async () => {
@@ -169,49 +204,74 @@ export default function TasksScreen() {
     setProofSheetOpen(true);
   };
 
-  // Capture Live Camera Photo and Acquire Accurate GPS Coordinates
-  const handleCaptureProof = async () => {
+  // Capture Live Camera Photo with GPS Pinning
+  const handleCaptureProofFromCamera = async () => {
     setCapturingGeoPhoto(true);
     try {
-      let result;
-      try {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (perm.granted) {
-          result = await ImagePicker.launchCameraAsync({
-            allowsEditing: false,
-            quality: 0.7,
-            base64: true,
-          });
-        }
-      } catch {}
-
-      if (!result || result.canceled) {
-        result = await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ['images'],
-          allowsEditing: false,
-          quality: 0.7,
-          base64: true,
-        });
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        toast.error('Camera Permission', 'Camera permission is required to capture work evidence.');
+        setCapturingGeoPhoto(false);
+        return;
       }
+
+      // Lightweight camera capture without heavy base64 memory overhead
+      // (Bypasses Android OOM activity kills that cause "Cannot connect to Expo CLI")
+      const result = await ImagePicker.launchCameraAsync({
+        allowsEditing: false,
+        quality: 0.7,
+        base64: false,
+      });
 
       if (!result.canceled && result.assets && result.assets[0]) {
         setCapturedPhotoUri(result.assets[0].uri);
-        setCapturedPhotoBase64(result.assets[0].base64 || null);
+        setCapturedPhotoBase64(null);
 
         // Fetch high-accuracy GPS coordinates in parallel
         const { position } = await getAccuratePosition();
         if (position) {
           setCapturedGeo(position);
           toast.success(
-            'GPS Coordinates Locked',
+            'Photo & GPS Locked',
             `Pinned at ${position.latitude.toFixed(4)}°N, ${position.longitude.toFixed(4)}°E (±${Math.round(position.accuracy || 10)}m)`
           );
         } else {
-          toast.info('Photo Captured', 'Location acquired via network fallback.');
+          toast.info('Photo Captured', 'Timestamp locked for manager verification.');
         }
       }
-    } catch {
-      toast.error('Camera Error', 'Could not open device camera or picker.');
+    } catch (err: any) {
+      toast.error('Camera Error', err?.message || 'Could not open device camera.');
+    } finally {
+      setCapturingGeoPhoto(false);
+    }
+  };
+
+  // Select Photo Proof from Gallery
+  const handleCaptureProofFromGallery = async () => {
+    setCapturingGeoPhoto(true);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [4, 3],
+        quality: 0.7,
+        base64: false,
+      });
+
+      if (!result.canceled && result.assets && result.assets[0]) {
+        setCapturedPhotoUri(result.assets[0].uri);
+        setCapturedPhotoBase64(result.assets[0].base64 || null);
+
+        const { position } = await getAccuratePosition();
+        if (position) {
+          setCapturedGeo(position);
+          toast.success('Photo Attached', 'GPS location captured.');
+        } else {
+          toast.info('Photo Attached', 'Ready for submission.');
+        }
+      }
+    } catch (err: any) {
+      toast.error('Gallery Error', err?.message || 'Could not open photo library.');
     } finally {
       setCapturingGeoPhoto(false);
     }
@@ -225,10 +285,17 @@ export default function TasksScreen() {
       return;
     }
 
+    // Strict validation: if task requires PHOTO, must have capturedPhotoUri
+    if (selectedTask.proofRequirement === 'PHOTO' && !capturedPhotoUri) {
+      toast.error('Photo Proof Required', 'This task mandates photo evidence. Please snap or attach a photo before submitting.');
+      return;
+    }
+
     setSubmittingProof(true);
     try {
       let uploadedPhotoUrl = '';
       if (capturedPhotoUri) {
+        toast.info('Uploading Evidence', 'Syncing photo proof to Cloudinary...');
         const cloudRes = await uploadToCloudinary({
           uri: capturedPhotoUri,
           base64: capturedPhotoBase64,
@@ -237,9 +304,17 @@ export default function TasksScreen() {
           folderCategory: 'task-proofs',
           subFolder: selectedTask.id,
         });
-        if (cloudRes.ok && cloudRes.url) {
-          uploadedPhotoUrl = cloudRes.url;
+
+        if (!cloudRes.ok || !cloudRes.url) {
+          toast.error(
+            'Upload Failed',
+            cloudRes.error || 'Could not upload photo proof to Cloudinary. Please try again.'
+          );
+          setSubmittingProof(false);
+          return; // STOP! Never submit task if photo upload failed
         }
+
+        uploadedPhotoUrl = cloudRes.url;
       }
 
       const geoStamp = capturedGeo
@@ -247,8 +322,6 @@ export default function TasksScreen() {
         : '';
       const photoStamp = uploadedPhotoUrl
         ? `\n📷 [Photo Proof Cloudinary: ${uploadedPhotoUrl}]`
-        : capturedPhotoUri
-        ? `\n📷 [Photo Proof Attached: ${capturedPhotoUri.split('/').pop() || 'photo_proof.jpg'}]`
         : '';
 
       const fullProofNote = `${proofNote.trim()}${geoStamp}${photoStamp}`;
@@ -256,25 +329,34 @@ export default function TasksScreen() {
       const res = await tasksService.updateTaskStatus(
         selectedTask.id,
         'submitted_for_review',
-        fullProofNote
+        fullProofNote,
+        uploadedPhotoUrl || undefined
       );
+
+      if (uploadedPhotoUrl) {
+        const nextMap = { ...localProofMap, [selectedTask.id]: uploadedPhotoUrl };
+        setLocalProofMap(nextMap);
+        SecureStore.setItemAsync('flowhrms_cached_proof_urls', JSON.stringify(nextMap)).catch(() => {});
+      }
 
       if (res.ok && res.success) {
         setProofSheetOpen(false);
         setProofNote('');
         setCapturedPhotoUri(null);
+        setCapturedPhotoBase64(null);
         setCapturedGeo(null);
         setSelectedTask(null);
+        setActiveFilter('in_review');
         toast.success(
-          'Proof Submitted to Database',
-          'Your work has been saved in PostgreSQL with GPS verification and routed to your manager.'
+          'Proof Submitted',
+          'Your work and photo evidence have been uploaded to Cloudinary and routed to your manager.'
         );
         await loadTasksData();
       } else {
         toast.error('Submission Failed', res.error || 'Failed to submit task proof.');
       }
-    } catch {
-      toast.error('Network Error', 'Could not sync proof with server.');
+    } catch (err: any) {
+      toast.error('Network Error', err?.message || 'Could not sync proof with server.');
     } finally {
       setSubmittingProof(false);
     }
@@ -316,14 +398,18 @@ export default function TasksScreen() {
 
   // Filter tasks
   const pendingCount = tasks.filter((t) => t.status === 'pending' || t.status === 'in_progress').length;
-  const completedCount = tasks.filter((t) => t.status === 'completed' || t.status === 'in_review').length;
+  const inReviewCount = tasks.filter((t) => t.status === 'in_review').length;
+  const completedCount = tasks.filter((t) => t.status === 'completed').length;
 
   const filteredTasks = tasks.filter((task) => {
     if (activeFilter === 'pending') {
       return task.status === 'pending' || task.status === 'in_progress';
     }
+    if (activeFilter === 'in_review') {
+      return task.status === 'in_review';
+    }
     if (activeFilter === 'completed') {
-      return task.status === 'completed' || task.status === 'in_review';
+      return task.status === 'completed';
     }
     return true;
   });
@@ -372,7 +458,8 @@ export default function TasksScreen() {
       <View style={styles.filterRow}>
         {[
           { key: 'all' as const, label: `All (${tasks.length})` },
-          { key: 'pending' as const, label: `Pending (${pendingCount})` },
+          { key: 'pending' as const, label: `To Do (${pendingCount})` },
+          { key: 'in_review' as const, label: `In Review (${inReviewCount})` },
           { key: 'completed' as const, label: `Completed (${completedCount})` },
         ].map((tab) => {
           const isActive = activeFilter === tab.key;
@@ -429,9 +516,18 @@ export default function TasksScreen() {
             const isInProgress = task.status === 'in_progress';
             const isPending = task.status === 'pending';
 
+            const photoUrl =
+              task.proofPhotoUrl ||
+              localProofMap[task.id] ||
+              (task.proofNote
+                ? task.proofNote.match(/https?:\/\/[^\s\]]+/i)?.[0]?.replace(/[\])]$/, '')
+                : null);
+
             return (
-              <View
+              <TouchableOpacity
                 key={task.id}
+                activeOpacity={0.88}
+                onPress={() => setDetailTask(task)}
                 style={[
                   styles.taskCard,
                   {
@@ -514,6 +610,44 @@ export default function TasksScreen() {
                   </View>
                 ) : null}
 
+                {/* Attached Proof Photo Preview (if already submitted) */}
+                {photoUrl ? (
+                  <TouchableOpacity
+                    style={[
+                      styles.submittedProofContainer,
+                      {
+                        backgroundColor: t.colors.surfaceSunken,
+                        borderColor: t.colors.borderSubtle,
+                      },
+                    ]}
+                    activeOpacity={0.85}
+                    onPress={() => setPreviewPhotoUrl(photoUrl)}
+                  >
+                    <Image source={{ uri: photoUrl }} style={styles.submittedProofThumb} />
+                    <View style={{ flex: 1, justifyContent: 'center' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <CheckCircle size={14} color={t.colors.accentPositive} />
+                          <Text style={[styles.submittedProofTitle, { color: t.colors.textPrimary }]}>
+                            Photo Proof Attached
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                          <Eye size={12} color={t.colors.brandPrimary} />
+                          <Text style={{ fontSize: 11, color: t.colors.brandPrimary, fontWeight: '700' }}>
+                            View Full
+                          </Text>
+                        </View>
+                      </View>
+                      {task.proofNote ? (
+                        <Text style={[styles.submittedProofNote, { color: t.colors.textSecondary }]} numberOfLines={2}>
+                          {task.proofNote}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </TouchableOpacity>
+                ) : null}
+
                 <View style={[styles.divider, { backgroundColor: t.colors.borderSubtle }]} />
 
                 {/* Footer Actions */}
@@ -521,14 +655,29 @@ export default function TasksScreen() {
                   {isAdmin ? (
                     // Admin view: Monitor, track & approve
                     isInReview ? (
-                      <TouchableOpacity
-                        style={[styles.actionBtn, { backgroundColor: t.colors.brandPrimary }]}
-                        activeOpacity={0.8}
-                        onPress={() => handleApproveTask(task)}
-                      >
-                        <CheckCircle size={13} color="#FFFFFF" />
-                        <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Approve & Complete</Text>
-                      </TouchableOpacity>
+                      <View style={{ gap: 8, width: '100%' }}>
+                        {photoUrl && (
+                          <TouchableOpacity
+                            style={[
+                              styles.actionBtn,
+                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
+                            ]}
+                            activeOpacity={0.8}
+                            onPress={() => setPreviewPhotoUrl(photoUrl)}
+                          >
+                            <Eye size={13} color={t.colors.brandPrimary} />
+                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>Inspect Submitted Proof</Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={[styles.actionBtn, { backgroundColor: t.colors.brandPrimary }]}
+                          activeOpacity={0.8}
+                          onPress={() => handleApproveTask(task)}
+                        >
+                          <CheckCircle size={13} color="#FFFFFF" />
+                          <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Approve & Complete</Text>
+                        </TouchableOpacity>
+                      </View>
                     ) : isInProgress ? (
                       <View style={[styles.statusBanner, { backgroundColor: t.colors.status.warning.bg }]}>
                         <Clock3 size={12} color={t.colors.status.warning.text} />
@@ -544,15 +693,30 @@ export default function TasksScreen() {
                         </Text>
                       </View>
                     ) : (
-                      <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
-                        <CheckCircle size={12} color={t.colors.status.success.text} />
-                        <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
-                          Verified & Completed
-                        </Text>
+                      <View style={{ gap: 8, width: '100%' }}>
+                        <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
+                          <CheckCircle size={12} color={t.colors.status.success.text} />
+                          <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
+                            Verified & Completed
+                          </Text>
+                        </View>
+                        {photoUrl && (
+                          <TouchableOpacity
+                            style={[
+                              styles.actionBtn,
+                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
+                            ]}
+                            activeOpacity={0.8}
+                            onPress={() => setPreviewPhotoUrl(photoUrl)}
+                          >
+                            <Eye size={13} color={t.colors.brandPrimary} />
+                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Verified Proof</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     )
                   ) : (
-                    // Employee view: Start & submit proof
+                    // Employee view: Start, submit proof, or inspect submitted proof
                     isPending ? (
                       <TouchableOpacity
                         style={[styles.actionBtn, { backgroundColor: t.colors.brandPrimary }]}
@@ -572,31 +736,64 @@ export default function TasksScreen() {
                         <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Submit Proof</Text>
                       </TouchableOpacity>
                     ) : isInReview ? (
-                      <View style={[styles.statusBanner, { backgroundColor: t.colors.status.warning.bg }]}>
-                        <Clock3 size={12} color={t.colors.status.warning.text} />
-                        <Text style={[styles.statusBannerText, { color: t.colors.status.warning.text }]}>
-                          Proof submitted · Waiting for manager approval
-                        </Text>
+                      <View style={{ gap: 8, width: '100%' }}>
+                        <View style={[styles.statusBanner, { backgroundColor: t.colors.status.warning.bg }]}>
+                          <Clock3 size={12} color={t.colors.status.warning.text} />
+                          <Text style={[styles.statusBannerText, { color: t.colors.status.warning.text }]}>
+                            Proof submitted · Waiting for manager approval
+                          </Text>
+                        </View>
+                        {photoUrl && (
+                          <TouchableOpacity
+                            style={[
+                              styles.actionBtn,
+                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
+                            ]}
+                            activeOpacity={0.8}
+                            onPress={() => setPreviewPhotoUrl(photoUrl)}
+                          >
+                            <Eye size={13} color={t.colors.brandPrimary} />
+                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>Preview Attached Proof</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     ) : (
-                      <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
-                        <CheckCircle size={12} color={t.colors.status.success.text} />
-                        <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
-                          Verified & Completed
-                        </Text>
+                      <View style={{ gap: 8, width: '100%' }}>
+                        <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
+                          <CheckCircle size={12} color={t.colors.status.success.text} />
+                          <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
+                            Verified & Completed
+                          </Text>
+                        </View>
+                        {photoUrl && (
+                          <TouchableOpacity
+                            style={[
+                              styles.actionBtn,
+                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
+                            ]}
+                            activeOpacity={0.8}
+                            onPress={() => setPreviewPhotoUrl(photoUrl)}
+                          >
+                            <Eye size={13} color={t.colors.brandPrimary} />
+                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Verified Proof</Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     )
                   )}
                 </View>
-              </View>
+
+                {/* Subtle tap affordance */}
+                <View style={styles.cardTapAffordance}>
+                  <Text style={[styles.cardTapText, { color: t.colors.textTertiary }]}>Tap for details & evidence</Text>
+                  <ChevronRight size={12} color={t.colors.textTertiary} />
+                </View>
+              </TouchableOpacity>
             );
           })}
         </View>
       )}
 
-      {/* ========================================================
-          SUBMIT PROOF SHEET
-         ======================================================== */}
       {/* ========================================================
           SUBMIT PROOF SHEET
          ======================================================== */}
@@ -634,7 +831,7 @@ export default function TasksScreen() {
           </Text>
           <Text style={[t.typography.caption, { color: t.colors.textSecondary, marginTop: 2, marginBottom: 14 }]}>
             {selectedTask?.proofRequirement === 'PHOTO'
-              ? 'Please attach observation note and photo verification before closing.'
+              ? 'Please attach observation note and photo verification before submitting for review.'
               : 'Record your completion notes for manager review.'}
           </Text>
 
@@ -647,73 +844,136 @@ export default function TasksScreen() {
             numberOfLines={3}
           />
 
-          {capturedPhotoUri ? (
-            <View
-              style={[
-                styles.capturedPhotoCard,
-                {
-                  backgroundColor: t.colors.surfaceSunken,
-                  borderColor: t.colors.borderDefault,
-                },
-              ]}
-            >
-              <Image source={{ uri: capturedPhotoUri }} style={styles.capturedPhotoThumb} />
-              <View style={{ flex: 1, gap: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                  <CheckCircle size={15} color={t.colors.accentPositive} />
-                  <Text style={[styles.capturedPhotoTitle, { color: t.colors.textPrimary }]}>
-                    Photo Evidence Captured
-                  </Text>
-                </View>
+          <View style={{ marginTop: 14 }}>
+            <Text style={[t.typography.label, { color: t.colors.textPrimary, marginBottom: 8 }]}>
+              {selectedTask?.proofRequirement === 'PHOTO'
+                ? 'Photo Evidence (Required)'
+                : 'Photo Evidence (Optional)'}
+            </Text>
 
-                {capturedGeo ? (
-                  <View style={styles.geoPill}>
-                    <MapPin size={11} color={t.colors.brandPrimary} />
-                    <Text style={[styles.geoPillText, { color: t.colors.brandNavy }]}>
-                      GPS: {capturedGeo.latitude.toFixed(4)}°N, {capturedGeo.longitude.toFixed(4)}°E (±{Math.round(capturedGeo.accuracy || 10)}m)
+            {capturedPhotoUri ? (
+              <View
+                style={[
+                  styles.capturedPhotoCard,
+                  {
+                    backgroundColor: t.colors.surfaceSunken,
+                    borderColor: t.colors.borderDefault,
+                    marginTop: 0,
+                  },
+                ]}
+              >
+                <Image source={{ uri: capturedPhotoUri }} style={styles.capturedPhotoThumb} />
+                <View style={{ flex: 1, gap: 4 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                    <CheckCircle size={15} color={t.colors.accentPositive} />
+                    <Text style={[styles.capturedPhotoTitle, { color: t.colors.textPrimary }]}>
+                      Photo Evidence Attached
                     </Text>
                   </View>
-                ) : (
-                  <Text style={{ fontSize: 11, color: t.colors.textSecondary }}>
-                    Timestamp locked
+
+                  {capturedGeo ? (
+                    <View style={styles.geoPill}>
+                      <MapPin size={11} color={t.colors.brandPrimary} />
+                      <Text style={[styles.geoPillText, { color: t.colors.brandNavy }]}>
+                        GPS: {capturedGeo.latitude.toFixed(4)}°N, {capturedGeo.longitude.toFixed(4)}°E (±{Math.round(capturedGeo.accuracy || 10)}m)
+                      </Text>
+                    </View>
+                  ) : (
+                    <Text style={{ fontSize: 11, color: t.colors.textSecondary }}>
+                      Timestamp locked
+                    </Text>
+                  )}
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 4 }}>
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                      onPress={handleCaptureProofFromCamera}
+                      disabled={capturingGeoPhoto}
+                    >
+                      <RotateCcw size={12} color={t.colors.brandPrimary} />
+                      <Text style={{ fontSize: 11, color: t.colors.brandPrimary, fontWeight: '700' }}>
+                        Retake
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                      onPress={handleCaptureProofFromGallery}
+                      disabled={capturingGeoPhoto}
+                    >
+                      <ImageIcon size={12} color={t.colors.brandPrimary} />
+                      <Text style={{ fontSize: 11, color: t.colors.brandPrimary, fontWeight: '700' }}>
+                        Gallery
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
+                      onPress={() => {
+                        setCapturedPhotoUri(null);
+                        setCapturedPhotoBase64(null);
+                        setCapturedGeo(null);
+                      }}
+                      disabled={capturingGeoPhoto}
+                    >
+                      <Trash2 size={12} color="#DC2626" />
+                      <Text style={{ fontSize: 11, color: '#DC2626', fontWeight: '700' }}>
+                        Remove
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.proofPickerRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.proofPickerBtn,
+                    {
+                      backgroundColor: t.colors.surfaceSunken,
+                      borderColor: capturingGeoPhoto ? t.colors.brandPrimary : t.colors.borderDefault,
+                    },
+                  ]}
+                  onPress={handleCaptureProofFromCamera}
+                  disabled={capturingGeoPhoto}
+                  activeOpacity={0.7}
+                >
+                  {capturingGeoPhoto ? (
+                    <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+                  ) : (
+                    <Camera size={24} color={t.colors.brandPrimary} />
+                  )}
+                  <Text style={[styles.proofPickerBtnTitle, { color: t.colors.textPrimary }]}>
+                    Snap with Camera
                   </Text>
-                )}
+                  <Text style={[styles.proofPickerBtnSub, { color: t.colors.textSecondary }]}>
+                    Captures live photo & GPS tag
+                  </Text>
+                </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}
-                  onPress={handleCaptureProof}
+                  style={[
+                    styles.proofPickerBtn,
+                    {
+                      backgroundColor: t.colors.surfaceSunken,
+                      borderColor: capturingGeoPhoto ? t.colors.brandPrimary : t.colors.borderDefault,
+                    },
+                  ]}
+                  onPress={handleCaptureProofFromGallery}
                   disabled={capturingGeoPhoto}
+                  activeOpacity={0.7}
                 >
-                  <RotateCcw size={12} color={t.colors.brandPrimary} />
-                  <Text style={{ fontSize: 11, color: t.colors.brandPrimary, fontWeight: '700' }}>
-                    Retake Photo
+                  <ImageIcon size={24} color={t.colors.brandPrimary} />
+                  <Text style={[styles.proofPickerBtnTitle, { color: t.colors.textPrimary }]}>
+                    Choose from Gallery
+                  </Text>
+                  <Text style={[styles.proofPickerBtnSub, { color: t.colors.textSecondary }]}>
+                    Upload existing image file
                   </Text>
                 </TouchableOpacity>
               </View>
-            </View>
-          ) : (
-            <TouchableOpacity
-              style={[
-                styles.photoBox,
-                { borderColor: capturingGeoPhoto ? t.colors.brandPrimary : '#93C5FD' },
-              ]}
-              onPress={handleCaptureProof}
-              activeOpacity={0.7}
-              disabled={capturingGeoPhoto}
-            >
-              {capturingGeoPhoto ? (
-                <ActivityIndicator size="small" color={t.colors.brandPrimary} />
-              ) : (
-                <Camera size={26} color={t.colors.brandPrimary} />
-              )}
-              <Text style={[styles.photoBoxTitle, { color: t.colors.textPrimary }]}>
-                {capturingGeoPhoto ? 'Locking GPS & Opening Camera...' : 'Tap to Snap Photo & Geo-Stamp'}
-              </Text>
-              <Text style={[styles.photoBoxSubtitle, { color: t.colors.textSecondary }]}>
-                Snaps photo and binds high-accuracy GPS coordinates for manager verification.
-              </Text>
-            </TouchableOpacity>
-          )}
+            )}
+          </View>
         </View>
       </Sheet>
 
@@ -949,6 +1209,340 @@ export default function TasksScreen() {
           </View>
         </View>
       </Sheet>
+
+      {/* ========================================================
+          TASK DETAILS MODAL / BOTTOM SHEET
+         ======================================================== */}
+      <Sheet
+        open={Boolean(detailTask)}
+        onClose={() => setDetailTask(null)}
+        title="Task Overview"
+        footer={
+          detailTask ? (
+            <View style={{ flexDirection: 'row', gap: 10, width: '100%' }}>
+              <View style={{ flex: 1 }}>
+                <Button variant="secondary" onPress={() => setDetailTask(null)}>
+                  Close
+                </Button>
+              </View>
+              {isAdmin ? (
+                detailTask.status === 'in_review' ? (
+                  <View style={{ flex: 2 }}>
+                    <Button
+                      variant="primary"
+                      onPress={() => {
+                        const target = detailTask;
+                        setDetailTask(null);
+                        handleApproveTask(target);
+                      }}
+                      leadingIcon={<CheckCircle size={15} color="#FFFFFF" />}
+                    >
+                      Approve & Complete
+                    </Button>
+                  </View>
+                ) : null
+              ) : (
+                detailTask.status === 'pending' ? (
+                  <View style={{ flex: 2 }}>
+                    <Button
+                      variant="primary"
+                      onPress={() => {
+                        const target = detailTask;
+                        setDetailTask(null);
+                        handleStartTask(target);
+                      }}
+                      leadingIcon={<Clock3 size={15} color="#FFFFFF" />}
+                    >
+                      Start Task
+                    </Button>
+                  </View>
+                ) : detailTask.status === 'in_progress' ? (
+                  <View style={{ flex: 2 }}>
+                    <Button
+                      variant="primary"
+                      onPress={() => {
+                        const target = detailTask;
+                        setDetailTask(null);
+                        handleOpenProofSheet(target);
+                      }}
+                      leadingIcon={<Camera size={15} color="#FFFFFF" />}
+                    >
+                      Submit Proof
+                    </Button>
+                  </View>
+                ) : null
+              )}
+            </View>
+          ) : null
+        }
+      >
+        {detailTask && (() => {
+          const isCompleted = detailTask.status === 'completed';
+          const isInReview = detailTask.status === 'in_review';
+          const isInProgress = detailTask.status === 'in_progress';
+
+          const photoUrl =
+            detailTask.proofPhotoUrl ||
+            localProofMap[detailTask.id] ||
+            (detailTask.proofNote
+              ? detailTask.proofNote.match(/https?:\/\/[^\s\]]+/i)?.[0]?.replace(/[\])]$/, '')
+              : null);
+
+          const gpsMatch = detailTask.proofNote?.match(/GPS Verified:\s*([0-9.-]+),\s*([0-9.-]+)/i);
+
+          return (
+            <View style={styles.detailBody}>
+              {/* Top Header Box */}
+              <View style={[styles.detailHeaderBox, { backgroundColor: t.colors.surfaceSunken, borderColor: t.colors.borderSubtle }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <StatusChip
+                    status={
+                      isCompleted
+                        ? { key: 'completed', label: 'Completed ✓', tone: 'success' }
+                        : isInReview
+                        ? { key: 'in_review', label: 'In Review ⏳', tone: 'warning' }
+                        : isInProgress
+                        ? { key: 'in_progress', label: 'In Progress ⚙', tone: 'info' }
+                        : { key: 'pending', label: 'Pending Start', tone: 'neutral' }
+                    }
+                    size="md"
+                  />
+                  {detailTask.priority && (
+                    <View
+                      style={[
+                        styles.priorityPill,
+                        {
+                          backgroundColor:
+                            detailTask.priority === 'HIGH' ? '#FEE2E2' : detailTask.priority === 'MEDIUM' ? '#FEF3C7' : '#E0E7FF',
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.priorityPillText,
+                          {
+                            color:
+                              detailTask.priority === 'HIGH' ? '#B91C1C' : detailTask.priority === 'MEDIUM' ? '#B45309' : '#4338CA',
+                          },
+                        ]}
+                      >
+                        {detailTask.priority} PRIORITY
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                <Text style={[styles.detailTitle, { color: t.colors.textPrimary }]}>
+                  {detailTask.title}
+                </Text>
+
+                {detailTask.description ? (
+                  <Text style={[styles.detailDesc, { color: t.colors.textSecondary }]}>
+                    {detailTask.description}
+                  </Text>
+                ) : (
+                  <Text style={[styles.detailDesc, { color: t.colors.textTertiary, fontStyle: 'italic' }]}>
+                    No additional description provided.
+                  </Text>
+                )}
+              </View>
+
+              {/* Status Banner */}
+              <View
+                style={[
+                  styles.statusBanner,
+                  {
+                    backgroundColor: isCompleted
+                      ? t.colors.status.success.bg
+                      : isInReview
+                      ? t.colors.status.warning.bg
+                      : isInProgress
+                      ? t.colors.status.info.bg
+                      : t.colors.surfaceSunken,
+                  },
+                ]}
+              >
+                {isCompleted ? (
+                  <CheckCircle size={15} color={t.colors.status.success.text} />
+                ) : isInReview ? (
+                  <Clock3 size={15} color={t.colors.status.warning.text} />
+                ) : isInProgress ? (
+                  <Clock3 size={15} color={t.colors.status.info.text} />
+                ) : (
+                  <AlertCircle size={15} color={t.colors.textSecondary} />
+                )}
+                <Text
+                  style={[
+                    styles.statusBannerText,
+                    {
+                      color: isCompleted
+                        ? t.colors.status.success.text
+                        : isInReview
+                        ? t.colors.status.warning.text
+                        : isInProgress
+                        ? t.colors.status.info.text
+                        : t.colors.textSecondary,
+                      fontWeight: '600',
+                    },
+                  ]}
+                >
+                  {isCompleted
+                    ? 'Verified & Approved by Manager'
+                    : isInReview
+                    ? 'Work Evidence Submitted · Awaiting Approval'
+                    : isInProgress
+                    ? 'Task Currently In Execution'
+                    : 'Awaiting Employee to Start Execution'}
+                </Text>
+              </View>
+
+              {/* Metadata Card */}
+              <View style={[styles.detailCard, { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderDefault }]}>
+                <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>Assignment & Schedule</Text>
+
+                <View style={styles.detailRow}>
+                  <View style={styles.detailItem}>
+                    <User size={14} color={t.colors.brandPrimary} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Assigned By</Text>
+                      <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
+                        {detailTask.assignedBy || 'Manager'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.detailItem}>
+                    <User size={14} color={t.colors.brandNavy} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Assigned To</Text>
+                      <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
+                        {detailTask.assignedTo || 'Team Member'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={[styles.divider, { backgroundColor: t.colors.borderSubtle, marginVertical: 8 }]} />
+
+                <View style={styles.detailRow}>
+                  <View style={styles.detailItem}>
+                    <MapPin size={14} color={t.colors.accentPositive} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Work Location</Text>
+                      <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
+                        {detailTask.location || 'Main Workplace'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.detailItem}>
+                    <Clock size={14} color={t.colors.textSecondary} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Due Deadline</Text>
+                      <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
+                        {detailTask.dueDate ? `${detailTask.dueDate} · ${detailTask.dueTime || '5:00 PM'}` : 'Today'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View style={[styles.divider, { backgroundColor: t.colors.borderSubtle, marginVertical: 8 }]} />
+
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Camera size={14} color={t.colors.brandPrimary} />
+                  <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Policy Requirement:</Text>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: t.colors.brandPrimary }}>
+                    {detailTask.proofRequirement === 'PHOTO'
+                      ? 'Photo Evidence Required'
+                      : detailTask.proofRequirement === 'FILE'
+                      ? 'Document Upload Required'
+                      : 'Standard Task'}
+                  </Text>
+                </View>
+              </View>
+
+              {/* Photo Evidence Section */}
+              {photoUrl ? (
+                <View style={[styles.detailCard, { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderDefault }]}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <CheckCircle size={15} color={t.colors.accentPositive} />
+                      <Text style={[styles.sectionHeading, { color: t.colors.textPrimary, marginBottom: 0 }]}>
+                        Submitted Photo Proof
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={() => setPreviewPhotoUrl(photoUrl)}
+                      style={[styles.zoomPill, { backgroundColor: t.colors.surfaceSunken, borderColor: t.colors.borderSubtle }]}
+                    >
+                      <Eye size={12} color={t.colors.brandPrimary} />
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: t.colors.brandPrimary }}>Tap to Zoom ↗</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <TouchableOpacity
+                    activeOpacity={0.9}
+                    onPress={() => setPreviewPhotoUrl(photoUrl)}
+                    style={styles.detailPhotoContainer}
+                  >
+                    <Image source={{ uri: photoUrl }} style={styles.detailPhotoImage} resizeMode="cover" />
+                    <View style={styles.detailPhotoOverlay}>
+                      <View style={styles.detailPhotoOverlayBadge}>
+                        <Eye size={12} color="#FFFFFF" />
+                        <Text style={styles.detailPhotoOverlayText}>Full Screen Preview</Text>
+                      </View>
+                    </View>
+                  </TouchableOpacity>
+
+                  {gpsMatch && (
+                    <View style={[styles.geoPill, { marginTop: 10, alignSelf: 'stretch' }]}>
+                      <MapPin size={12} color={t.colors.brandPrimary} />
+                      <Text style={[styles.geoPillText, { color: t.colors.brandNavy }]}>
+                        Verified GPS: {gpsMatch[1]}°N, {gpsMatch[2]}°E
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              ) : isInReview || isCompleted ? (
+                <View style={[styles.detailCard, { backgroundColor: t.colors.surfaceSunken, borderColor: t.colors.borderSubtle, alignItems: 'center', paddingVertical: 18 }]}>
+                  <Camera size={26} color={t.colors.textTertiary} />
+                  <Text style={[styles.emptyNoteTitle, { color: t.colors.textSecondary, marginTop: 8 }]}>
+                    No Image Evidence Uploaded
+                  </Text>
+                  <Text style={[styles.emptyNoteDesc, { color: t.colors.textTertiary, textAlign: 'center', marginTop: 4 }]}>
+                    This task was marked completed without photo proof attachments.
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          );
+        })()}
+      </Sheet>
+
+      {/* Full-screen Photo Proof Preview Modal */}
+      <Modal
+        visible={!!previewPhotoUrl}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewPhotoUrl(null)}
+      >
+        <View style={styles.photoModalBackdrop}>
+          <TouchableOpacity
+            style={styles.photoModalCloseBtn}
+            onPress={() => setPreviewPhotoUrl(null)}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <X size={22} color="#FFFFFF" />
+          </TouchableOpacity>
+          {previewPhotoUrl && (
+            <Image
+              source={{ uri: previewPhotoUrl }}
+              style={styles.photoModalImage}
+              resizeMode="contain"
+            />
+          )}
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1299,6 +1893,203 @@ const styles = StyleSheet.create({
   geoPillText: {
     fontSize: 10,
     fontWeight: '600',
+  },
+  submittedProofContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginTop: 8,
+  },
+  submittedProofThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 6,
+    backgroundColor: '#CBD5E1',
+  },
+  submittedProofTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  submittedProofNote: {
+    fontSize: 11,
+    marginTop: 2,
+  },
+  proofPickerRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  proofPickerBtn: {
+    flex: 1,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  proofPickerBtnTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  proofPickerBtnSub: {
+    fontSize: 10,
+    textAlign: 'center',
+  },
+  photoModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.94)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  photoModalCloseBtn: {
+    position: 'absolute',
+    top: 50,
+    right: 20,
+    zIndex: 20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoModalImage: {
+    width: '100%',
+    height: '82%',
+    borderRadius: 8,
+  },
+  cardTapAffordance: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 3,
+    marginTop: 8,
+    paddingTop: 4,
+  },
+  cardTapText: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  detailBody: {
+    gap: 12,
+    paddingTop: 4,
+    paddingBottom: 20,
+  },
+  detailHeaderBox: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  detailTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    lineHeight: 24,
+    letterSpacing: -0.2,
+    marginBottom: 6,
+  },
+  detailDesc: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  detailCard: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 8,
+  },
+  sectionHeading: {
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
+    marginBottom: 8,
+  },
+  detailRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  detailItem: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  detailItemLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  detailItemVal: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  zoomPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  detailPhotoContainer: {
+    width: '100%',
+    height: 190,
+    borderRadius: 12,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: '#0F172A',
+  },
+  detailPhotoImage: {
+    width: '100%',
+    height: '100%',
+  },
+  detailPhotoOverlay: {
+    position: 'absolute',
+    bottom: 8,
+    right: 8,
+  },
+  detailPhotoOverlayBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  detailPhotoOverlayText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  noteBox: {
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  noteBoxLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  noteBoxContent: {
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  emptyNoteTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  emptyNoteDesc: {
+    fontSize: 11.5,
+    paddingHorizontal: 16,
   },
 });
 

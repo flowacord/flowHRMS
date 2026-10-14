@@ -55,6 +55,17 @@ export async function getProofFileUrl(fileId: string): Promise<ProofUrlResult> {
     return { ok: false, error: OUTSIDE_TEAM };
   }
 
+  // Direct Cloudinary or HTTP hosted evidence URL
+  if (file.path.startsWith("http://") || file.path.startsWith("https://")) {
+    await recordAuditEvent(session, {
+      action: "task.proof_file_viewed",
+      entityType: "proof_file",
+      entityId: file.id,
+      metadata: { name: file.name, taskId: file.proof.taskId },
+    });
+    return { ok: true, url: file.path };
+  }
+
   // Defence in depth: never sign a stored path outside this task's
   // folder, however it got into the row.
   if (!proofPathOk(file.path, session.tenant.id, file.proof.taskId)) {

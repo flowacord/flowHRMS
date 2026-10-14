@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import Constants from "expo-constants";
 import * as SecureStore from "expo-secure-store";
 import { supabase } from "./supabase";
 
@@ -9,6 +10,19 @@ function getApiBaseUrl(): string {
       return "http://localhost:3000/api/v1";
     }
   }
+
+  // In local Expo Go / Metro development on a physical device or emulator,
+  // automatically target the local Next.js dev server on the host machine port 3000
+  if (__DEV__) {
+    const hostUri = Constants.expoConfig?.hostUri || (Constants as any).manifest2?.extra?.expoGo?.debuggerHost;
+    if (hostUri) {
+      const hostIp = hostUri.split(":")[0];
+      if (hostIp && hostIp !== "localhost" && hostIp !== "127.0.0.1") {
+        return `http://${hostIp}:3000/api/v1`;
+      }
+    }
+  }
+
   return process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:3000/api/v1";
 }
 
