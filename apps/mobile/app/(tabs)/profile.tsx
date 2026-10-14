@@ -12,7 +12,9 @@ import {
   Modal,
   TextInput,
   ActivityIndicator,
+  Image,
 } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import {
   User,
   Mail,
@@ -52,6 +54,7 @@ interface LiveAccountData {
   tenantName?: string;
   tenantSlug?: string;
   lastPasswordChange?: string;
+  photoUrl?: string | null;
 }
 
 export default function ProfileScreen() {
@@ -59,7 +62,7 @@ export default function ProfileScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
-  const { user, signOut, isAdmin } = useAuth();
+  const { user, signOut, isAdmin, updateUserPhoto } = useAuth();
 
   const [refreshing, setRefreshing] = useState(false);
   const [accountData, setAccountData] = useState<LiveAccountData | null>(null);
@@ -77,13 +80,26 @@ export default function ProfileScreen() {
   const loadProfileData = useCallback(async () => {
     try {
       const data = await featureService.getAccount();
+      const cachedAvatar = await SecureStore.getItemAsync('flowhrms_cached_avatar').catch(() => null);
       if (data) {
-        setAccountData(data);
+        const resolvedPhoto = data.photoUrl || cachedAvatar || user?.photoUrl || null;
+        setAccountData({
+          ...data,
+          photoUrl: resolvedPhoto,
+        });
+        if (data.photoUrl && data.photoUrl !== user?.photoUrl) {
+          updateUserPhoto(data.photoUrl);
+        }
+      } else if (cachedAvatar || user?.photoUrl) {
+        setAccountData((prev) => ({
+          ...prev,
+          photoUrl: user?.photoUrl || cachedAvatar || null,
+        }));
       }
     } catch (err) {
       console.warn('[ProfileScreen] Could not fetch live data:', err);
     }
-  }, []);
+  }, [user?.photoUrl, updateUserPhoto]);
 
   useEffect(() => {
     loadProfileData();
@@ -113,6 +129,7 @@ export default function ProfileScreen() {
     accountData?.phone && accountData.phone !== '+91 (Not set)'
       ? accountData.phone
       : '+91 (Not set)';
+  const resolvedPhotoUrl = accountData?.photoUrl || user?.photoUrl || null;
 
   const displayInitials = useMemo(() => {
     if (displayName) {
@@ -210,15 +227,19 @@ export default function ProfileScreen() {
             },
           ]}
         >
-          {/* Avatar with Initials */}
+          {/* Avatar with Photo or Initials */}
           <View style={styles.avatarWrap}>
             <View
               style={[
                 styles.avatarCircle,
-                { backgroundColor: t.colors.brandPrimary },
+                { backgroundColor: t.colors.brandPrimary, overflow: 'hidden' },
               ]}
             >
-              <Text style={styles.avatarText}>{displayInitials}</Text>
+              {resolvedPhotoUrl ? (
+                <Image source={{ uri: resolvedPhotoUrl }} style={styles.avatarImage} />
+              ) : (
+                <Text style={styles.avatarText}>{displayInitials}</Text>
+              )}
             </View>
             <View
               style={[
@@ -655,6 +676,11 @@ const styles = StyleSheet.create({
     borderRadius: 36,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 36,
   },
   avatarText: {
     color: '#FFFFFF',

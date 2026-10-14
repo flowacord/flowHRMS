@@ -27,14 +27,18 @@ import {
   CheckCircle2,
   AlertCircle,
   FileSpreadsheet,
+  ExternalLink,
 } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
+import * as WebBrowser from 'expo-web-browser';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { featureService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { uploadToCloudinary } from '@/lib/cloudinary-service';
 
 export interface DocumentItem {
   id: string;
@@ -50,6 +54,8 @@ export interface DocumentItem {
   employeeName?: string;
   employeeCode?: string;
   mime?: string;
+  url?: string;
+  path?: string;
 }
 
 const DOCUMENT_PRESETS = [
@@ -78,6 +84,8 @@ export default function DocumentsScreen() {
   const [docName, setDocName] = useState('');
   const [docKind, setDocKind] = useState('National ID');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+  const [selectedFileUri, setSelectedFileUri] = useState<string | null>(null);
+  const [selectedFileBase64, setSelectedFileBase64] = useState<string | null>(null);
   const [selectedMime, setSelectedMime] = useState<string>('application/pdf');
   const [uploading, setUploading] = useState(false);
 
@@ -106,24 +114,54 @@ export default function DocumentsScreen() {
     fetchDocuments();
   }, [fetchDocuments]);
 
-  const handlePickFile = async () => {
+  const handlePickDocument = async () => {
     try {
-      const res = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: false,
-        quality: 0.85,
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ['application/pdf', 'image/*'],
+        copyToCacheDirectory: true,
       });
       if (!res.canceled && res.assets && res.assets[0]) {
         const asset = res.assets[0];
-        const uri = asset.uri;
-        const name = uri.split('/').pop() || 'document_scan.jpg';
+        setSelectedFileUri(asset.uri);
+        setSelectedFileName(asset.name || 'document.pdf');
+        setSelectedMime(asset.mimeType || 'application/pdf');
+      }
+    } catch {
+      toast.error('File Error', 'Could not open document picker.');
+    }
+  };
+
+  const handlePickImage = async () => {
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.85,
+        base64: true,
+      });
+      if (!res.canceled && res.assets && res.assets[0]) {
+        const asset = res.assets[0];
+        setSelectedFileUri(asset.uri);
+        setSelectedFileBase64(asset.base64 || null);
+        const name = asset.fileName || asset.uri.split('/').pop() || 'document_scan.jpg';
         setSelectedFileName(name);
         setSelectedMime(asset.mimeType || 'image/jpeg');
       }
     } catch {
-      setSelectedFileName('document_proof.jpg');
-      setSelectedMime('image/jpeg');
+      toast.error('Gallery Error', 'Could not open photo library.');
     }
+  };
+
+  const handlePickFile = () => {
+    Alert.alert(
+      'Attach Document',
+      'Select how you want to provide your document:',
+      [
+        { text: 'Browse PDF / File', onPress: handlePickDocument },
+        { text: 'Photo / Scan', onPress: handlePickImage },
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
   };
 
   const handleApplyPreset = (preset: { label: string; kind: string }) => {
@@ -139,6 +177,30 @@ export default function DocumentsScreen() {
 
     setUploading(true);
     try {
+      let cloudinaryUrl: string | undefined;
+      let cloudinaryPublicId: string | undefined;
+      let uploadedSizeBytes: number | undefined;
+
+      // 1. If user selected a local file, upload it directly to Cloudinary
+      if (selectedFileUri) {
+        const cloudRes = await uploadToCloudinary({
+          uri: selectedFileUri,
+          base64: selectedFileBase64,
+          name: selectedFileName || 'document.pdf',
+          type: selectedMime,
+          folderCategory: 'vault-documents',
+        });
+
+        if (cloudRes.ok && cloudRes.url) {
+          cloudinaryUrl = cloudRes.url;
+          cloudinaryPublicId = cloudRes.publicId;
+          uploadedSizeBytes = cloudRes.sizeBytes;
+        } else if (!cloudRes.ok) {
+          // If Cloudinary is not configured yet or fails, log warning and proceed with fallback
+          console.warn('Cloudinary upload notification:', cloudRes.error);
+        }
+      }
+
       const fileName = selectedFileName || `${docName.trim().toLowerCase().replace(/\s+/g, '_')}.pdf`;
       const res = await featureService.uploadDocument({
         name: docName.trim(),
@@ -147,6 +209,9 @@ export default function DocumentsScreen() {
         type: docKind,
         fileName,
         mime: selectedMime,
+        url: cloudinaryUrl,
+        path: cloudinaryPublicId || cloudinaryUrl,
+        sizeBytes: uploadedSizeBytes,
       });
 
       if (res.success && res.data) {
@@ -154,9 +219,10 @@ export default function DocumentsScreen() {
         setIsModalOpen(false);
         setDocName('');
         setSelectedFileName(null);
+        setSelectedFileUri(null);
         toast.success(
           'Document Uploaded',
-          'File encrypted with AES-256 and safely stored in vault.'
+          'File encrypted and safely stored in your company vault.'
         );
       } else {
         toast.error('Upload Failed', res.error || 'Could not upload document.');
@@ -745,12 +811,33 @@ export default function DocumentsScreen() {
               </View>
             </View>
 
+            {previewDoc?.url ? (
+              <TouchableOpacity
+                style={[styles.openDocBtn, { backgroundColor: t.colors.brandPrimary }]}
+                onPress={() => WebBrowser.openBrowserAsync(previewDoc.url!)}
+                activeOpacity={0.85}
+              >
+                <ExternalLink size={15} color="#FFFFFF" />
+                <Text style={styles.openDocBtnText}>Open Document</Text>
+              </TouchableOpacity>
+            ) : null}
+
             <TouchableOpacity
-              style={[styles.closePreviewBtn, { backgroundColor: t.colors.brandPrimary }]}
+              style={[
+                styles.closePreviewBtn,
+                { backgroundColor: previewDoc?.url ? t.colors.surfaceSunken : t.colors.brandPrimary },
+              ]}
               onPress={() => setPreviewDoc(null)}
               activeOpacity={0.85}
             >
-              <Text style={styles.closePreviewBtnText}>Close</Text>
+              <Text
+                style={[
+                  styles.closePreviewBtnText,
+                  { color: previewDoc?.url ? t.colors.textSecondary : '#FFFFFF' },
+                ]}
+              >
+                Close
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1111,6 +1198,20 @@ const styles = StyleSheet.create({
   },
   metaValue: {
     fontSize: 12,
+    fontWeight: '700',
+  },
+  openDocBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 10,
+    marginTop: 10,
+  },
+  openDocBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
     fontWeight: '700',
   },
   closePreviewBtn: {

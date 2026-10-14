@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabase';
-import { authService, settingsService } from './api-service';
+import { authService, settingsService, featureService } from './api-service';
 
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
 
@@ -13,6 +13,7 @@ export interface UserProfile {
   role: UserRole;
   employeeCode?: string;
   cluster?: string;
+  photoUrl?: string | null;
   tenant?: {
     id: string;
     name: string;
@@ -35,6 +36,7 @@ interface AuthContextType {
   signOut: () => Promise<void>;
   switchRole: (role: 'admin' | 'employee') => void;
   updateTenantName: (name: string) => void;
+  updateUserPhoto: (photoUrl: string) => Promise<void>;
 }
 
 const STORAGE_KEY_USER = 'flowhrms_user_profile';
@@ -144,6 +146,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return 'Employee';
   };
 
+  const updateUserPhoto = useCallback(async (photoUrl: string) => {
+    if (!photoUrl) return;
+    await storage.setItem('flowhrms_cached_avatar', photoUrl);
+    setUser((prev) => {
+      if (!prev) return prev;
+      const updated: UserProfile = { ...prev, photoUrl };
+      storage.setItem(STORAGE_KEY_USER, JSON.stringify(updated));
+      return updated;
+    });
+  }, []);
+
   /**
    * 1. Splash Screen Token & Session Restoration
    * Restores stored user credentials / token without hardcoding role.
@@ -155,12 +168,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 1. Check local persistent store
       const storedUserJson = await storage.getItem(STORAGE_KEY_USER);
       const storedToken = await storage.getItem(STORAGE_KEY_TOKEN);
+      const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
 
       if (storedUserJson) {
         const parsedUser: UserProfile = JSON.parse(storedUserJson);
+        if (!parsedUser.photoUrl && cachedAvatar) {
+          parsedUser.photoUrl = cachedAvatar;
+        }
         setUser(parsedUser);
         setSessionToken(storedToken || 'token-restored');
         setIsLoading(false);
+
+        // Fetch live account profile in background to sync photoUrl & tenant details
+        featureService.getAccount().then((acc) => {
+          if (acc?.photoUrl) {
+            updateUserPhoto(acc.photoUrl);
+          }
+        }).catch(() => {});
 
         // Fetch live tenant details in background to ensure up-to-date company name
         settingsService.getCompanySettings().then((settings) => {
@@ -184,6 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role,
           employeeCode: supaUser.user_metadata?.employeeCode || 'EMP-001',
           cluster: 'Jaipur Central Cluster',
+          photoUrl: supaUser.user_metadata?.avatar_url || cachedAvatar || null,
         };
         setUser(userProfile);
         setSessionToken(data.session.access_token);
@@ -200,7 +225,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsLoading(false);
       return { isAuthenticated: false };
     }
-  }, []);
+  }, [updateUserPhoto]);
 
   // Run initial session check on mount
   useEffect(() => {
@@ -227,6 +252,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const apiUser = res.data.user || {};
         const isOwnerAccount = email.toLowerCase().includes('admin');
         const role = normalizeRole(apiUser.role || (isOwnerAccount ? 'Owner' : 'Employee'));
+        const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
         const userProfile: UserProfile = {
           id: apiUser.id || 'usr-' + Date.now(),
           email: apiUser.email || email,
@@ -234,6 +260,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role,
           employeeCode: apiUser.employeeCode || (role === 'Owner' ? 'EMP-0001' : 'EMP-0428'),
           cluster: res.data.tenant?.cluster || 'Main Cluster',
+          photoUrl: apiUser.photoUrl || apiUser.avatarUrl || cachedAvatar || null,
           tenant: res.data.tenant,
         };
 
@@ -260,6 +287,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signInDemo = async (roleType: 'admin' | 'employee'): Promise<{ ok: boolean; role: UserRole }> => {
     setIsLoading(true);
     const demoData = roleType === 'admin' ? DEMO_ACCOUNTS.admin : DEMO_ACCOUNTS.employee;
+    const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
     const userProfile: UserProfile = {
       id: demoData.id,
       email: demoData.email,
@@ -267,6 +295,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       role: demoData.role,
       employeeCode: demoData.employeeCode,
       cluster: demoData.cluster,
+      photoUrl: cachedAvatar || null,
       tenant: demoData.tenant,
     };
     setUser(userProfile);
@@ -385,6 +414,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signOut,
         switchRole,
         updateTenantName,
+        updateUserPhoto,
       }}
     >
       {children}

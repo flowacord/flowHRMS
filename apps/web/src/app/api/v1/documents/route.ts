@@ -139,6 +139,8 @@ export async function GET(req: NextRequest) {
       employeeCode: d.membership.employeeCode,
       mime: d.mime,
       encrypted: true,
+      url: d.path.startsWith("http") ? d.path : undefined,
+      path: d.path,
     }));
 
     return NextResponse.json({
@@ -165,7 +167,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { title, name, type, kind, fileName, mime, sizeBytes } = body;
+    const { title, name, type, kind, fileName, mime, sizeBytes, url, path, publicId } = body;
 
     const docName = (title || name || "Employee Document").trim();
     if (!docName) {
@@ -176,8 +178,8 @@ export async function POST(req: NextRequest) {
     }
 
     const docKind = (kind || type || "ID Proof").trim();
-    const safeFileName =
-      fileName || `${docName.toLowerCase().replace(/[^a-z0-9]/g, "_")}.pdf`;
+    const storedPath =
+      path || url || publicId || fileName || `${docName.toLowerCase().replace(/[^a-z0-9]/g, "_")}.pdf`;
 
     const created = await db.employeeDocument.create({
       data: {
@@ -185,8 +187,14 @@ export async function POST(req: NextRequest) {
         membershipId: membership.id,
         name: docName,
         kind: docKind,
-        path: safeFileName,
-        mime: mime || (safeFileName.endsWith(".png") ? "image/png" : safeFileName.endsWith(".jpg") || safeFileName.endsWith(".jpeg") ? "image/jpeg" : "application/pdf"),
+        path: storedPath,
+        mime:
+          mime ||
+          (storedPath.endsWith(".png")
+            ? "image/png"
+            : storedPath.endsWith(".jpg") || storedPath.endsWith(".jpeg")
+            ? "image/jpeg"
+            : "application/pdf"),
         sizeBytes: sizeBytes || Math.floor(1024 * 1024 * 1.4), // 1.4 MB default
         status: "PENDING_REVIEW",
         uploadedById: membership.userId,
@@ -202,7 +210,7 @@ export async function POST(req: NextRequest) {
       id: created.id,
       name: created.name,
       title: created.name,
-      fileName: created.path.split("/").pop() || `${created.name}.pdf`,
+      fileName: fileName || created.path.split("/").pop() || `${created.name}.pdf`,
       kind: created.kind,
       size: formatBytes(created.sizeBytes),
       sizeBytes: created.sizeBytes,
@@ -214,11 +222,13 @@ export async function POST(req: NextRequest) {
       employeeCode: created.membership.employeeCode,
       mime: created.mime,
       encrypted: true,
+      url: created.path.startsWith("http") ? created.path : undefined,
+      path: created.path,
     };
 
     return NextResponse.json({
       ok: true,
-      message: `Document "${docName}" safely encrypted and stored in vault.`,
+      message: `Document "${docName}" safely stored in vault.`,
       document: formatted,
       data: formatted,
     });

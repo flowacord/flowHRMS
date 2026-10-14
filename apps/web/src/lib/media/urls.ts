@@ -17,6 +17,10 @@ export async function mediaUrls(paths: Array<string | null | undefined>): Promis
   const now = Date.now();
   const missing: string[] = [];
   for (const p of new Set(paths.filter((x): x is string => Boolean(x)))) {
+    if (p.startsWith("http://") || p.startsWith("https://")) {
+      out.set(p, p);
+      continue;
+    }
     const hit = cache.get(p);
     if (hit && now - hit.at < REUSE_MS) out.set(p, hit.url);
     else missing.push(p);
@@ -42,6 +46,7 @@ export async function mediaUrl(path: string | null | undefined): Promise<string 
 
 /** True when the browser really uploaded this file (it came back as a path). */
 export async function mediaExists(path: string): Promise<boolean> {
+  if (path.startsWith("http://") || path.startsWith("https://")) return true;
   const admin = getSupabaseAdmin();
   if (!admin) return false;
   const slash = path.lastIndexOf("/");

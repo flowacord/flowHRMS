@@ -19,7 +19,10 @@ export const SPLASH_MAX_BYTES = 5 * 1024 * 1024;
  * browser to storage, so the path that comes back is untrusted input.
  */
 export function mediaPathOk(path: unknown, tenantId: string, kind: MediaKind): path is string {
-  if (typeof path !== "string" || path.length > 200) return false;
+  if (typeof path !== "string" || path.length > 500) return false;
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    return path.includes("cloudinary.com") || path.includes(tenantId);
+  }
   const prefix = `${tenantId}/${kind}/`;
   return path.startsWith(prefix) && /^[A-Za-z0-9._-]+$/.test(path.slice(prefix.length));
 }

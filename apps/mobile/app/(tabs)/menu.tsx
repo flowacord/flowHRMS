@@ -46,6 +46,7 @@ export default function MenuScreen() {
         employeeCode={user?.employeeCode || 'EMP-0001'}
         workspaceName={resolvedWorkspace}
         trialDaysLeft={26}
+        photoUrl={user?.photoUrl}
         onSignOut={handleSignOut}
         onConsentPress={() => router.push('/consent')}
       />

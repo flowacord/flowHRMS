@@ -8,6 +8,7 @@ import {
   TouchableOpacity,
   Alert,
   BackHandler,
+  Image,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import {
@@ -316,9 +317,13 @@ export default function RoleResolvedDashboardScreen() {
                   activeOpacity={0.8}
                   accessibilityLabel="View profile"
                 >
-                  <Text style={[styles.adminAvatarInitials, { color: t.colors.brandPrimary }]}>
-                    {adminInitials}
-                  </Text>
+                  {user?.photoUrl ? (
+                    <Image source={{ uri: user.photoUrl }} style={styles.adminAvatarImage} />
+                  ) : (
+                    <Text style={[styles.adminAvatarInitials, { color: t.colors.brandPrimary }]}>
+                      {adminInitials}
+                    </Text>
+                  )}
                   <View style={styles.adminOnlineDot} />
                 </TouchableOpacity>
               </View>
@@ -589,6 +594,7 @@ export default function RoleResolvedDashboardScreen() {
                 todayAttendance?.branch?.name ||
                 'Assigned Branch'
               }
+              avatarUrl={user?.photoUrl}
               avatarInitials={
                 user?.name
                   ? user.name
@@ -795,11 +801,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
+    overflow: 'hidden',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
     elevation: 2,
+  },
+  adminAvatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 22,
   },
   adminAvatarInitials: {
     fontSize: 15,

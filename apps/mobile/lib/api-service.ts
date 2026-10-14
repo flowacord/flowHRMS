@@ -540,6 +540,9 @@ export const featureService = {
             fileName: first.fileName || first.name,
             mime: first.mime,
             sizeBytes: first.sizeBytes,
+            url: first.url,
+            path: first.path || first.url,
+            publicId: first.publicId,
           }
         : { title: first, name: first, type: typeParam || 'ID Proof', kind: typeParam || 'ID Proof', issueDate };
 
@@ -600,6 +603,17 @@ export const featureService = {
       return { ok: true, success: true, message: res.data.message };
     }
     return { ok: false, success: false, error: res.error || res.data?.error || 'Password update failed' };
+  },
+
+  async updateProfilePhoto(photoPath: string) {
+    const res = await apiClient<any>('/account', {
+      method: 'PUT',
+      body: JSON.stringify({ action: 'update-photo', photoPath }),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message, photoUrl: res.data.photoUrl };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update photo' };
   },
 
   async getConsentStanding() {

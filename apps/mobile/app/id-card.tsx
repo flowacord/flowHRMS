@@ -8,6 +8,7 @@ import {
   TextInput,
   ActivityIndicator,
   Modal,
+  Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -50,6 +51,7 @@ function generateIdCardPrintHtml({
   memberCode,
   memberRole,
   memberInitials,
+  memberPhotoUrl,
   bloodGroup,
   emergencyContact,
   validThru,
@@ -67,6 +69,7 @@ function generateIdCardPrintHtml({
   memberCode: string;
   memberRole: string;
   memberInitials: string;
+  memberPhotoUrl?: string | null;
   bloodGroup: string;
   emergencyContact: string;
   validThru: string;
@@ -428,7 +431,11 @@ function generateIdCardPrintHtml({
             <div class="org-sub">OFFICIAL IDENTIFICATION</div>
           </div>
           <div class="front-body">
-            ${showPhoto ? `<div class="avatar-box">${memberInitials}</div>` : ''}
+            ${showPhoto ? (
+              memberPhotoUrl
+                ? `<img src="${memberPhotoUrl}" class="avatar-box" style="object-fit: cover;" />`
+                : `<div class="avatar-box">${memberInitials}</div>`
+            ) : ''}
             <div class="member-name">${memberName}</div>
             ${showDesignation ? `<div class="member-role">${memberRole}</div>` : ''}
             <div class="meta-pills">
@@ -448,7 +455,11 @@ function generateIdCardPrintHtml({
               <div class="slot-hole" style="width: 10mm; height: 2.5mm;"></div>
               <div class="org-title" style="font-size: 7.5pt;">${organizationName}</div>
               <div class="org-sub">OFFICIAL ID</div>
-              ${showPhoto ? `<div class="avatar-box" style="width: 14mm; height: 14mm; font-size: 9pt; margin-top: 5px; border-color: #FFFFFF;">${memberInitials}</div>` : ''}
+              ${showPhoto ? (
+                memberPhotoUrl
+                  ? `<img src="${memberPhotoUrl}" class="avatar-box" style="width: 14mm; height: 14mm; object-fit: cover; margin-top: 5px; border-color: #FFFFFF;" />`
+                  : `<div class="avatar-box" style="width: 14mm; height: 14mm; font-size: 9pt; margin-top: 5px; border-color: #FFFFFF;">${memberInitials}</div>`
+              ) : ''}
             </div>
             <div class="landscape-main">
               <div class="member-name" style="text-align: left; font-size: 11pt;">${memberName}</div>
@@ -694,6 +705,7 @@ export default function IdCardScreen() {
         memberCode,
         memberRole,
         memberInitials,
+        memberPhotoUrl: user?.photoUrl,
         bloodGroup: 'O+ Pos',
         emergencyContact: '+91 94140 88776',
         validThru: '10/2028',
@@ -893,10 +905,14 @@ export default function IdCardScreen() {
                 {/* Photo Frame */}
                 {showPhoto && (
                   <View style={[styles.photoRing, { borderColor: activePalette.accent }]}>
-                    <View style={styles.photoInner}>
-                      <Text style={[styles.photoInitials, { color: activePalette.headerBg }]}>
-                        {memberInitials}
-                      </Text>
+                    <View style={[styles.photoInner, { overflow: 'hidden' }]}>
+                      {user?.photoUrl ? (
+                        <Image source={{ uri: user.photoUrl }} style={styles.photoImage} />
+                      ) : (
+                        <Text style={[styles.photoInitials, { color: activePalette.headerBg }]}>
+                          {memberInitials}
+                        </Text>
+                      )}
                     </View>
                   </View>
                 )}
@@ -1431,6 +1447,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#F1F5F9',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  photoImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 40,
   },
   photoInitials: {
     fontSize: 26,

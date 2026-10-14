@@ -32,6 +32,7 @@ export type ApprovalDecision = "APPROVED" | "REJECTED" | "DETAILS_REQUESTED";
 export interface ApprovalCardProps {
   requesterName: string;
   requesterMeta?: string;
+  requesterPhotoUrl?: string | null;
   /** One plain sentence: "Checked in 1.4 km outside the Shivaji Market area at 9:12 AM". */
   statement: string;
   /** Evidence block: reason text, distances, timestamps. */
@@ -64,6 +65,7 @@ const borderTone = {
 export function ApprovalCard({
   requesterName,
   requesterMeta,
+  requesterPhotoUrl,
   statement,
   evidence,
   impact,
@@ -131,12 +133,21 @@ export function ApprovalCard({
       )}
     >
       <div className="flex items-start gap-3">
-        <span
-          aria-hidden="true"
-          className="flex size-9 shrink-0 items-center justify-center rounded-md bg-brand-primary-subtle font-heading text-label text-brand-primary"
-        >
-          {initials}
-        </span>
+        {requesterPhotoUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element -- signed/direct Cloudinary URL
+          <img
+            src={requesterPhotoUrl}
+            alt=""
+            className="size-9 shrink-0 rounded-md object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="flex size-9 shrink-0 items-center justify-center rounded-md bg-brand-primary-subtle font-heading text-label text-brand-primary"
+          >
+            {initials}
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <p className="text-body font-semibold text-text-primary">
             {requesterName}

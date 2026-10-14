@@ -584,7 +584,7 @@ export async function changeEmployeeDesignationAction(
 
 const photoSchema = z.object({
   membershipId: z.string().uuid(),
-  photoPath: z.string().max(200).nullable(),
+  photoPath: z.string().max(500).nullable(),
 });
 
 /** Set or remove someone's photo. Saved straight away, like a document. */

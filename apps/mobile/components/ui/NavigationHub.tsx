@@ -6,6 +6,7 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
+  Image,
 } from 'react-native';
 import {
   CreditCard,
@@ -33,6 +34,7 @@ import {
 import { useRouter } from 'expo-router';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
+import { useAuth } from '@/lib/auth-context';
 
 interface NavigationHubProps {
   userName?: string;
@@ -40,6 +42,7 @@ interface NavigationHubProps {
   employeeCode?: string;
   workspaceName?: string;
   trialDaysLeft?: number;
+  photoUrl?: string | null;
   onSignOut?: () => void;
   onConsentPress?: () => void;
 }
@@ -66,12 +69,15 @@ export function NavigationHub({
   employeeCode = 'EMP-0001',
   workspaceName = 'FlowHRMS',
   trialDaysLeft = 26,
+  photoUrl,
   onSignOut,
   onConsentPress,
 }: NavigationHubProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
   const router = useRouter();
+  const { user } = useAuth();
+  const activePhotoUrl = photoUrl || user?.photoUrl;
 
   const [searchQuery, setSearchQuery] = useState('');
   const isAdmin =
@@ -387,9 +393,13 @@ export function NavigationHub({
         ]}
       >
         <View style={styles.profileHeaderRow}>
-          {/* Avatar with Initials */}
-          <View style={[styles.avatarBox, { backgroundColor: t.colors.brandPrimary }]}>
-            <Text style={styles.avatarLetters}>{initials || 'U'}</Text>
+          {/* Avatar with Photo or Initials */}
+          <View style={[styles.avatarBox, { backgroundColor: t.colors.brandPrimary, overflow: 'hidden' }]}>
+            {activePhotoUrl ? (
+              <Image source={{ uri: activePhotoUrl }} style={styles.avatarImage} />
+            ) : (
+              <Text style={styles.avatarLetters}>{initials || 'U'}</Text>
+            )}
           </View>
 
           {/* User Info */}
@@ -692,6 +702,11 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 12,
   },
   avatarLetters: {
     fontSize: 17,

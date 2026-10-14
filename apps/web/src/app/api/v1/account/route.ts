@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { emailConfigured, sendMail } from "@/lib/email/send";
 import { passwordChangedEmail } from "@/lib/email/templates";
+import { mediaUrl } from "@/lib/media/urls";
 
 export const dynamic = "force-dynamic";
 
@@ -125,6 +126,12 @@ export async function GET(req: NextRequest) {
         })
       : "Not changed recently";
 
+    const photoUrl = activeMembership?.photoPath
+      ? activeMembership.photoPath.startsWith("http")
+        ? activeMembership.photoPath
+        : await mediaUrl(activeMembership.photoPath)
+      : null;
+
     return NextResponse.json({
       ok: true,
       data: {
@@ -139,6 +146,8 @@ export async function GET(req: NextRequest) {
         assignedBranch: activeMembership?.branch?.name || "Main Headquarters",
         tenantName: activeMembership?.tenant?.name || "FlowHRMS Workspace",
         tenantSlug: activeMembership?.tenant?.slug || "FLOW",
+        photoUrl,
+        photoPath: activeMembership?.photoPath || null,
         mfaEnabled: false,
         lastPasswordChange: formattedLastChange,
         joinedAt: activeMembership?.joinedOn ? new Date(activeMembership.joinedOn).toISOString() : null,
@@ -153,19 +162,34 @@ export async function GET(req: NextRequest) {
 /**
  * Mobile Account & Security API (PUT /api/v1/account)
  * Handles change-password requests with proof-of-current-password verification,
- * Supabase auth synchronization, and audit logging.
+ * photo updates, Supabase auth synchronization, and audit logging.
  */
 export async function PUT(req: NextRequest) {
   try {
     const { db, dbUser, activeMembership, tenantId } = await resolveUserContext(req);
     const body = await req.json().catch(() => ({}));
-    const { action, currentPassword, newPassword, confirmPassword } = body;
+    const { action, currentPassword, newPassword, confirmPassword, photoPath } = body;
 
     if (!dbUser) {
       return NextResponse.json(
         { ok: false, error: "Authenticated user could not be resolved." },
         { status: 401 }
       );
+    }
+
+    if (action === "update-photo") {
+      if (!activeMembership) {
+        return NextResponse.json({ ok: false, error: "Membership not found." }, { status: 404 });
+      }
+      await db.tenantMembership.update({
+        where: { id: activeMembership.id },
+        data: { photoPath: photoPath || null },
+      });
+      return NextResponse.json({
+        ok: true,
+        message: "Profile avatar successfully updated.",
+        photoUrl: photoPath,
+      });
     }
 
     if (action === "change-password") {

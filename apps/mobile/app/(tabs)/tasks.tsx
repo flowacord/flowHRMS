@@ -38,6 +38,7 @@ import { StatusChip } from '@/components/ui/StatusChip';
 import { useToast } from '@/components/ui/Toast';
 import { tasksService, employeesService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { uploadToCloudinary } from '@/lib/cloudinary-service';
 
 export interface TaskItem {
   id: string;
@@ -82,6 +83,7 @@ export default function TasksScreen() {
   const [proofNote, setProofNote] = useState('');
   const [submittingProof, setSubmittingProof] = useState(false);
   const [capturedPhotoUri, setCapturedPhotoUri] = useState<string | null>(null);
+  const [capturedPhotoBase64, setCapturedPhotoBase64] = useState<string | null>(null);
   const [capturedGeo, setCapturedGeo] = useState<AccuratePosition | null>(null);
   const [capturingGeoPhoto, setCapturingGeoPhoto] = useState(false);
 
@@ -178,19 +180,23 @@ export default function TasksScreen() {
           result = await ImagePicker.launchCameraAsync({
             allowsEditing: false,
             quality: 0.7,
+            base64: true,
           });
         }
       } catch {}
 
       if (!result || result.canceled) {
         result = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
           allowsEditing: false,
           quality: 0.7,
+          base64: true,
         });
       }
 
       if (!result.canceled && result.assets && result.assets[0]) {
         setCapturedPhotoUri(result.assets[0].uri);
+        setCapturedPhotoBase64(result.assets[0].base64 || null);
 
         // Fetch high-accuracy GPS coordinates in parallel
         const { position } = await getAccuratePosition();
@@ -221,10 +227,27 @@ export default function TasksScreen() {
 
     setSubmittingProof(true);
     try {
+      let uploadedPhotoUrl = '';
+      if (capturedPhotoUri) {
+        const cloudRes = await uploadToCloudinary({
+          uri: capturedPhotoUri,
+          base64: capturedPhotoBase64,
+          name: capturedPhotoUri.split('/').pop() || 'photo_proof.jpg',
+          type: 'image/jpeg',
+          folderCategory: 'task-proofs',
+          subFolder: selectedTask.id,
+        });
+        if (cloudRes.ok && cloudRes.url) {
+          uploadedPhotoUrl = cloudRes.url;
+        }
+      }
+
       const geoStamp = capturedGeo
         ? `\n📍 [GPS Verified: ${capturedGeo.latitude.toFixed(5)}, ${capturedGeo.longitude.toFixed(5)} (±${Math.round(capturedGeo.accuracy || 10)}m) at ${new Date().toLocaleTimeString()}]`
         : '';
-      const photoStamp = capturedPhotoUri
+      const photoStamp = uploadedPhotoUrl
+        ? `\n📷 [Photo Proof Cloudinary: ${uploadedPhotoUrl}]`
+        : capturedPhotoUri
         ? `\n📷 [Photo Proof Attached: ${capturedPhotoUri.split('/').pop() || 'photo_proof.jpg'}]`
         : '';
 

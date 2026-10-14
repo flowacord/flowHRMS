@@ -9,12 +9,16 @@ import {
   Alert,
   ActivityIndicator,
   RefreshControl,
+  Image,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useToast } from '@/components/ui/Toast';
 import { featureService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { uploadToCloudinary } from '@/lib/cloudinary-service';
+import * as ImagePicker from 'expo-image-picker';
+import * as SecureStore from 'expo-secure-store';
 import {
   ArrowLeft,
   User,
@@ -32,6 +36,7 @@ import {
   Calendar,
   KeyRound,
   RefreshCw,
+  Camera,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -53,6 +58,7 @@ interface AccountData {
   mfaEnabled: boolean;
   lastPasswordChange: string;
   joinedAt?: string | null;
+  photoUrl?: string | null;
 }
 
 /**
@@ -63,7 +69,7 @@ export default function AccountScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
-  const { user, signOut } = useAuth();
+  const { user, signOut, updateUserPhoto } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -77,6 +83,53 @@ export default function AccountScreen() {
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  const handleChangeAvatar = async () => {
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+        base64: true,
+      });
+
+      if (!res.canceled && res.assets && res.assets[0]) {
+        const uri = res.assets[0].uri;
+        const base64 = res.assets[0].base64;
+        setUploadingPhoto(true);
+        toast.info('Uploading Avatar', 'Syncing your profile photo to Cloudinary...');
+
+        const uploadRes = await uploadToCloudinary({
+          uri,
+          base64,
+          folderCategory: 'profiles',
+          subFolder: accountData?.id || user?.id,
+        });
+
+        if (uploadRes.ok && uploadRes.url) {
+          // Immediately show new avatar on mobile screen & propagate globally
+          setAccountData((prev) => (prev ? { ...prev, photoUrl: uploadRes.url! } : prev));
+          SecureStore.setItemAsync('flowhrms_cached_avatar', uploadRes.url!).catch(() => {});
+          await updateUserPhoto(uploadRes.url!);
+
+          const updateRes = await featureService.updateProfilePhoto(uploadRes.url);
+          if (updateRes.ok) {
+            toast.success('Avatar Updated', 'Profile photo updated successfully.');
+          } else {
+            toast.success('Avatar Uploaded', 'Profile photo uploaded to Cloudinary.');
+          }
+        } else {
+          toast.error('Upload Failed', uploadRes.error || 'Cloudinary upload did not complete.');
+        }
+      }
+    } catch {
+      toast.error('Photo Error', 'Could not open photo library.');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   // Dynamic tenant header eyebrow
   const companyEyebrow = useMemo(() => {
@@ -96,8 +149,16 @@ export default function AccountScreen() {
 
     try {
       const data = await featureService.getAccount();
+      const cachedAvatar = await SecureStore.getItemAsync('flowhrms_cached_avatar').catch(() => null);
       if (data) {
-        setAccountData(data);
+        const resolvedPhoto = data.photoUrl || cachedAvatar || user?.photoUrl || null;
+        setAccountData({
+          ...data,
+          photoUrl: resolvedPhoto,
+        });
+        if (data.photoUrl && data.photoUrl !== user?.photoUrl) {
+          updateUserPhoto(data.photoUrl);
+        }
       }
     } catch (err: any) {
       toast.error('Network Error', err?.message || 'Failed to load profile details.');
@@ -105,7 +166,7 @@ export default function AccountScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [toast]);
+  }, [toast, user?.photoUrl, updateUserPhoto]);
 
   useEffect(() => {
     loadAccount();
@@ -265,22 +326,33 @@ export default function AccountScreen() {
           {/* Card 1: User Identity Hero */}
           <Card style={styles.heroCard}>
             <View style={styles.heroTopRow}>
-              <View
+              <TouchableOpacity
+                onPress={handleChangeAvatar}
+                disabled={uploadingPhoto}
+                activeOpacity={0.8}
                 style={[
                   styles.avatarBox,
                   { backgroundColor: t.colors.brandPrimarySubtle, borderColor: t.colors.borderSubtle },
                 ]}
               >
-                <Text style={[styles.avatarText, { color: t.colors.brandPrimary }]}>
-                  {initials}
-                </Text>
+                {uploadingPhoto ? (
+                  <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+                ) : accountData?.photoUrl ? (
+                  <Image source={{ uri: accountData.photoUrl }} style={styles.avatarImage} />
+                ) : (
+                  <Text style={[styles.avatarText, { color: t.colors.brandPrimary }]}>
+                    {initials}
+                  </Text>
+                )}
                 <View
                   style={[
-                    styles.onlineDot,
-                    { backgroundColor: t.colors.status.success.fg, borderColor: t.colors.surfaceDefault },
+                    styles.cameraBadge,
+                    { backgroundColor: t.colors.brandPrimary, borderColor: t.colors.surfaceDefault },
                   ]}
-                />
-              </View>
+                >
+                  <Camera size={9} color="#FFFFFF" />
+                </View>
+              </TouchableOpacity>
 
               <View style={styles.heroInfoWrap}>
                 <View style={styles.heroNameRow}>
@@ -703,6 +775,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1,
     position: 'relative',
+    overflow: 'hidden',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 15,
+  },
+  cameraBadge: {
+    position: 'absolute',
+    bottom: 2,
+    right: 2,
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   avatarText: {
     fontSize: 18,

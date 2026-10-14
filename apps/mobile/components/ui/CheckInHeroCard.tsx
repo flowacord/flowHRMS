@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
+import { StyleSheet, View, Text, TouchableOpacity, Image } from 'react-native';
 import { MapPin, LogOut, Plus, Check } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -10,6 +10,7 @@ interface CheckInHeroCardProps {
   employeeName?: string;
   locationName?: string;
   avatarInitials?: string;
+  avatarUrl?: string | null;
   isCheckedIn?: boolean;
   checkInTime?: string;
   onCheckOut?: () => void;
@@ -29,6 +30,7 @@ export function CheckInHeroCard({
   employeeName = 'Employee',
   locationName = 'Office',
   avatarInitials = 'EM',
+  avatarUrl,
   isCheckedIn = true,
   checkInTime = '09:12 AM',
   onCheckOut,
@@ -87,19 +89,24 @@ export function CheckInHeroCard({
           </View>
         </View>
 
-        {/* Avatar Initials Bubble */}
+        {/* Avatar Photo or Initials Bubble */}
         <View
           style={[
             styles.avatarBubble,
             {
               backgroundColor: t.colors.brandPrimarySubtle,
               borderColor: t.colors.brandPrimarySubtleHover,
+              overflow: 'hidden',
             },
           ]}
         >
-          <Text style={[styles.avatarText, { color: t.colors.brandPrimary }]}>
-            {avatarInitials}
-          </Text>
+          {avatarUrl ? (
+            <Image source={{ uri: avatarUrl }} style={styles.avatarImage} />
+          ) : (
+            <Text style={[styles.avatarText, { color: t.colors.brandPrimary }]}>
+              {avatarInitials}
+            </Text>
+          )}
         </View>
       </View>
 
@@ -269,6 +276,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 21,
   },
   avatarText: {
     fontSize: 15,

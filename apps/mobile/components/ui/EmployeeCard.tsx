@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, Linking } from 'react-native';
+import { StyleSheet, View, Text, TouchableOpacity, Linking, Image } from 'react-native';
 import { Phone, Mail, MapPin, MoreVertical, ChevronRight } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -12,6 +12,8 @@ export interface EmployeeData {
   phone?: string;
   email?: string;
   location?: string;
+  photoUrl?: string;
+  avatarUrl?: string;
   status: 'active' | 'inactive' | 'on_leave';
   attendanceStatus?: 'present' | 'late' | 'not_recorded' | 'needs_review' | 'checked_out';
   isCheckedIn?: boolean;
@@ -120,14 +122,19 @@ export function EmployeeCard({
               {
                 backgroundColor: t.colors.brandPrimarySubtle,
                 borderColor: t.colors.brandPrimarySubtleHover,
+                overflow: 'hidden',
               },
             ]}
           >
-            <Text
-              style={[styles.avatarText, { color: t.colors.brandPrimary }]}
-            >
-              {initials}
-            </Text>
+            {(employee.photoUrl || employee.avatarUrl) ? (
+              <Image source={{ uri: employee.photoUrl || employee.avatarUrl }} style={styles.avatarImage} />
+            ) : (
+              <Text
+                style={[styles.avatarText, { color: t.colors.brandPrimary }]}
+              >
+                {initials}
+              </Text>
+            )}
           </View>
 
           <View style={styles.nameBlock}>
@@ -393,6 +400,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 14,
   },
   avatarText: {
     fontSize: 16,
