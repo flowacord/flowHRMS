@@ -7,40 +7,7 @@ export const dynamic = "force-dynamic";
 /**
  * Helper to resolve tenant and actor user from incoming request
  */
-async function resolveContext(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const headerTenantId = req.headers.get("x-tenant-id");
-
-  const isUuid = (val?: string | null) =>
-    Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-  let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-  let actorUserId: string | null = isUuid(headerUserId) ? headerUserId : null;
-
-  if (!tenantId && (headerEmail || headerUserId)) {
-    const user = await db.user.findFirst({
-      where: headerEmail
-        ? { email: { equals: headerEmail, mode: "insensitive" } }
-        : isUuid(headerUserId)
-          ? { id: headerUserId! }
-          : undefined,
-      include: { memberships: { take: 1 } },
-    }).catch(() => null);
-
-    if (user) {
-      tenantId = user.memberships?.[0]?.tenantId ?? null;
-      actorUserId = user.id;
-    }
-  }
-
-  if (!tenantId) {
-    tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9"; // Standard default tenant
-  }
-
-  return { db, tenantId, actorUserId };
-}
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Mobile Module Management API (GET /api/v1/modules)
@@ -48,7 +15,11 @@ async function resolveContext(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
   try {
-    const { db, tenantId } = await resolveContext(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
 
     // Fetch tenant module settings & feature settings in parallel
     const [dbModules, tenantModuleSettings, tenantFeatureSettings] = await Promise.all([
@@ -142,7 +113,12 @@ export async function GET(req: NextRequest) {
  */
 export async function PATCH(req: NextRequest) {
   try {
-    const { db, tenantId, actorUserId } = await resolveContext(req);
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN"] });
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
+    const actorUserId = auth.user.id;
     const body = await req.json().catch(() => ({}));
     const { key, featureKey, enabled, reason } = body;
 

@@ -117,9 +117,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const stored = localStorage.getItem(STORAGE_KEY_USER);
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (parsed.email && (parsed.email.toLowerCase().includes('codeschoolrp') || parsed.email.toLowerCase().includes('admin'))) {
-            parsed.role = 'Owner';
-          }
           return parsed;
         }
       } catch {}
@@ -313,25 +310,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       setIsLoading(true);
       const res = await authService.signUp(payload);
-      if (res.ok) {
-        // Automatically sign in as admin/owner for new workspace
+      if (res.ok && res.data) {
+        const apiUser = res.data.user || {};
+        const apiTenant = res.data.tenant;
+        const role: UserRole = normalizeRole(apiUser.role || 'Owner');
         const userProfile: UserProfile = {
-          id: 'usr-new-' + Date.now(),
-          email: payload.email,
-          name: payload.fullName,
-          role: 'Owner',
-          employeeCode: 'EMP-0001',
-          cluster: 'Headquarters',
-          tenant: {
+          id: apiUser.id || ('usr-new-' + Date.now()),
+          email: apiUser.email || payload.email,
+          name: apiUser.name || payload.fullName,
+          role,
+          employeeCode: apiUser.employeeCode || 'EMP-0001',
+          cluster: apiTenant?.cluster || 'Headquarters',
+          tenant: apiTenant || {
             id: 'tenant-' + Date.now(),
             name: payload.companyName,
             code: payload.companyName.substring(0, 4).toUpperCase(),
           },
         };
+        const token = res.data.session?.accessToken;
         setUser(userProfile);
-        setSessionToken('new-user-token');
+        if (token) {
+          setSessionToken(token);
+          await storage.setItem(STORAGE_KEY_TOKEN, token);
+        }
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
-        await storage.setItem(STORAGE_KEY_TOKEN, 'new-user-token');
         setIsLoading(false);
         return { ok: true };
       }
@@ -376,14 +378,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const updateTenantName = (name: string) => {
     if (!name || !name.trim()) return;
     setUser((prev) => {
-      if (!prev) return prev;
+      if (!prev || !prev.tenant) return prev;
       const updated: UserProfile = {
         ...prev,
         tenant: {
-          ...(prev.tenant || {
-            id: '19cc363d-f16f-4f4d-a6ea-102e336e24d9',
-            code: 'DEMO',
-          }),
+          ...prev.tenant,
           name: name.trim(),
         },
       };
@@ -392,10 +391,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const isAdmin =
-    user?.role === 'Owner' ||
-    user?.role === 'Admin' ||
-    (user?.email ? user.email.toLowerCase().includes('admin') : false);
+  const isAdmin = user?.role === 'Owner' || user?.role === 'Admin';
   const isEmployee = !isAdmin;
 
   return (

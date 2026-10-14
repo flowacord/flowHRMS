@@ -7,34 +7,16 @@ export const dynamic = "force-dynamic";
  * Mobile Employees API (GET & POST /api/v1/employees)
  * Connected to live PostgreSQL database.
  */
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
     const includeLeft = req.nextUrl.searchParams.get("includeLeft") === "true";
-
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
 
     const memberships = await db.tenantMembership.findMany({
       where: {
@@ -141,17 +123,13 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
     const body = await req.json().catch(() => ({}));
     const { name, email, mobile, department, designation, role } = body;
-
-    const headerTenantId = req.headers.get("x-tenant-id");
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    const tenantId = isUuid(headerTenantId)
-      ? headerTenantId!
-      : "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
 
     if (!name || !email) {
       return NextResponse.json(

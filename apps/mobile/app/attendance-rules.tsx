@@ -22,13 +22,20 @@ import {
   Calendar,
   AlertCircle,
   HelpCircle,
+  Edit2,
+  Navigation,
+  X,
+  Shield,
+  LocateFixed,
 } from 'lucide-react-native';
+import { Modal } from 'react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { attendanceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { getAccuratePosition } from '@/lib/location';
 
 const DAYS_OF_WEEK = [
   { short: 'Sun', full: 'Sunday', index: 0 },
@@ -49,6 +56,8 @@ interface LiveBranch {
   name: string;
   address: string;
   radiusM: number;
+  lat?: number | null;
+  lng?: number | null;
 }
 
 /**
@@ -60,7 +69,7 @@ export default function AttendanceRulesScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -76,6 +85,16 @@ export default function AttendanceRulesScreen() {
   const [geofenceRadius, setGeofenceRadius] = useState(300);
   const [branches, setBranches] = useState<LiveBranch[]>([]);
   const [policyVersion, setPolicyVersion] = useState(1);
+
+  // Branch Edit Modal State (Strictly Admin / Owner)
+  const [editingBranch, setEditingBranch] = useState<LiveBranch | null>(null);
+  const [branchNameInput, setBranchNameInput] = useState('');
+  const [branchAddressInput, setBranchAddressInput] = useState('');
+  const [branchLatInput, setBranchLatInput] = useState('');
+  const [branchLngInput, setBranchLngInput] = useState('');
+  const [branchRadiusInput, setBranchRadiusInput] = useState(300);
+  const [acquiringGps, setAcquiringGps] = useState(false);
+  const [savingBranch, setSavingBranch] = useState(false);
 
   const fetchRules = useCallback(async (isPull = false) => {
     if (isPull) setRefreshing(true);
@@ -161,6 +180,86 @@ export default function AttendanceRulesScreen() {
       toast.error(msg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Branch Location Handlers (Strictly Admin / Owner)
+  const openEditBranchModal = (branch: LiveBranch) => {
+    if (!isAdmin) {
+      toast.error('Access Denied', 'Only Admins and Owners can modify office branch locations.');
+      return;
+    }
+    setEditingBranch(branch);
+    setBranchNameInput(branch.name || '');
+    setBranchAddressInput(branch.address || '');
+    setBranchLatInput(branch.lat != null ? String(branch.lat) : '');
+    setBranchLngInput(branch.lng != null ? String(branch.lng) : '');
+    setBranchRadiusInput(branch.radiusM || 300);
+  };
+
+  const handleUseCurrentGps = async () => {
+    setAcquiringGps(true);
+    try {
+      const accurate = await getAccuratePosition();
+      if (accurate.position) {
+        setBranchLatInput(accurate.position.latitude.toFixed(6));
+        setBranchLngInput(accurate.position.longitude.toFixed(6));
+        toast.success(
+          'Location Captured',
+          `GPS coordinates set (${accurate.position.latitude.toFixed(4)}, ${accurate.position.longitude.toFixed(4)})`
+        );
+      } else {
+        toast.error('GPS Error', accurate.error || 'Could not fetch current coordinates.');
+      }
+    } catch {
+      toast.error('Location Error', 'Failed to retrieve current device coordinates.');
+    } finally {
+      setAcquiringGps(false);
+    }
+  };
+
+  const handleSaveBranchLocation = async () => {
+    if (!editingBranch) return;
+    if (!isAdmin) {
+      toast.error('Access Denied', 'Only Admins or Owners can modify office branch locations.');
+      return;
+    }
+
+    const latNum = parseFloat(branchLatInput);
+    const lngNum = parseFloat(branchLngInput);
+
+    if (isNaN(latNum) || latNum < -90 || latNum > 90) {
+      toast.error('Invalid Latitude', 'Please provide a valid latitude between -90 and 90.');
+      return;
+    }
+    if (isNaN(lngNum) || lngNum < -180 || lngNum > 180) {
+      toast.error('Invalid Longitude', 'Please provide a valid longitude between -180 and 180.');
+      return;
+    }
+
+    setSavingBranch(true);
+    try {
+      const res = await attendanceService.updateBranchLocation({
+        branchId: editingBranch.id,
+        name: branchNameInput.trim() || editingBranch.name,
+        address: branchAddressInput.trim() || editingBranch.address,
+        lat: latNum,
+        lng: lngNum,
+        radiusM: branchRadiusInput,
+      });
+
+      if (res.ok) {
+        toast.success('Location Updated', 'Office geofence has been updated in database.');
+        setEditingBranch(null);
+        await fetchRules();
+      } else {
+        toast.error('Update Failed', res.error || 'Server rejected branch update.');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to update branch';
+      toast.error('Error', msg);
+    } finally {
+      setSavingBranch(false);
     }
   };
 
@@ -458,23 +557,55 @@ export default function AttendanceRulesScreen() {
                       <View style={styles.branchLeft}>
                         <Building size={16} color={t.colors.brandPrimary} />
                         <View style={{ flex: 1 }}>
-                          <Text style={[styles.branchName, { color: t.colors.textPrimary }]}>
-                            {b.name}
-                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text style={[styles.branchName, { color: t.colors.textPrimary }]}>
+                              {b.name}
+                            </Text>
+                            {isAdmin && (
+                              <View style={[styles.adminRolePill, { backgroundColor: t.colors.brandPrimarySubtle }]}>
+                                <Shield size={10} color={t.colors.brandPrimary} />
+                                <Text style={[styles.adminRolePillText, { color: t.colors.brandPrimary }]}>
+                                  Manage
+                                </Text>
+                              </View>
+                            )}
+                          </View>
                           <Text style={[styles.branchAddress, { color: t.colors.textTertiary }]}>
-                            {b.address}
+                            {b.address || 'Headquarters Office'}
                           </Text>
+                          {b.lat != null && b.lng != null && (
+                            <Text style={[styles.coordsText, { color: t.colors.textSecondary }]}>
+                              GPS: {b.lat.toFixed(4)}, {b.lng.toFixed(4)} • {b.radiusM}m geofence
+                            </Text>
+                          )}
                         </View>
                       </View>
-                      <View
-                        style={[
-                          styles.radiusBadge,
-                          { backgroundColor: t.colors.surfaceDefault },
-                        ]}
-                      >
-                        <Text style={[styles.radiusBadgeText, { color: t.colors.textSecondary }]}>
-                          {b.radiusM}m radius
-                        </Text>
+
+                      <View style={styles.branchRightActions}>
+                        {isAdmin && (
+                          <TouchableOpacity
+                            style={[styles.editBranchBtn, { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderDefault }]}
+                            onPress={() => openEditBranchModal(b)}
+                            accessibilityLabel="Edit branch location"
+                          >
+                            <Edit2 size={13} color={t.colors.brandPrimary} />
+                            <Text style={[styles.editBranchBtnText, { color: t.colors.brandPrimary }]}>
+                              Edit GPS
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        {!isAdmin && (
+                          <View
+                            style={[
+                              styles.radiusBadge,
+                              { backgroundColor: t.colors.surfaceDefault },
+                            ]}
+                          >
+                            <Text style={[styles.radiusBadgeText, { color: t.colors.textSecondary }]}>
+                              {b.radiusM}m radius
+                            </Text>
+                          </View>
+                        )}
                       </View>
                     </View>
                   ))
@@ -596,6 +727,233 @@ export default function AttendanceRulesScreen() {
           </>
         )}
       </ScrollView>
+
+      {/* Edit Office Location & Geofence Modal (Strictly Admin / Owner) */}
+      <Modal
+        visible={Boolean(editingBranch)}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setEditingBranch(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: t.colors.surfaceDefault,
+                borderColor: t.colors.borderDefault,
+              },
+            ]}
+          >
+            {/* Modal Header */}
+            <View style={styles.modalHeaderRow}>
+              <View style={styles.modalHeaderLeft}>
+                <Building size={18} color={t.colors.brandPrimary} />
+                <View>
+                  <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>
+                    Edit Office Location
+                  </Text>
+                  <Text style={[styles.modalSubtitle, { color: t.colors.textTertiary }]}>
+                    Configuring GPS geofence for check-in validation
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => setEditingBranch(null)}
+                style={[styles.modalCloseBtn, { backgroundColor: t.colors.surfaceCanvas }]}
+              >
+                <X size={18} color={t.colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 420 }}>
+              {/* Branch Name Input */}
+              <View style={styles.modalInputGroup}>
+                <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
+                  Branch / Office Name
+                </Text>
+                <TextInput
+                  style={[
+                    styles.modalTextInput,
+                    {
+                      backgroundColor: t.colors.surfaceCanvas,
+                      borderColor: t.colors.borderDefault,
+                      color: t.colors.textPrimary,
+                    },
+                  ]}
+                  value={branchNameInput}
+                  onChangeText={setBranchNameInput}
+                  placeholder="e.g. Headquarters Office"
+                  placeholderTextColor={t.colors.textTertiary}
+                />
+              </View>
+
+              {/* Branch Address Input */}
+              <View style={styles.modalInputGroup}>
+                <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
+                  Physical Address
+                </Text>
+                <TextInput
+                  style={[
+                    styles.modalTextInput,
+                    {
+                      backgroundColor: t.colors.surfaceCanvas,
+                      borderColor: t.colors.borderDefault,
+                      color: t.colors.textPrimary,
+                    },
+                  ]}
+                  value={branchAddressInput}
+                  onChangeText={setBranchAddressInput}
+                  placeholder="e.g. Building 4B, Cyber City"
+                  placeholderTextColor={t.colors.textTertiary}
+                />
+              </View>
+
+              {/* Live GPS Auto-Capture Button */}
+              <TouchableOpacity
+                style={[
+                  styles.autoGpsBtn,
+                  {
+                    backgroundColor: t.colors.brandPrimarySubtle,
+                    borderColor: t.colors.brandPrimary,
+                  },
+                ]}
+                onPress={handleUseCurrentGps}
+                disabled={acquiringGps}
+              >
+                {acquiringGps ? (
+                  <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+                ) : (
+                  <LocateFixed size={16} color={t.colors.brandPrimary} strokeWidth={2.5} />
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.autoGpsBtnText, { color: t.colors.brandPrimary }]}>
+                    {acquiringGps ? 'Acquiring High-Accuracy GPS...' : 'Set to My Current Location'}
+                  </Text>
+                  <Text style={[styles.autoGpsSubText, { color: t.colors.textTertiary }]}>
+                    Locks coordinates of where you are standing right now
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Lat / Lng Inputs */}
+              <View style={styles.latLngRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
+                    Latitude
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.modalTextInput,
+                      {
+                        backgroundColor: t.colors.surfaceCanvas,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={branchLatInput}
+                    onChangeText={setBranchLatInput}
+                    placeholder="e.g. 19.0760"
+                    placeholderTextColor={t.colors.textTertiary}
+                    keyboardType="numeric"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
+                    Longitude
+                  </Text>
+                  <TextInput
+                    style={[
+                      styles.modalTextInput,
+                      {
+                        backgroundColor: t.colors.surfaceCanvas,
+                        borderColor: t.colors.borderDefault,
+                        color: t.colors.textPrimary,
+                      },
+                    ]}
+                    value={branchLngInput}
+                    onChangeText={setBranchLngInput}
+                    placeholder="e.g. 72.8777"
+                    placeholderTextColor={t.colors.textTertiary}
+                    keyboardType="numeric"
+                  />
+                </View>
+              </View>
+
+              {/* Geofence Radius Selector */}
+              <View style={styles.modalInputGroup}>
+                <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
+                  Permitted Radius ({branchRadiusInput}m)
+                </Text>
+                <View style={styles.chipsRow}>
+                  {[100, 200, 300, 500, 1000].map((r) => {
+                    const isSelected = branchRadiusInput === r;
+                    return (
+                      <TouchableOpacity
+                        key={r}
+                        style={[
+                          styles.presetChip,
+                          {
+                            backgroundColor: isSelected
+                              ? t.colors.brandPrimarySubtle
+                              : t.colors.surfaceCanvas,
+                            borderColor: isSelected
+                              ? t.colors.brandPrimary
+                              : t.colors.borderDefault,
+                          },
+                        ]}
+                        onPress={() => setBranchRadiusInput(r)}
+                      >
+                        <Text
+                          style={[
+                            styles.presetChipText,
+                            {
+                              color: isSelected ? t.colors.brandPrimary : t.colors.textPrimary,
+                              fontWeight: isSelected ? '700' : '500',
+                            },
+                          ]}
+                        >
+                          {r}m
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            </ScrollView>
+
+            {/* Modal Actions */}
+            <View style={styles.modalActionRow}>
+              <TouchableOpacity
+                style={[styles.cancelBtn, { borderColor: t.colors.borderDefault }]}
+                onPress={() => setEditingBranch(null)}
+                disabled={savingBranch}
+              >
+                <Text style={[styles.cancelBtnText, { color: t.colors.textSecondary }]}>
+                  Cancel
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.saveBranchSubmitBtn,
+                  { backgroundColor: t.colors.brandPrimary },
+                ]}
+                onPress={handleSaveBranchLocation}
+                disabled={savingBranch}
+              >
+                {savingBranch ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Check size={16} color="#FFFFFF" strokeWidth={2.5} />
+                    <Text style={styles.saveBranchSubmitBtnText}>Save Office GPS</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -779,5 +1137,158 @@ const styles = StyleSheet.create({
   radiusBadgeText: {
     fontSize: 10.5,
     fontWeight: '600',
+  },
+  adminRolePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: 4,
+  },
+  adminRolePillText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  coordsText: {
+    fontSize: 10.5,
+    marginTop: 2,
+    fontFamily: 'monospace',
+  },
+  branchRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  editBranchBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  editBranchBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  // Modal Styles
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    padding: 20,
+    paddingBottom: 34,
+    maxHeight: '85%',
+  },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(150, 150, 150, 0.15)',
+  },
+  modalHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  modalSubtitle: {
+    fontSize: 11,
+    marginTop: 2,
+  },
+  modalCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalInputGroup: {
+    marginBottom: 14,
+  },
+  inputLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  modalTextInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 13,
+  },
+  latLngRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 14,
+  },
+  autoGpsBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  autoGpsBtnText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  autoGpsSubText: {
+    fontSize: 10.5,
+    marginTop: 1,
+  },
+  modalActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(150, 150, 150, 0.15)',
+  },
+  cancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  saveBranchSubmitBtn: {
+    flex: 2,
+    flexDirection: 'row',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveBranchSubmitBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

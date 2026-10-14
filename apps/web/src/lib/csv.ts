@@ -15,6 +15,8 @@ export function csvCell(value: unknown): string {
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
+export const escapeCsvCell = csvCell;
+
 export function toCsv(headers: string[], rows: unknown[][]): string {
   return [headers.map(csvCell).join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\r\n");
 }

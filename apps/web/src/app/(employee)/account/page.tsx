@@ -70,17 +70,6 @@ export default async function AccountPage() {
           Open Privacy &amp; consent
         </Link>
       </Card>
-
-      <p className="text-caption text-text-secondary">
-        Forgotten it? Sign out and use{" "}
-        <Link
-          href="/forgot-password"
-          className="text-brand-primary underline-offset-2 hover:underline"
-        >
-          Forgot password
-        </Link>{" "}
-        on the sign-in page — a link comes to your email.
-      </p>
     </div>
   );
 }

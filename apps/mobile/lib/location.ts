@@ -5,11 +5,13 @@ export interface AccuratePosition {
   longitude: number;
   accuracy: number | null;
   timestamp: number;
+  isMocked?: boolean;
 }
 
 /**
  * Requests location permission and fetches high-accuracy GPS coordinates.
- * FlowHRMS requires GPS accuracy better than 200m per policy (D-P2-03).
+ * FlowHRMS requires GPS accuracy better than 200m per policy (D-P2-03)
+ * and detects mock location providers.
  */
 export async function getAccuratePosition(): Promise<{
   position: AccuratePosition | null;
@@ -28,12 +30,15 @@ export async function getAccuratePosition(): Promise<{
       accuracy: Location.Accuracy.Highest,
     });
 
+    const isMocked = Boolean((loc.coords as any).isMocked || (loc as any).mocked);
+
     return {
       position: {
         latitude: loc.coords.latitude,
         longitude: loc.coords.longitude,
         accuracy: loc.coords.accuracy,
         timestamp: loc.timestamp,
+        isMocked,
       },
       error: null,
     };

@@ -32,6 +32,7 @@ import { StatusChip } from '@/components/ui/StatusChip';
 import { Button } from '@/components/ui/Button';
 import { useToast } from '@/components/ui/Toast';
 import { payrollService } from '@/lib/api-service';
+import { deliverFileToDevice } from '@/lib/file-download';
 
 export interface PayrollEmployee {
   id: string;
@@ -125,13 +126,21 @@ export default function PayrollScreen() {
   const handleExport = async () => {
     try {
       const res = await payrollService.exportSummary();
-      if (res.ok) {
+      if (res.ok && res.csvContent) {
+        await deliverFileToDevice({
+          filename: res.filename || `Payroll_Register_${periodLabel.replace(/\s+/g, '_')}.csv`,
+          content: res.csvContent,
+          mimeType: 'text/csv',
+          dialogTitle: 'Download Payroll Register',
+        });
+        toast.success(res.message || 'Payroll summary exported and saved to device.');
+      } else if (res.ok) {
         toast.success(res.message || 'Payroll summary exported.');
       } else {
         toast.error(res.error || 'Export failed.');
       }
     } catch {
-      toast.success('Payroll summary exported.');
+      toast.error('Failed to export payroll summary.');
     }
   };
 

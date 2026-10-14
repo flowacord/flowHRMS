@@ -179,12 +179,18 @@ export default function AttendanceScreen() {
     setPunching(true);
 
     try {
+      // Always acquire a fresh GPS fix if cached position is older than 20 seconds
       let coords = gpsPosition;
-      if (!coords) {
+      const nowMs = Date.now();
+      if (!coords || (coords.timestamp && nowMs - coords.timestamp > 20000)) {
         const fresh = await getAccuratePosition();
         if (fresh.position) {
           coords = fresh.position;
           setGpsPosition(fresh.position);
+        } else if (fresh.error) {
+          toast.error('Location Error', fresh.error);
+          setPunching(false);
+          return;
         }
       }
 
@@ -192,14 +198,14 @@ export default function AttendanceScreen() {
         latitude: coords?.latitude,
         longitude: coords?.longitude,
         accuracy: coords?.accuracy ?? undefined,
+        timestamp: coords?.timestamp,
+        isMocked: coords?.isMocked,
       });
 
       if (res.success) {
         toast.success(
           action === 'check-in' ? 'Punched In' : 'Punched Out',
-          action === 'check-in'
-            ? 'Attendance recorded successfully.'
-            : 'Day shift attendance concluded.'
+          res.message || (action === 'check-in' ? 'Attendance recorded successfully.' : 'Day shift attendance concluded.')
         );
         await loadAttendance();
       } else {
@@ -470,7 +476,7 @@ export default function AttendanceScreen() {
                     <>
                       <ShieldCheck size={14} color="#059669" />
                       <Text style={[styles.locationStatusText, { color: '#065F46' }]}>
-                        GPS Location Verified
+                        GPS Verified (±{Math.round(gpsPosition.accuracy || 0)}m)
                       </Text>
                     </>
                   ) : gpsLoading ? (

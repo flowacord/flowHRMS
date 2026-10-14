@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { describeAction, describeEntity } from "@/lib/activity-labels";
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -10,31 +11,10 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+    const tenantId = auth.tenantId;
     const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
-
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
 
     const { searchParams } = new URL(req.url);
     const category = searchParams.get("category"); // 'all' | 'attendance' | 'company' | 'organization' | 'consent'

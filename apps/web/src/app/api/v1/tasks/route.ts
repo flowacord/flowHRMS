@@ -11,73 +11,7 @@ function isUuid(val?: string | null): boolean {
   return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 }
 
-/**
- * Resolves the caller's TenantMembership from the live PostgreSQL database.
- */
-async function resolveMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const rawTenantId = req.headers.get("x-tenant-id");
-  const validTenantId = isUuid(rawTenantId) ? rawTenantId! : undefined;
-
-  // 1. Look up by user email if passed
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) {
-      return user.memberships[0];
-    }
-  }
-
-  // 2. Look up by user ID
-  if (isUuid(headerUserId)) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId! },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) {
-      return user.memberships[0];
-    }
-  }
-
-  // 3. Fallback: Lookup by tenant ID if provided and valid
-  if (validTenantId) {
-    const member = await db.tenantMembership.findFirst({
-      where: { tenantId: validTenantId, status: "ACTIVE" },
-      include: { tenant: true, role: true, user: true },
-    }).catch(() => null);
-    if (member) return member;
-  }
-
-  // 4. Fallback to active shared tenant membership or any active membership
-  const fallback = await db.tenantMembership.findFirst({
-    where: {
-      tenantId: "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-      status: "ACTIVE",
-    },
-    include: { tenant: true, role: true, user: true },
-  }).catch(() => null) || await db.tenantMembership.findFirst({
-    where: { status: "ACTIVE" },
-    include: { tenant: true, role: true, user: true },
-  }).catch(() => null);
-
-  return fallback;
-}
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Normalizes DB TaskStatus to mobile UI status
@@ -115,29 +49,16 @@ function toDbStatus(status?: string): TaskStatusEnum {
  */
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    if (!membership) {
-      return NextResponse.json(
-        { ok: true, data: [], counts: { all: 0, pending: 0, completed: 0 } },
-        {
-          headers: {
-            "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-            Pragma: "no-cache",
-            Expires: "0",
-          },
-        }
-      );
-    }
-
-    const headerEmail = req.headers.get("x-user-email");
+    const db = auth.db;
+    const membership = auth.membership;
     const isOwnerOrAdmin =
       membership.role?.key === "OWNER" ||
       membership.role?.key === "ADMIN" ||
       membership.role?.key === "SUPER_ADMIN" ||
-      membership.user?.isPlatformAdmin ||
-      (headerEmail ? headerEmail.toLowerCase().includes("codeschoolrp") || headerEmail.toLowerCase().includes("admin") : false);
+      auth.user.isPlatformAdmin;
 
     // 1. If admin/owner, load all tasks in tenant; if employee, load their assigned tasks
     const tasksToDisplay = await db.task.findMany({
@@ -247,13 +168,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const membership = await resolveMembership(req);
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "No active tenant membership found." },
-        { status: 403 }
-      );
-    }
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+
+    const membership = auth.membership;
 
     const validPriority: TaskPriorityEnum =
       priority?.toUpperCase() === "HIGH" || priority?.toUpperCase() === "LOW" ? priority.toUpperCase() : "MEDIUM";
@@ -358,10 +276,18 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Task not found." }, { status: 404 });
     }
 
-    const membership = await resolveMembership(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+
+    const membership = auth.membership;
+
+    if (taskRecord.tenantId !== membership.tenantId) {
+      return NextResponse.json({ ok: false, error: "Access denied. Task belongs to another workspace." }, { status: 403 });
+    }
+
     const dbStatus = toDbStatus(status);
-    const effectiveTenantId = membership?.tenantId || taskRecord.tenantId;
-    const effectiveMemberId = membership?.id || taskRecord.assigneeId;
+    const effectiveTenantId = membership.tenantId;
+    const effectiveMemberId = membership.id;
 
     const updateData: {
       status: TaskStatusEnum;

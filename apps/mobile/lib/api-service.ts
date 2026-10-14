@@ -56,8 +56,16 @@ export const attendanceService = {
 
   async punch(
     action: string,
-    coords?: { latitude?: number; longitude?: number; accuracy?: number; address?: string },
-    targetMembershipId?: string
+    coords?: {
+      latitude?: number;
+      longitude?: number;
+      accuracy?: number;
+      address?: string;
+      timestamp?: number;
+      isMocked?: boolean;
+    },
+    targetMembershipId?: string,
+    clientRequestId?: string
   ) {
     const res = await apiClient<any>('/attendance/punch', {
       method: 'POST',
@@ -67,6 +75,9 @@ export const attendanceService = {
         longitude: coords?.longitude,
         accuracy: coords?.accuracy,
         address: coords?.address,
+        timestamp: coords?.timestamp,
+        isMocked: coords?.isMocked,
+        clientRequestId: clientRequestId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : undefined),
         targetMembershipId,
       }),
     });
@@ -90,6 +101,24 @@ export const attendanceService = {
       return { ok: true, success: true, message: res.data.message || 'Rules updated.' };
     }
     return { ok: false, success: false, error: res.error || 'Failed to update rules' };
+  },
+
+  async updateBranchLocation(payload: {
+    branchId: string;
+    name?: string;
+    address?: string;
+    lat: number;
+    lng: number;
+    radiusM?: number;
+  }) {
+    const res = await apiClient<any>('/attendance/branch', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    if (res.data?.ok) {
+      return { ok: true, success: true, message: res.data.message || 'Office location updated.', branch: res.data.branch };
+    }
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update office location' };
   },
 };
 
@@ -261,7 +290,14 @@ export const payrollService = {
       body: JSON.stringify({ action: 'export', month }),
     });
     if (res.data?.ok) {
-      return { ok: true, success: true, message: res.data.message, fileUrl: res.data.fileUrl };
+      return {
+        ok: true,
+        success: true,
+        message: res.data.message,
+        fileUrl: res.data.fileUrl,
+        filename: res.data.filename,
+        csvContent: res.data.csvContent,
+      };
     }
     return { ok: false, success: false, error: res.error || 'Export failed' };
   },

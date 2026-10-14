@@ -21,34 +21,8 @@ function formatDateIso(date?: Date | null): string {
   return new Date(date).toISOString().split("T")[0];
 }
 
-function escapeCsvCell(val: unknown): string {
-  if (val === null || val === undefined) return '""';
-  const str = String(val).replace(/"/g, '""');
-  return `"${str}"`;
-}
-
-async function resolveTenantId(req: NextRequest): Promise<string> {
-  const db = getDb();
-  const headerTenantId = req.headers.get("x-tenant-id");
-  if (isUuid(headerTenantId)) return headerTenantId!;
-
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-
-  if (headerEmail || isUuid(headerUserId)) {
-    const user = await db.user.findFirst({
-      where: headerEmail
-        ? { email: { equals: headerEmail, mode: "insensitive" } }
-        : { id: headerUserId! },
-      include: { memberships: { take: 1 } },
-    }).catch(() => null);
-    if (user?.memberships?.[0]?.tenantId) {
-      return user.memberships[0].tenantId;
-    }
-  }
-
-  return "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-}
+import { escapeCsvCell } from "@/lib/csv";
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Mobile Reports & Exports API (GET & POST /api/v1/reports)
@@ -56,11 +30,13 @@ async function resolveTenantId(req: NextRequest): Promise<string> {
  */
 export async function GET(req: NextRequest) {
   try {
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+    const tenantId = auth.tenantId;
     const db = getDb();
     const { searchParams } = new URL(req.url);
     const type = searchParams.get("type");
     const dateParam = searchParams.get("date");
-    const tenantId = await resolveTenantId(req);
 
     if (type === "daily") {
       let targetDate = new Date();
@@ -224,8 +200,10 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
+    const tenantId = auth.tenantId;
     const db = getDb();
-    const tenantId = await resolveTenantId(req);
     const body = await req.json().catch(() => ({}));
     const { action, reportType, dateRange } = body;
 

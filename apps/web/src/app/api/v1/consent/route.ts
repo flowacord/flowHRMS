@@ -78,7 +78,7 @@ async function resolveContext(req: NextRequest) {
   }
 
   const tenant = membership?.tenant ?? null;
-  const tenantId = membership?.tenantId || validTenantId || "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
+  const tenantId = membership?.tenantId || validTenantId;
 
   return { db, user, tenant, membership, tenantId };
 }

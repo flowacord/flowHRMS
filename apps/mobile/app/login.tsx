@@ -368,22 +368,9 @@ export default function LoginScreen() {
 
                 {/* Password */}
                 <View style={styles.inputGroup}>
-                  <View style={styles.labelRow}>
-                    <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                      Password
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => {
-                        setForgotEmail(email);
-                        setForgotModalVisible(true);
-                      }}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <Text style={[styles.forgotLink, { color: FlowTheme.colors.brandPrimary }]}>
-                        Forgot?
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                  <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
+                    Password
+                  </Text>
                   <View
                     style={[
                       styles.inputWrapper,

@@ -60,37 +60,19 @@ function parseTimeStringToMinutes(timeStr: string): number {
 
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+
 /**
  * Attendance & Shift Rules API (GET & PUT /api/v1/attendance/rules)
  * Connected directly to live PostgreSQL database (shifts, branches, tenant_policies).
  */
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
 
     // 1. Fetch live shifts
     const shifts = await db.shift.findMany({
@@ -173,33 +155,12 @@ export async function GET(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    if (!auth.ok) return apiAuthError(auth);
 
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-    let userId: string | null = isUuid(headerUserId) ? headerUserId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-      userId = user?.id ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
+    const userId = auth.user.id;
 
     const body = await req.json().catch(() => ({}));
     const {

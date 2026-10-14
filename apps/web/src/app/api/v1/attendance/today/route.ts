@@ -24,54 +24,7 @@ function formatDateStr(date: Date): string {
   });
 }
 
-async function resolveMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const rawTenantId = req.headers.get("x-tenant-id");
-  const validTenantId = isUuid(rawTenantId) ? rawTenantId! : undefined;
-
-  // 1. Look up by user email
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true, branch: true, shift: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
-  }
-
-  // 2. Look up by user ID
-  if (isUuid(headerUserId)) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId! },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true, branch: true, shift: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
-  }
-
-  // 3. Fallback to active shared tenant membership
-  const fallback = await db.tenantMembership.findFirst({
-    where: {
-      tenantId: validTenantId || "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-      status: "ACTIVE",
-    },
-    include: { tenant: true, role: true, user: true, branch: true, shift: true },
-  }).catch(() => null);
-
-  return fallback;
-}
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Mobile Attendance Today (GET /api/v1/attendance/today)
@@ -80,15 +33,13 @@ async function resolveMembership(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
-
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "Authenticated membership not found" },
-        { status: 401 }
-      );
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
     }
+
+    const db = auth.db;
+    const membership = auth.membership;
 
     const tenantId = membership.tenantId;
     const membershipId = membership.id;

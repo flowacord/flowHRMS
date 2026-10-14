@@ -8,33 +8,15 @@ export const dynamic = "force-dynamic";
  * Mobile Designations & Roles API (GET, POST, PATCH, DELETE /api/v1/designations)
  * Connected directly to live PostgreSQL database (designations & roles).
  */
+import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
+
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
 
     // 1. Fetch all live designations with their assigned role and member counts
     const designations = await db.designation.findMany({
@@ -106,31 +88,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    if (!auth.ok) return apiAuthError(auth);
 
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
 
     const body = await req.json().catch(() => ({}));
     const { id, name, title, roleId, accessLevel } = body;
@@ -300,7 +262,11 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const db = getDb();
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
     const body = await req.json().catch(() => ({}));
     const { id, active, enabled } = body;
 
@@ -313,8 +279,8 @@ export async function PATCH(req: NextRequest) {
 
     const nextActive = typeof active === "boolean" ? active : typeof enabled === "boolean" ? enabled : true;
 
-    const designation = await db.designation.findUnique({
-      where: { id },
+    const designation = await db.designation.findFirst({
+      where: { id, tenantId },
       include: {
         _count: {
           select: {
@@ -369,7 +335,11 @@ export async function PATCH(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const db = getDb();
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
     const id = req.nextUrl.searchParams.get("id");
 
     const isUuid = (val?: string | null) =>
@@ -379,8 +349,8 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Valid designation ID is required." }, { status: 400 });
     }
 
-    const designation = await db.designation.findUnique({
-      where: { id },
+    const designation = await db.designation.findFirst({
+      where: { id, tenantId },
       include: {
         _count: {
           select: {

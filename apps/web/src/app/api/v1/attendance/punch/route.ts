@@ -30,52 +30,7 @@ function formatClockTime(date: Date): string {
   });
 }
 
-async function resolveCallerMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const rawTenantId = req.headers.get("x-tenant-id");
-  const validTenantId = isUuid(rawTenantId) ? rawTenantId! : undefined;
-
-  // 1. Look up by user email
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true, branch: true, shift: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
-  }
-
-  // 2. Look up by user ID
-  if (isUuid(headerUserId)) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId! },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true, branch: true, shift: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
-  }
-
-  // 3. Fallback
-  return db.tenantMembership.findFirst({
-    where: {
-      tenantId: validTenantId || "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-      status: "ACTIVE",
-    },
-    include: { tenant: true, role: true, user: true, branch: true, shift: true },
-  }).catch(() => null);
-}
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Mobile Attendance Punch In / Out (POST /api/v1/attendance/punch)
@@ -84,15 +39,13 @@ async function resolveCallerMembership(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
-    const caller = await resolveCallerMembership(req);
-
-    if (!caller) {
-      return NextResponse.json(
-        { ok: false, error: "Authenticated membership not found." },
-        { status: 401 }
-      );
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
     }
+
+    const db = auth.db;
+    const caller = auth.membership;
 
     const body = await req.json().catch(() => ({}));
     const rawAction = String(body.action || body.type || "").trim().toLowerCase();
@@ -110,10 +63,66 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { latitude, longitude, accuracy, address, note, targetMembershipId } = body;
+    const {
+      latitude,
+      longitude,
+      accuracy,
+      address,
+      note,
+      targetMembershipId,
+      timestamp,
+      isMocked,
+      clientRequestId,
+    } = body;
+
+    // 0. Coordinate & Accuracy Sanity Validation
+    if (typeof latitude === "number" && (isNaN(latitude) || latitude < -90 || latitude > 90)) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid latitude. Value must be a valid number between -90 and 90." },
+        { status: 400 }
+      );
+    }
+    if (typeof longitude === "number" && (isNaN(longitude) || longitude < -180 || longitude > 180)) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid longitude. Value must be a valid number between -180 and 180." },
+        { status: 400 }
+      );
+    }
+    if (typeof accuracy === "number" && (isNaN(accuracy) || accuracy < 0)) {
+      return NextResponse.json(
+        { ok: false, error: "Invalid GPS accuracy. Accuracy uncertainty cannot be negative or undefined." },
+        { status: 400 }
+      );
+    }
+
+    // 1. Anti-Spoofing Guard: Reject Mock Locations
+    if (isMocked === true) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Mock location detected. Attendance cannot be recorded using simulated GPS or spoofing apps.",
+        },
+        { status: 403 }
+      );
+    }
+
+    // 2. Maximum Location Age Guard: 30 seconds initial policy
+    if (typeof timestamp === "number" && timestamp > 0) {
+      const nowMs = Date.now();
+      const ageMs = Math.abs(nowMs - timestamp);
+      if (ageMs > 30000) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Location reading is older than 30 seconds. Please wait a moment while your phone acquires a fresh satellite lock.",
+          },
+          { status: 422 }
+        );
+      }
+    }
 
     // Check if admin is checking in another employee
-    let effectiveMembership = caller;
+    let effectiveMembership: any = caller;
     const roleKey = caller.role?.key?.toLowerCase();
     const isAdmin = roleKey === "admin" || roleKey === "owner";
 
@@ -130,12 +139,12 @@ export async function POST(req: NextRequest) {
     const tenantId = effectiveMembership.tenantId;
     const membershipId = effectiveMembership.id;
 
-    // Reject poor GPS accuracy (> 200m)
-    if (typeof accuracy === "number" && accuracy > 200) {
+    // 3. High-Confidence Accuracy Threshold Guard (> 100m rejected immediately; > 50m prompts to retry near window/Wi-Fi)
+    if (typeof accuracy === "number" && accuracy > 100) {
       return NextResponse.json(
         {
           ok: false,
-          error: "GPS Accuracy is too low (>200m). Please move closer to an open window or turn on Wi-Fi.",
+          error: `Reported GPS accuracy is insufficient (±${Math.round(accuracy)}m; target is ≤50m). Move closer to a window, turn on Wi-Fi, and retry.`,
         },
         { status: 422 }
       );
@@ -145,17 +154,42 @@ export async function POST(req: NextRequest) {
     const todayIso = now.toISOString().split("T")[0];
     const workDate = new Date(`${todayIso}T00:00:00.000Z`);
 
-    // Resolve branch
+    // Resolve branch: If user has canCheckInAtAnyBranch, allow nearest active branch
     let branch = effectiveMembership.branch;
+    if (effectiveMembership.canCheckInAtAnyBranch && typeof latitude === "number" && typeof longitude === "number") {
+      const allBranches = await db.branch.findMany({
+        where: { tenantId, isActive: true },
+      });
+      if (allBranches.length > 0) {
+        let nearestBranch = allBranches[0];
+        let minDistance = Infinity;
+        for (const b of allBranches) {
+          if (b.lat != null && b.lng != null) {
+            const d = getDistanceInMeters(latitude, longitude, b.lat, b.lng);
+            if (d < minDistance) {
+              minDistance = d;
+              nearestBranch = b;
+            }
+          }
+        }
+        branch = nearestBranch;
+      }
+    }
+
     if (!branch) {
       branch = await db.branch.findFirst({
         where: { tenantId, isActive: true },
       });
     }
 
-    // Geofence calculation
+    // 4. Mathematical Three-Outcome Geofence Classification Model
+    // Let d = measured distance, a = reported horizontal accuracy, R = allowed radius
+    // 1. Inside:    d + a <= R        (Uncertainty circle completely fits inside geofence)
+    // 2. Uncertain: d - a <= R < d + a (Uncertainty circle overlaps the geofence perimeter)
+    // 3. Outside:   d - a > R         (Even the nearest inner edge lies outside geofence)
     let distanceM: number | null = null;
     let locationOutcome: "INSIDE" | "OUTSIDE" | "UNCONFIRMED" = "UNCONFIRMED";
+    let classification: "INSIDE" | "UNCERTAIN" | "OUTSIDE" = "UNCERTAIN";
 
     if (
       typeof latitude === "number" &&
@@ -165,9 +199,22 @@ export async function POST(req: NextRequest) {
     ) {
       distanceM = getDistanceInMeters(latitude, longitude, branch.lat, branch.lng);
       const radiusM = branch.radiusM || 300;
-      locationOutcome = distanceM <= radiusM ? "INSIDE" : "OUTSIDE";
+      const accuracyM = typeof accuracy === "number" ? Math.max(0, accuracy) : 15;
+
+      if (distanceM + accuracyM <= radiusM) {
+        classification = "INSIDE";
+        locationOutcome = "INSIDE";
+      } else if (distanceM - accuracyM <= radiusM) {
+        classification = "UNCERTAIN";
+        // Conservative model: uncertainty circle crosses the boundary.
+        // Needs supervisor review rather than an unverified automatic punch.
+        locationOutcome = "UNCONFIRMED";
+      } else {
+        classification = "OUTSIDE";
+        locationOutcome = "OUTSIDE";
+      }
     } else if (typeof latitude === "number" && typeof longitude === "number") {
-      // Branch has no lat/lng; mark inside by default
+      classification = "INSIDE";
       locationOutcome = "INSIDE";
     }
 
@@ -187,7 +234,62 @@ export async function POST(req: NextRequest) {
       lateMinutes = Math.max(0, currentMinutes - shiftStart);
     }
 
-    // Find existing record for today
+    // =========================================================================
+    // STATE MACHINE GUARD 1: Check for unclosed open session from previous day
+    // =========================================================================
+    const previousUnclosed = await db.attendanceRecord.findFirst({
+      where: {
+        tenantId,
+        membershipId,
+        workDate: { lt: workDate },
+        checkInAt: { not: null },
+        checkOutAt: null,
+      },
+      orderBy: { workDate: "desc" },
+    });
+
+    if (previousUnclosed && action === "check-in") {
+      const prevDateFormatted = previousUnclosed.workDate.toISOString().split("T")[0];
+      return NextResponse.json(
+        {
+          ok: false,
+          errorCode: "PREVIOUS_SESSION_UNCLOSED",
+          error: `Unclosed session from ${prevDateFormatted}. Please submit an attendance regularization or contact your manager to resolve yesterday's open shift before punching in today.`,
+          unclosedSession: {
+            recordId: previousUnclosed.id,
+            workDate: prevDateFormatted,
+            checkInAt: previousUnclosed.checkInAt,
+          },
+        },
+        { status: 409 }
+      );
+    }
+
+    // =========================================================================
+    // STATE MACHINE GUARD 2: Check for approved leave on the work date
+    // =========================================================================
+    const approvedLeave = await db.leaveRequest.findFirst({
+      where: {
+        tenantId,
+        membershipId,
+        status: "APPROVED",
+        startDate: { lte: workDate },
+        endDate: { gte: workDate },
+      },
+    });
+
+    if (approvedLeave && action === "check-in") {
+      return NextResponse.json(
+        {
+          ok: false,
+          errorCode: "EMPLOYEE_ON_LEAVE",
+          error: `You have an approved ${approvedLeave.type} on record for today. Punch-in is disabled during approved leave periods unless cancelled by HR.`,
+        },
+        { status: 403 }
+      );
+    }
+
+    // Find existing record for today (handling overnight shifts if check-out)
     let record = await db.attendanceRecord.findFirst({
       where: {
         tenantId,
@@ -199,8 +301,31 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    // If checking out and no record today, check if punch-out belongs to an overnight shift started yesterday
+    if (!record && action === "check-out" && previousUnclosed) {
+      record = previousUnclosed as any;
+    }
+
     const isCheckIn = action === "check-in";
     const timeFormatted = formatClockTime(now);
+
+    // =========================================================================
+    // STATE MACHINE GUARD 3: Punch Out when already checked out
+    // =========================================================================
+    if (!isCheckIn && record && record.checkInAt && record.checkOutAt) {
+      return NextResponse.json({
+        ok: true,
+        message: `Already checked out at ${formatClockTime(record.checkOutAt)}. Shift concluded.`,
+        punch: {
+          action: "check-out",
+          timestamp: record.checkOutAt.toISOString(),
+          formattedTime: formatClockTime(record.checkOutAt),
+          latitude: record.checkOutLat,
+          longitude: record.checkOutLng,
+          branch: branch?.name ?? "HQ",
+        },
+      });
+    }
 
     if (isCheckIn) {
       if (record && record.checkInAt && !record.checkOutAt) {
@@ -220,82 +345,110 @@ export async function POST(req: NextRequest) {
       }
 
       if (!record) {
-        // Create new AttendanceRecord
-        record = await db.attendanceRecord.create({
-          data: {
-            tenantId,
-            membershipId,
-            workDate,
-            checkInAt: now,
-            checkInLat: typeof latitude === "number" ? latitude : null,
-            checkInLng: typeof longitude === "number" ? longitude : null,
-            checkInAccuracyM: typeof accuracy === "number" ? accuracy : null,
-            checkInDistanceM: distanceM,
-            checkInOutcome: locationOutcome,
-            checkInReason: note || null,
-            lateMinutes,
-            branchId: branch?.id ?? null,
-            reviewStatus: locationOutcome === "OUTSIDE" ? "PENDING" : "NONE",
-          },
-          include: { punches: true },
+        // Determine review status based on 3-outcome model
+        const needsReview = classification !== "INSIDE";
+        const initialStatus = needsReview ? "PENDING" : "NONE";
+        const reasonText = note
+          ? note
+          : classification === "UNCERTAIN"
+            ? `Boundary uncertainty: Position (${distanceM}m) with ±${Math.round(accuracy || 0)}m GPS accuracy overlaps ${branch?.radiusM || 300}m geofence perimeter.`
+            : classification === "OUTSIDE"
+              ? `Outside permitted perimeter (${distanceM}m from ${branch?.name || "branch"}).`
+              : null;
+
+        // Perform record creation atomically in a database transaction
+        const clientCapturedDate = typeof timestamp === "number" && timestamp > 0 ? new Date(timestamp) : null;
+
+        const txResult = await db.$transaction(async (tx) => {
+          const newRecord = await tx.attendanceRecord.create({
+            data: {
+              tenantId,
+              membershipId,
+              workDate,
+              checkInAt: now,
+              checkInLat: typeof latitude === "number" ? latitude : null,
+              checkInLng: typeof longitude === "number" ? longitude : null,
+              checkInAccuracyM: typeof accuracy === "number" ? accuracy : null,
+              checkInDistanceM: distanceM,
+              checkInOutcome: locationOutcome,
+              checkInReason: reasonText,
+              lateMinutes,
+              branchId: branch?.id ?? null,
+              reviewStatus: initialStatus,
+            },
+            include: { punches: true },
+          });
+
+          await tx.attendancePunch.create({
+            data: {
+              tenantId,
+              recordId: newRecord.id,
+              sequence: 1,
+              checkInAt: now,
+              checkInClientAt: clientCapturedDate,
+              checkInLat: typeof latitude === "number" ? latitude : null,
+              checkInLng: typeof longitude === "number" ? longitude : null,
+              checkInAccuracyM: typeof accuracy === "number" ? accuracy : null,
+              checkInDistanceM: distanceM,
+              checkInOutcome: locationOutcome,
+              checkInReason: reasonText || note || null,
+              branchId: branch?.id ?? null,
+            },
+          });
+
+          return newRecord;
         });
 
-        // Create first punch pair
-        await db.attendancePunch.create({
-          data: {
-            tenantId,
-            recordId: record.id,
-            sequence: 1,
-            checkInAt: now,
-            checkInLat: typeof latitude === "number" ? latitude : null,
-            checkInLng: typeof longitude === "number" ? longitude : null,
-            checkInAccuracyM: typeof accuracy === "number" ? accuracy : null,
-            checkInDistanceM: distanceM,
-            checkInOutcome: locationOutcome,
-            checkInReason: note || null,
-            branchId: branch?.id ?? null,
-          },
-        });
+        record = txResult;
       } else {
-        // Re-opening visit or multi-punch
-        const nextSeq = (record.punches?.length ?? 0) + 1;
-        record = await db.attendanceRecord.update({
-          where: { id: record.id },
-          data: {
-            checkOutAt: null,
-            checkOutLat: null,
-            checkOutLng: null,
-            checkOutOutcome: null,
-          },
-          include: { punches: true },
-        });
+        // Re-opening visit or multi-punch in atomic transaction
+        const existingRec = record!;
+        const clientCapturedDate = typeof timestamp === "number" && timestamp > 0 ? new Date(timestamp) : null;
+        const nextSeq = (existingRec.punches?.length ?? 0) + 1;
 
-        await db.attendancePunch.create({
-          data: {
-            tenantId,
-            recordId: record.id,
-            sequence: nextSeq,
-            checkInAt: now,
-            checkInLat: typeof latitude === "number" ? latitude : null,
-            checkInLng: typeof longitude === "number" ? longitude : null,
-            checkInAccuracyM: typeof accuracy === "number" ? accuracy : null,
-            checkInDistanceM: distanceM,
-            checkInOutcome: locationOutcome,
-            branchId: branch?.id ?? null,
-          },
+        await db.$transaction(async (tx) => {
+          await tx.attendanceRecord.update({
+            where: { id: existingRec.id },
+            data: {
+              checkOutAt: null,
+              checkOutLat: null,
+              checkOutLng: null,
+              checkOutOutcome: null,
+            },
+          });
+
+          await tx.attendancePunch.create({
+            data: {
+              tenantId,
+              recordId: existingRec.id,
+              sequence: nextSeq,
+              checkInAt: now,
+              checkInClientAt: clientCapturedDate,
+              checkInLat: typeof latitude === "number" ? latitude : null,
+              checkInLng: typeof longitude === "number" ? longitude : null,
+              checkInAccuracyM: typeof accuracy === "number" ? accuracy : null,
+              checkInDistanceM: distanceM,
+              checkInOutcome: locationOutcome,
+              branchId: branch?.id ?? null,
+            },
+          });
         });
       }
 
-      const matchMsg =
-        locationOutcome === "INSIDE"
-          ? distanceM != null
-            ? `Location verified within ${distanceM}m of ${branch?.name ?? "branch"}.`
-            : "Location verified with GPS stamp."
-          : `Note: Recorded outside geofence (${distanceM ? `${distanceM}m` : "outside area"}). Sent for supervisor review.`;
+      let matchMsg = "";
+      if (classification === "INSIDE") {
+        matchMsg = distanceM != null
+          ? `Verified inside: ${distanceM}m with ±${Math.round(accuracy || 0)}m precision (inside ${branch?.radiusM || 300}m geofence).`
+          : "Location verified with GPS stamp.";
+      } else if (classification === "UNCERTAIN") {
+        matchMsg = `Uncertain geofence margin: ${distanceM}m (±${Math.round(accuracy || 0)}m). Boundary overlap flagged for supervisor review.`;
+      } else {
+        matchMsg = `Outside geofence: ${distanceM}m from ${branch?.name ?? "branch"}. Flagged for review.`;
+      }
 
       return NextResponse.json({
         ok: true,
-        message: `Checked In successfully at ${timeFormatted}. ${matchMsg}`,
+        message: `Checked In at ${timeFormatted}. ${matchMsg}`,
         punch: {
           action: "check-in",
           timestamp: now.toISOString(),
@@ -303,8 +456,10 @@ export async function POST(req: NextRequest) {
           latitude,
           longitude,
           distanceM,
+          accuracyM: accuracy,
+          classification,
           branch: branch?.name ?? "HQ",
-          geofenceMatched: locationOutcome === "INSIDE",
+          geofenceMatched: classification === "INSIDE",
         },
       });
     } else {

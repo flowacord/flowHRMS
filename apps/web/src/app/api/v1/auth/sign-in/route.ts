@@ -116,52 +116,49 @@ export async function POST(req: NextRequest) {
             const activeMembership =
               dbUser?.memberships?.find((m) => m.status === "ACTIVE") || dbUser?.memberships?.[0];
 
+            if (!activeMembership?.tenant) {
+              return NextResponse.json(
+                { ok: false, error: "No active workspace membership found for this account." },
+                { status: 403 }
+              );
+            }
+
             const isOwner =
-              activeMembership?.role?.key === "OWNER" ||
-              activeMembership?.role?.key === "ADMIN" ||
-              activeMembership?.role?.key === "SUPER_ADMIN" ||
-              email.toLowerCase().includes("admin") ||
-              email.toLowerCase().includes("codeschoolrp");
+              activeMembership.role?.key === "OWNER" ||
+              activeMembership.role?.key === "ADMIN" ||
+              activeMembership.role?.key === "SUPER_ADMIN";
 
             realProfile = {
               id: dbUser?.id || data.user.id,
               email: dbUser?.email || data.user.email,
               name: dbUser?.displayName || data.user.user_metadata?.name || (isOwner ? "Admin" : email.split("@")[0]),
-              role: activeMembership?.role?.name || (isOwner ? "Owner" : "Employee"),
-              employeeCode: activeMembership?.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
-              tenant: activeMembership?.tenant
-                ? {
-                    id: activeMembership.tenant.id,
-                    name: activeMembership.tenant.name,
-                    code: activeMembership.tenant.slug?.toUpperCase() || "DEMO",
-                  }
-                : {
-                    id: "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-                    name: "Demo Trading Co.",
-                    code: "DEMO",
-                  },
+              role: activeMembership.role?.name || (isOwner ? "Owner" : "Employee"),
+              employeeCode: activeMembership.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
+              tenant: {
+                id: activeMembership.tenant.id,
+                name: activeMembership.tenant.name,
+                code: activeMembership.tenant.slug?.toUpperCase() || "DEMO",
+              },
             };
           } catch (e) {
             console.warn("Could not query DB tenant on sign in:", e);
           }
 
+          if (!realProfile?.tenant) {
+            return NextResponse.json(
+              { ok: false, error: "Workspace membership could not be resolved." },
+              { status: 403 }
+            );
+          }
+
           return NextResponse.json({
             ok: true,
-            user: realProfile || {
-              id: data.user.id,
-              email: data.user.email,
-              name: data.user.user_metadata?.name ?? email.split("@")[0],
-              role: email.toLowerCase().includes("admin") ? "Owner" : "Employee",
-            },
+            user: realProfile,
             session: {
               accessToken: data.session?.access_token,
               expiresAt: data.session?.expires_at,
             },
-            tenant: realProfile?.tenant || {
-              id: "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-              name: "Demo Trading Co.",
-              code: "DEMO",
-            },
+            tenant: realProfile.tenant,
           });
         } else {
           console.log("   ⚠️  No error but no user returned — falling through");
@@ -202,9 +199,7 @@ export async function POST(req: NextRequest) {
         const isOwner =
           activeMembership?.role?.key === "OWNER" ||
           activeMembership?.role?.key === "ADMIN" ||
-          activeMembership?.role?.key === "SUPER_ADMIN" ||
-          email.toLowerCase().includes("admin") ||
-          email.toLowerCase().includes("codeschoolrp");
+          activeMembership?.role?.key === "SUPER_ADMIN";
 
         realProfile = {
           id: dbUser?.id || (isOwner ? "usr-admin-001" : "usr-field-0428"),
@@ -219,18 +214,13 @@ export async function POST(req: NextRequest) {
                 code: activeMembership.tenant.slug?.toUpperCase() || "DEMO",
                 cluster: "Jaipur Central Cluster",
               }
-            : {
-                id: "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-                name: "Demo Trading Co.",
-                code: "DEMO",
-                cluster: "Jaipur Central Cluster",
-              },
+            : null,
         };
       } catch (e) {
         console.warn("Could not query DB on fallback:", e);
       }
 
-      const isOwner = email.toLowerCase().includes("admin") || email.toLowerCase().includes("codeschoolrp");
+      const isOwner = email.toLowerCase() === "admin@flowacord.com";
       const elapsed = Date.now() - startTime;
       console.log(`   ✅ Dev fallback SUCCESS (${realProfile?.role || (isOwner ? "Owner" : "Employee")}) in ${elapsed}ms`);
       console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
@@ -239,7 +229,7 @@ export async function POST(req: NextRequest) {
         user: realProfile || {
           id: isOwner ? "usr-admin-001" : "usr-field-0428",
           email,
-          name: isOwner ? "Admin" : "Employee",
+          name: isOwner ? "Demo Admin" : "Employee",
           role: isOwner ? "Owner" : "Field Specialist",
           employeeCode: isOwner ? "ADM-001" : "EMP-0428",
         },
@@ -247,12 +237,7 @@ export async function POST(req: NextRequest) {
           accessToken: "mock-jwt-token-flowhrms",
           expiresAt: Date.now() + 86400000 * 30,
         },
-        tenant: realProfile?.tenant || {
-          id: "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-          name: "Demo Trading Co.",
-          code: "DEMO",
-          cluster: "Jaipur Central Cluster",
-        },
+        tenant: realProfile?.tenant || null,
       });
     }
 

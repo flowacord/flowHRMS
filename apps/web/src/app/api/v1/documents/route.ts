@@ -26,64 +26,7 @@ function formatBytes(bytes?: number | null): string {
 /**
  * Resolves the caller's TenantMembership from PostgreSQL database.
  */
-async function resolveMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const headerTenantId = req.headers.get("x-tenant-id");
-
-  // 1. Look up by user email
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          include: { tenant: true, user: true, role: true },
-        },
-      },
-    }).catch(() => null);
-
-    if (user && user.memberships.length > 0) {
-      if (headerTenantId) {
-        const matching = user.memberships.find((m) => m.tenantId === headerTenantId);
-        if (matching) return matching;
-      }
-      return user.memberships[0];
-    }
-  }
-
-  // 2. Look up by user ID
-  if (isUuid(headerUserId)) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId! },
-      include: {
-        memberships: {
-          include: { tenant: true, user: true, role: true },
-        },
-      },
-    }).catch(() => null);
-
-    if (user && user.memberships.length > 0) {
-      if (headerTenantId) {
-        const matching = user.memberships.find((m) => m.tenantId === headerTenantId);
-        if (matching) return matching;
-      }
-      return user.memberships[0];
-    }
-  }
-
-  // 3. Fallback to active tenant membership
-  const fallbackTenantId = isUuid(headerTenantId)
-    ? headerTenantId!
-    : "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-
-  const fallback = await db.tenantMembership.findFirst({
-    where: { tenantId: fallbackTenantId, status: "ACTIVE" },
-    include: { tenant: true, user: true, role: true },
-  }).catch(() => null);
-
-  return fallback;
-}
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Mobile Documents Vault API (GET, POST, DELETE /api/v1/documents)
@@ -91,15 +34,11 @@ async function resolveMembership(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "Authenticated membership not found" },
-        { status: 401 }
-      );
-    }
+    const db = auth.db;
+    const membership = auth.membership;
 
     const { searchParams } = new URL(req.url);
     const filterAll = searchParams.get("all") === "true";
@@ -156,15 +95,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "Authenticated membership not found" },
-        { status: 401 }
-      );
-    }
+    const db = auth.db;
+    const membership = auth.membership;
 
     const body = await req.json().catch(() => ({}));
     const { title, name, type, kind, fileName, mime, sizeBytes, url, path, publicId } = body;
@@ -240,15 +175,11 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "Authenticated membership not found" },
-        { status: 401 }
-      );
-    }
+    const db = auth.db;
+    const membership = auth.membership;
 
     const { searchParams } = new URL(req.url);
     const body = await req.json().catch(() => ({}));

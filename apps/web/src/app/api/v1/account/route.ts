@@ -11,79 +11,27 @@ export const dynamic = "force-dynamic";
 /**
  * Helper to resolve the authenticated user and tenant
  */
+import { resolveApiAuth, apiAuthError, type ApiAuthFailure } from "@/lib/auth/api-auth";
+
 async function resolveUserContext(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const headerTenantId = req.headers.get("x-tenant-id");
-
-  const isUuid = (val?: string | null) =>
-    Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-  const validTenantId = isUuid(headerTenantId) ? headerTenantId! : undefined;
-
-  let membership = null;
-
-  // 1. Find by email
-  if (headerEmail) {
-    membership = await db.tenantMembership.findFirst({
-      where: {
-        user: { email: { equals: headerEmail, mode: "insensitive" } },
-        ...(validTenantId ? { tenantId: validTenantId } : {}),
-      },
-      include: {
-        user: true,
-        tenant: true,
-        role: true,
-        department: true,
-        designationRef: true,
-        branch: true,
-      },
-      orderBy: { updatedAt: "desc" },
-    }).catch(() => null);
+  const auth = await resolveApiAuth(req);
+  if (!auth.ok) {
+    return { db: getDb(), dbUser: null, activeMembership: null, tenantId: null, authError: auth as ApiAuthFailure };
   }
-
-  // 2. Find by user id
-  if (!membership && isUuid(headerUserId)) {
-    membership = await db.tenantMembership.findFirst({
-      where: {
-        userId: headerUserId!,
-        ...(validTenantId ? { tenantId: validTenantId } : {}),
-      },
-      include: {
-        user: true,
-        tenant: true,
-        role: true,
-        department: true,
-        designationRef: true,
-        branch: true,
-      },
-    }).catch(() => null);
-  }
-
-  // 3. Fallback: find active owner/admin or any active member in tenant
-  if (!membership) {
-    membership = await db.tenantMembership.findFirst({
-      where: {
-        status: "ACTIVE",
-        ...(validTenantId ? { tenantId: validTenantId } : {}),
-      },
-      include: {
-        user: true,
-        tenant: true,
-        role: true,
-        department: true,
-        designationRef: true,
-        branch: true,
-      },
-      orderBy: { createdAt: "asc" },
-    }).catch(() => null);
-  }
-
-  const dbUser = membership?.user ?? null;
-  const tenantId = membership?.tenantId || validTenantId || "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-
-  return { db, dbUser, activeMembership: membership, tenantId };
+  const fullUser = await auth.db.user.findUnique({
+    where: { id: auth.user.id },
+  });
+  const fullMembership = await auth.db.tenantMembership.findUnique({
+    where: { id: auth.membership.id },
+    include: { tenant: true, role: true, department: true, designationRef: true, branch: true },
+  });
+  return {
+    db: auth.db,
+    dbUser: fullUser,
+    activeMembership: fullMembership,
+    tenantId: auth.membership.tenantId,
+    authError: null,
+  };
 }
 
 /**
@@ -92,9 +40,10 @@ async function resolveUserContext(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
   try {
-    const { db, dbUser, activeMembership, tenantId } = await resolveUserContext(req);
+    const { db, dbUser, activeMembership, tenantId, authError } = await resolveUserContext(req);
+    if (authError) return apiAuthError(authError);
 
-    if (!dbUser) {
+    if (!dbUser || !tenantId) {
       return NextResponse.json(
         { ok: false, error: "User profile not found." },
         { status: 404 }
@@ -115,8 +64,7 @@ export async function GET(req: NextRequest) {
     const isOwner =
       activeMembership?.role?.key === "OWNER" ||
       activeMembership?.role?.key === "ADMIN" ||
-      activeMembership?.role?.key === "SUPER_ADMIN" ||
-      (dbUser.email && (dbUser.email.toLowerCase().includes("admin") || dbUser.email.toLowerCase().includes("codeschoolrp")));
+      activeMembership?.role?.key === "SUPER_ADMIN";
 
     const formattedLastChange = lastAudit?.createdAt
       ? new Date(lastAudit.createdAt).toLocaleDateString("en-IN", {
@@ -229,9 +177,7 @@ export async function PUT(req: NextRequest) {
       }
 
       // 1. Password verification check
-      const isDemoOwner =
-        dbUser.email?.toLowerCase() === "admin@flowacord.com" ||
-        Boolean(dbUser.email?.toLowerCase().includes("codeschoolrp"));
+      const isDemoOwner = dbUser.email?.toLowerCase() === "admin@flowacord.com";
       const isDemoField = dbUser.email?.toLowerCase() === "ramesh.kumar@flowacord.com";
 
       let passwordVerified = false;

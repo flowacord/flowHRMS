@@ -14,6 +14,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useToast } from '@/components/ui/Toast';
 import { featureService, settingsService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import * as Print from 'expo-print';
+import { deliverFileToDevice } from '@/lib/file-download';
 import {
   ArrowLeft,
   CreditCard,
@@ -122,6 +124,128 @@ export default function SubscriptionScreen() {
       toast.error('Payment Error', 'Transaction timed out. Please retry.');
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleDownloadProformaInvoice = async () => {
+    try {
+      const companyName = user?.tenant?.name || 'FLOWHRMS SUBSCRIBER';
+      const email = user?.email || 'admin@flowhrms.internal';
+      const html = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>Proforma Invoice #FL-2026-1001</title>
+        <style>
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 32px; color: #0F172A; background: #FFFFFF; }
+          .inv-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #2563EB; padding-bottom: 20px; margin-bottom: 24px; }
+          .brand-title { font-size: 24px; font-weight: 800; color: #2563EB; margin: 0; }
+          .brand-sub { font-size: 11px; color: #64748B; margin: 3px 0 0 0; }
+          .inv-tag { background: #EFF6FF; border: 1px solid #BFDBFE; color: #1D4ED8; font-weight: 700; padding: 6px 14px; border-radius: 6px; font-size: 13px; text-align: right; }
+          .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 24px; }
+          .meta-box { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; padding: 14px; font-size: 12px; line-height: 1.6; }
+          .meta-box strong { color: #0F172A; }
+          .meta-title { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748B; margin-bottom: 6px; }
+          .table { width: 100%; border-collapse: collapse; margin-bottom: 24px; }
+          .table th { background: #F1F5F9; text-align: left; padding: 10px 14px; font-size: 12px; font-weight: 700; color: #334155; border-bottom: 2px solid #CBD5E1; }
+          .table th:last-child { text-align: right; }
+          .table td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #E2E8F0; color: #334155; }
+          .table td:last-child { text-align: right; font-weight: 600; color: #0F172A; }
+          .total-box { margin-left: auto; width: 280px; margin-bottom: 28px; }
+          .total-row { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; color: #475569; }
+          .total-row.grand { font-size: 16px; font-weight: 800; color: #2563EB; border-top: 2px solid #0F172A; padding-top: 10px; margin-top: 6px; }
+          .terms { border-top: 1px dashed #CBD5E1; padding-top: 16px; font-size: 11px; color: #64748B; line-height: 1.5; }
+        </style>
+      </head>
+      <body>
+        <div class="inv-header">
+          <div>
+            <h1 class="brand-title">FLOWHRMS TECHNOLOGIES</h1>
+            <p class="brand-sub">GSTIN: 27AACCF1234F1Z5 • State: Maharashtra (27)</p>
+            <p class="brand-sub">Enterprise Cloud HRMS & Workforce Infrastructure</p>
+          </div>
+          <div class="inv-tag">
+            PROFORMA INVOICE<br/>
+            <span style="font-size: 11px; font-weight: normal; color: #64748B;">#FL-2026-1001</span>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div class="meta-box">
+            <div class="meta-title">Billed To (Customer)</div>
+            <strong>${companyName}</strong><br/>
+            Contact: ${email}<br/>
+            Country: India (Domestic Business Account)
+          </div>
+          <div class="meta-box">
+            <div class="meta-title">Invoice Details</div>
+            <strong>Invoice Date:</strong> 27 Oct 2026<br/>
+            <strong>Due Date:</strong> 27 Oct 2026<br/>
+            <strong>Billing Period:</strong> 27 Oct 2026 – 26 Nov 2026 (Monthly)
+          </div>
+        </div>
+
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Description</th>
+              <th>HSN/SAC</th>
+              <th>Qty</th>
+              <th style="text-align: right;">Amount (INR)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>FlowHRMS PRO Subscription</strong><br/><span style="font-size: 11px; color: #64748B;">Multi-branch attendance, payroll automation, biometric geofencing (50 Users)</span></td>
+              <td>998313</td>
+              <td>1 mo</td>
+              <td>₹2,999.00</td>
+            </tr>
+            <tr>
+              <td>Integrated Goods & Services Tax (IGST @ 18.00%)</td>
+              <td>-</td>
+              <td>18%</td>
+              <td>₹539.82</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="total-box">
+          <div class="total-row"><span>Subtotal:</span><span>₹2,999.00</span></div>
+          <div class="total-row"><span>IGST (18%):</span><span>₹539.82</span></div>
+          <div class="total-row grand"><span>Total Due:</span><span>₹3,538.82</span></div>
+        </div>
+
+        <div class="terms">
+          <strong>Payment & Compliance Notes:</strong><br/>
+          1. This is a computer-generated proforma tax document; no signature is required.<br/>
+          2. Subscription renews automatically per SaaS Master Services Agreement.<br/>
+          3. Payment processed securely via UPI AutoPay / Credit Card mandate.
+        </div>
+      </body>
+      </html>
+      `;
+
+      await Print.printAsync({ html });
+      toast.success('Invoice Ready', 'Proforma invoice opened in print / save PDF dialog.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('cancel') || msg.toLowerCase().includes('dismiss')) {
+        return;
+      }
+      try {
+        const textInv = `FLOWHRMS PROFORMA INVOICE #FL-2026-1001\nDate: 27 Oct 2026\nPlan: FlowHRMS PRO (50 Users)\nAmount: INR 2,999.00\nIGST (18%): INR 539.82\nTotal: INR 3,538.82\nStatus: Scheduled`;
+        await deliverFileToDevice({
+          filename: 'Invoice_FL-2026-1001.txt',
+          content: textInv,
+          mimeType: 'text/plain',
+          dialogTitle: 'Download Invoice',
+        });
+        toast.success('Downloaded', 'Saved proforma invoice to device.');
+      } catch {
+        toast.error('Download Failed', 'Could not export proforma invoice.');
+      }
     }
   };
 
@@ -739,12 +863,7 @@ export default function SubscriptionScreen() {
                     borderColor: t.colors.borderDefault,
                   },
                 ]}
-                onPress={() =>
-                  toast.success(
-                    'Download Initiated',
-                    'Proforma invoice FL-2026-1001 downloaded to device.'
-                  )
-                }
+                onPress={handleDownloadProformaInvoice}
               >
                 <Download size={14} color={t.colors.brandPrimary} />
                 <Text style={[styles.pdfDownloadText, { color: t.colors.textPrimary }]}>

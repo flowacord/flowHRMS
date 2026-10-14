@@ -164,6 +164,15 @@ export function PayrollControls({
                 Review &amp; approve
               </Button>
             )}
+            {status !== "DRAFT" && status !== "APPROVED" ? null : (
+              <a
+                href={`/api/v1/payroll/export?period=${period}`}
+                download
+                className="inline-flex items-center justify-center rounded-button font-body font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 border border-border-default bg-surface-default hover:bg-surface-hover text-text-primary h-button px-button-x text-button"
+              >
+                Export CSV
+              </a>
+            )}
           </div>
         </div>
       </Card>

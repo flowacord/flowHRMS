@@ -165,8 +165,19 @@ export default function RoleResolvedDashboardScreen() {
   const myCheckOutTime =
     dashboardData?.mySummary?.checkOutTime || todayAttendance?.todayRecord?.checkOutTime;
 
-  // Timeline events from real records
+  // Timeline events from real records (reverse chronological - newest first)
   const myTimelineEvents = [
+    ...(myCheckOutTime
+      ? [
+          {
+            id: 'ev-out',
+            title: 'Shift Check-out Recorded',
+            time: myCheckOutTime,
+            description: 'Shift completed for today',
+            status: 'completed' as const,
+          },
+        ]
+      : []),
     ...(myCheckInTime
       ? [
           {
@@ -182,21 +193,10 @@ export default function RoleResolvedDashboardScreen() {
             id: 'ev-pending',
             title: 'Shift Check-in Pending',
             time: '08:30 AM',
-            description: 'Punch in to log today\'s attendance & shift start',
+            description: "Punch in to log today's attendance & shift start",
             status: 'upcoming' as const,
           },
         ]),
-    ...(myCheckOutTime
-      ? [
-          {
-            id: 'ev-out',
-            title: 'Shift Check-out Recorded',
-            time: myCheckOutTime,
-            description: 'Shift completed for today',
-            status: 'completed' as const,
-          },
-        ]
-      : []),
   ];
 
   // Employee Field Pulse Metrics (Personalized to employee, no admin headcount)
@@ -558,13 +558,19 @@ export default function RoleResolvedDashboardScreen() {
               <ActivityTimeline
                 title="RECENT ACTIVITY"
                 countLabel={`${dashboardData.recentActivity.length} events`}
-                events={dashboardData.recentActivity.map((a: any) => ({
-                  id: a.id,
-                  title: a.title,
-                  time: a.time,
-                  description: a.description,
-                  status: 'completed' as const,
-                }))}
+                events={[...dashboardData.recentActivity]
+                  .sort((a: any, b: any) => {
+                    const tA = a.rawTimestamp || (a.timestamp ? new Date(a.timestamp).getTime() : 0);
+                    const tB = b.rawTimestamp || (b.timestamp ? new Date(b.timestamp).getTime() : 0);
+                    return tB - tA;
+                  })
+                  .map((a: any) => ({
+                    id: a.id,
+                    title: a.title,
+                    time: a.time,
+                    description: a.description,
+                    status: 'completed' as const,
+                  }))}
               />
             )}
           </View>

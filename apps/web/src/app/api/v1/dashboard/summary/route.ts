@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 
+import { describeAction } from "@/lib/activity-labels";
+
 export const dynamic = "force-dynamic";
 
 function isUuid(val?: string | null): boolean {
@@ -23,54 +25,40 @@ function formatShortDate(date: Date): string {
   });
 }
 
-async function resolveMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const rawTenantId = req.headers.get("x-tenant-id");
-  const validTenantId = isUuid(rawTenantId) ? rawTenantId! : undefined;
+function formatActivityTime(date: Date, now: Date = new Date()): string {
+  const d = new Date(date);
+  const isToday =
+    d.getDate() === now.getDate() &&
+    d.getMonth() === now.getMonth() &&
+    d.getFullYear() === now.getFullYear();
 
-  // 1. Look up by user email
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true, branch: true, shift: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
+  const timeStr = formatClockTime(d) || "";
+
+  if (isToday) {
+    const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000);
+    if (diffSec < 60) return "Just now";
+    if (diffSec < 3600) {
+      const mins = Math.max(1, Math.floor(diffSec / 60));
+      return `${mins}m ago`;
+    }
+    return timeStr;
   }
 
-  // 2. Look up by user ID
-  if (isUuid(headerUserId)) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId! },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true, branch: true, shift: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    d.getDate() === yesterday.getDate() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getFullYear() === yesterday.getFullYear();
+
+  if (isYesterday) {
+    return `Yesterday, ${timeStr}`;
   }
 
-  // 3. Fallback to active shared tenant membership
-  const fallback = await db.tenantMembership.findFirst({
-    where: {
-      tenantId: validTenantId || "19cc363d-f16f-4f4d-a6ea-102e336e24d9",
-      status: "ACTIVE",
-    },
-    include: { tenant: true, role: true, user: true, branch: true, shift: true },
-  }).catch(() => null);
-
-  return fallback;
+  return `${formatShortDate(d)}, ${timeStr}`;
 }
+
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Mobile Dashboard Summary (GET /api/v1/dashboard/summary)
@@ -78,16 +66,13 @@ async function resolveMembership(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
-
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "Authenticated membership not found" },
-        { status: 401 }
-      );
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
     }
 
+    const db = auth.db;
+    const membership = auth.membership;
     const tenantId = membership.tenantId;
     const now = new Date();
     const todayIso = now.toISOString().split("T")[0];
@@ -101,6 +86,7 @@ export async function GET(req: NextRequest) {
       pendingLeaves,
       tenantTasks,
       myMonthAttendance,
+      recentAudits,
     ] = await Promise.all([
       db.tenantMembership.findMany({
         where: { tenantId, status: "ACTIVE" },
@@ -128,6 +114,12 @@ export async function GET(req: NextRequest) {
           workDate: { gte: monthStart },
         },
       }),
+      db.auditEvent.findMany({
+        where: { tenantId },
+        include: { actor: true },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+      }).catch(() => []),
     ]);
 
     // Active Employees & Today's Attendance Metrics
@@ -179,62 +171,97 @@ export async function GET(req: NextRequest) {
         };
       });
 
-    // Build Recent Activity Feed from real DB logs
+    // Build Recent Activity Feed from real DB logs, sorted strictly chronologically (newest first)
     const recentActivity: Array<{
       id: string;
       title: string;
       description: string;
       time: string;
-      type: "ATTENDANCE" | "LEAVE" | "TASK";
+      timestamp: string;
+      rawTimestamp: number;
+      type: "ATTENDANCE" | "LEAVE" | "TASK" | "SYSTEM";
     }> = [];
 
-    // Add check-ins/check-outs from today
+    // 1. Attendance check-ins and check-outs from today
     for (const r of todayRecords) {
       const member = memberMap.get(r.membershipId);
       const name = member?.user?.displayName || member?.user?.email?.split("@")[0] || "Employee";
+
       if (r.checkInAt) {
+        const inDate = new Date(r.checkInAt);
         recentActivity.push({
           id: `act-in-${r.id}`,
           title: "Shift Check-In",
           description: `${name} punched in (${r.reviewStatus === "PENDING" ? "Outside geofence - Needs Review" : "Verified"})`,
-          time: formatClockTime(r.checkInAt) || "Today",
+          time: formatActivityTime(inDate, now),
+          timestamp: inDate.toISOString(),
+          rawTimestamp: inDate.getTime(),
           type: "ATTENDANCE",
         });
       }
       if (r.checkOutAt) {
+        const outDate = new Date(r.checkOutAt);
         recentActivity.push({
           id: `act-out-${r.id}`,
           title: "Shift Check-Out",
           description: `${name} clocked out. Shift completed.`,
-          time: formatClockTime(r.checkOutAt) || "Today",
+          time: formatActivityTime(outDate, now),
+          timestamp: outDate.toISOString(),
+          rawTimestamp: outDate.getTime(),
           type: "ATTENDANCE",
         });
       }
     }
 
-    // Add recent leave requests
+    // 2. Recent leave requests
     for (const l of pendingLeaves) {
       const name = l.membership?.user?.displayName || l.membership?.user?.email?.split("@")[0] || "Employee";
+      const lDate = new Date(l.createdAt);
       recentActivity.push({
         id: `act-leave-${l.id}`,
         title: "Leave Requested",
         description: `${name} submitted ${l.type.toLowerCase().replace("_", " ")} leave request (${l.reason || "No reason"})`,
-        time: formatShortDate(l.createdAt),
+        time: formatActivityTime(lDate, now),
+        timestamp: lDate.toISOString(),
+        rawTimestamp: lDate.getTime(),
         type: "LEAVE",
       });
     }
 
-    // Add recent tasks
-    for (const t of tenantTasks.slice(0, 3)) {
+    // 3. Recent tasks
+    for (const t of tenantTasks.slice(0, 5)) {
       const assigneeName = t.assignee?.user?.displayName || t.assignee?.user?.email?.split("@")[0] || "Team Member";
+      const tDate = new Date(t.createdAt);
       recentActivity.push({
         id: `act-task-${t.id}`,
         title: t.status === "COMPLETED" ? "Task Completed" : "Task Assigned",
         description: `${t.title} · Assigned to ${assigneeName}`,
-        time: formatShortDate(t.createdAt),
+        time: formatActivityTime(tDate, now),
+        timestamp: tDate.toISOString(),
+        rawTimestamp: tDate.getTime(),
         type: "TASK",
       });
     }
+
+    // 4. System Audit Events (skip punch duplicates already covered by attendance records)
+    for (const a of recentAudits) {
+      if (a.action.startsWith("attendance.")) continue;
+      const aDate = new Date(a.createdAt);
+      const actorName = a.actor?.displayName || (a.actorUserId ? "Admin" : "System");
+      const title = describeAction(a.action);
+      recentActivity.push({
+        id: `act-audit-${a.id}`,
+        title,
+        description: `${title} by ${actorName}${a.reason ? ` · ${a.reason}` : ""}`,
+        time: formatActivityTime(aDate, now),
+        timestamp: aDate.toISOString(),
+        rawTimestamp: aDate.getTime(),
+        type: "SYSTEM",
+      });
+    }
+
+    // 5. Strict Chronological Sort: Newest first (descending by timestamp)
+    recentActivity.sort((a, b) => b.rawTimestamp - a.rawTimestamp);
 
     // Format Exceptions items for Admin
     const exceptionsItems = exceptionsToday.map((r) => {

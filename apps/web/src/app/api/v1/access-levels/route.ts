@@ -8,33 +8,15 @@ export const dynamic = "force-dynamic";
  * Mobile Access Levels & Permissions API (GET & PATCH /api/v1/access-levels)
  * Connected directly to live PostgreSQL database (roles, permissions, role_permissions).
  */
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const headerTenantId = req.headers.get("x-tenant-id");
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) return apiAuthError(auth);
 
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    let tenantId: string | null = isUuid(headerTenantId) ? headerTenantId : null;
-
-    if (!tenantId && (headerEmail || headerUserId)) {
-      const user = await db.user.findFirst({
-        where: headerEmail
-          ? { email: { equals: headerEmail, mode: "insensitive" } }
-          : isUuid(headerUserId)
-            ? { id: headerUserId! }
-            : undefined,
-        include: { memberships: { take: 1 } },
-      }).catch(() => null);
-      tenantId = user?.memberships?.[0]?.tenantId ?? null;
-    }
-
-    if (!tenantId) {
-      tenantId = "19cc363d-f16f-4f4d-a6ea-102e336e24d9";
-    }
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
 
     // 1. Fetch all roles with their permissions and member counts
     const roles = await db.role.findMany({
@@ -134,7 +116,11 @@ export async function GET(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const db = getDb();
+    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN"] });
+    if (!auth.ok) return apiAuthError(auth);
+
+    const db = auth.db;
+    const tenantId = auth.membership.tenantId;
     const body = await req.json().catch(() => ({}));
     const { roleId, permissionId, permissionKey, enable } = body;
 
@@ -145,8 +131,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Valid role ID is required." }, { status: 400 });
     }
 
-    const role = await db.role.findUnique({
-      where: { id: roleId },
+    const role = await db.role.findFirst({
+      where: { id: roleId, tenantId },
     });
 
     if (!role) {
