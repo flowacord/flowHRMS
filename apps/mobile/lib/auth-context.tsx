@@ -313,6 +313,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const token = res.data.session?.accessToken || 'jwt-session-token';
         setUser(userProfile);
         setSessionToken(token);
+        if (userProfile.photoUrl) {
+          await storage.setItem('flowhrms_cached_avatar', userProfile.photoUrl);
+        }
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
         await storage.setItem(STORAGE_KEY_TOKEN, token);
         fetchWorkspaces().catch(() => {});
