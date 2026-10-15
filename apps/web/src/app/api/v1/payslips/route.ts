@@ -1,63 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
-
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-}
-
-/**
- * Resolves the authenticated caller's TenantMembership from headers / DB.
- */
-async function resolveMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const rawTenantId = req.headers.get("x-tenant-id");
-  const validTenantId = isUuid(rawTenantId) ? rawTenantId! : undefined;
-
-  // 1. Look up by user email
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
-  }
-
-  // 2. Look up by user ID
-  if (isUuid(headerUserId)) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId! },
-      include: {
-        memberships: {
-          where: validTenantId ? { tenantId: validTenantId } : undefined,
-          include: { tenant: true, role: true, user: true },
-          take: 1,
-        },
-      },
-    }).catch(() => null);
-    if (user?.memberships?.[0]) return user.memberships[0];
-  }
-
-  // 3. Fallback to first active membership
-  const fallback = await db.tenantMembership.findFirst({
-    where: {
-      tenantId: validTenantId,
-      status: "ACTIVE",
-    },
-    include: { tenant: true, role: true, user: true },
-  }).catch(() => null);
-
-  return fallback;
-}
 
 /**
  * Mobile & Web Payslips API (GET /api/v1/payslips)
@@ -66,26 +11,48 @@ async function resolveMembership(req: NextRequest) {
  * - Employees only see their own payslips.
  * - Drafts are NEVER shown to employees — payslips appear only once approved.
  * - Complete mathematical breakdown of attendance and salary components.
+ * - Authenticated caller strictly verified via resolveApiAuth (no client header trust).
  */
 export async function GET(req: NextRequest) {
   try {
-    const membership = await resolveMembership(req);
-    if (!membership) {
-      return NextResponse.json({ ok: false, error: "Unauthorized. Please sign in." }, { status: 401 });
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
     }
 
-    const db = getDb();
+    const db = auth.db;
+    const membership = auth.membership;
     const { searchParams } = new URL(req.url);
     const slipId = searchParams.get("id");
     const requestedMemberId = searchParams.get("membershipId");
     const fy = searchParams.get("fy") || "FY 2026-27";
 
     const isPrivileged =
-      membership.role?.key === "OWNER" ||
-      membership.role?.key === "ADMIN" ||
-      membership.role?.key === "HR";
+      auth.isOwner ||
+      auth.membership.permissions.has("payroll.view") ||
+      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key);
 
-    // Regular employees can only query their own payslips
+    // Regular employees can ONLY query their own payslips
+    if (requestedMemberId && requestedMemberId !== membership.id && !isPrivileged) {
+      return NextResponse.json(
+        { ok: false, error: "Access denied. You can only view your own payslips." },
+        { status: 403 }
+      );
+    }
+
+    // If privileged and requesting a specific member's slips, verify member belongs to this tenant
+    if (requestedMemberId && isPrivileged && requestedMemberId !== membership.id) {
+      const targetMember = await db.tenantMembership.findFirst({
+        where: { id: requestedMemberId, tenantId: membership.tenantId },
+      });
+      if (!targetMember) {
+        return NextResponse.json(
+          { ok: false, error: "Employee not found in this company." },
+          { status: 404 }
+        );
+      }
+    }
+
     const targetMembershipId = isPrivileged && requestedMemberId ? requestedMemberId : membership.id;
 
     // 1. Single payslip detail request

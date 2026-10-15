@@ -22,10 +22,16 @@ export default function UnauthorizedPage() {
         action={
           <div className="flex flex-col items-center gap-3 sm:flex-row">
             <Link
-              href="/"
+              href="/onboarding"
               className="inline-flex h-11 items-center rounded-button bg-brand-primary px-5 font-heading text-label text-text-on-primary hover:bg-brand-primary-hover"
             >
-              Go to Home
+              Create or Join Workspace
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex h-11 items-center rounded-button border-[1.5px] border-border-strong bg-surface-default px-5 font-heading text-label text-text-primary hover:bg-surface-sunken"
+            >
+              Home
             </Link>
             <form action="/auth/sign-out" method="post">
               <button

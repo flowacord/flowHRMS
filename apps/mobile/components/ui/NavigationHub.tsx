@@ -170,6 +170,19 @@ export function NavigationHub({
   // Structured Categorized Sections
   const adminSections: MenuSection[] = [
     {
+      title: 'Company & Workspaces',
+      items: [
+        {
+          title: 'Workspaces & Companies',
+          subtitle: 'Switch active company or create another workspace',
+          icon: Building,
+          route: '/account',
+          badge: 'ACTIVE',
+          badgeColor: '#059669',
+        },
+      ],
+    },
+    {
       title: 'Workforce & Organization',
       items: [
         {
@@ -300,6 +313,19 @@ export function NavigationHub({
   ];
 
   const employeeSections: MenuSection[] = [
+    {
+      title: 'Company & Workspaces',
+      items: [
+        {
+          title: 'Workspaces & Companies',
+          subtitle: 'Switch active company or create another workspace',
+          icon: Building,
+          route: '/account',
+          badge: 'ACTIVE',
+          badgeColor: '#059669',
+        },
+      ],
+    },
     {
       title: 'Employee Self-Service',
       items: [
@@ -444,12 +470,17 @@ export function NavigationHub({
 
         {/* Status Pill Footer */}
         <View style={[styles.statusRow, { borderTopColor: t.colors.borderSubtle }]}>
-          <View style={styles.statusBadge}>
+          <TouchableOpacity
+            style={styles.statusBadge}
+            onPress={() => router.push('/account' as any)}
+            activeOpacity={0.7}
+          >
             <View style={[styles.statusDot, { backgroundColor: '#10B981' }]} />
             <Text style={[styles.statusText, { color: t.colors.textSecondary }]}>
-              {workspaceName} · Active Enterprise
+              {workspaceName} · Switch / Manage
             </Text>
-          </View>
+            <ChevronRight size={12} color={t.colors.textTertiary} />
+          </TouchableOpacity>
 
           <TouchableOpacity
             onPress={() => router.push('/subscription' as any)}

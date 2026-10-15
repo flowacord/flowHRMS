@@ -122,7 +122,7 @@ export default function ProfileScreen() {
   const displayDesignation =
     accountData?.designation || (isAdmin ? 'Administrator / Owner' : 'Team Member');
   const displayBranch =
-    accountData?.assignedBranch || user?.cluster || 'Main Headquarters';
+    accountData?.assignedBranch || user?.cluster || user?.tenant?.name || 'Assigned Branch';
   const displayCompany =
     accountData?.tenantName || user?.tenant?.name || 'FlowHRMS Workspace';
   const displayPhone =

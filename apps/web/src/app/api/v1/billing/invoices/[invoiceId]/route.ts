@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { resolveApiAuth, isUuid } from "@/lib/auth/api-auth";
 import type { InvoiceDoc } from "@/lib/billing/invoice";
 
 export const dynamic = "force-dynamic";
@@ -9,12 +10,30 @@ export async function GET(
   { params }: { params: Promise<{ invoiceId: string }> }
 ) {
   try {
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return new NextResponse(auth.error, { status: auth.status });
+    }
+
+    const isPrivileged =
+      auth.isOwner ||
+      auth.membership.permissions.has("settings.manage") ||
+      ["ADMIN", "SUPER_ADMIN"].includes(auth.role.key);
+
+    if (!isPrivileged) {
+      return new NextResponse(
+        "Access denied. Only company administrators can view tax invoices.",
+        { status: 403 }
+      );
+    }
+
     const { invoiceId } = await params;
     const cleanId = invoiceId.replace(/\.pdf$/i, "");
 
-    const db = getDb();
+    const db = auth.db;
     let payment = await db.billingPayment.findFirst({
       where: {
+        tenantId: auth.membership.tenantId,
         OR: [
           { id: cleanId },
           { razorpayPaymentId: cleanId },
@@ -22,6 +41,10 @@ export async function GET(
         ],
       },
     }).catch(() => null);
+
+    if (!payment) {
+      return new NextResponse("Tax invoice not found or access denied.", { status: 404 });
+    }
 
     const invoiceNumber = cleanId.toUpperCase();
     const inv = (payment?.invoice as unknown as InvoiceDoc) || null;

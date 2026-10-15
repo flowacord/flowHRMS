@@ -10,11 +10,12 @@ import {
   ActivityIndicator,
   RefreshControl,
   Image,
+  Modal,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useToast } from '@/components/ui/Toast';
-import { featureService } from '@/lib/api-service';
+import { featureService, workspaceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { uploadToCloudinary } from '@/lib/cloudinary-service';
 import * as ImagePicker from 'expo-image-picker';
@@ -37,6 +38,9 @@ import {
   KeyRound,
   RefreshCw,
   Camera,
+  Check,
+  Plus,
+  X,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -69,11 +73,44 @@ export default function AccountScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
-  const { user, signOut, updateUserPhoto } = useAuth();
+  const { user, signOut, updateUserPhoto, workspaces, switchWorkspace, fetchWorkspaces } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [accountData, setAccountData] = useState<AccountData | null>(null);
+  const [switchingTenant, setSwitchingTenant] = useState<string | null>(null);
+
+  // Create Workspace Form State
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newCompanyName, setNewCompanyName] = useState('');
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+
+  const handleCreateWorkspace = async () => {
+    if (!newCompanyName.trim() || newCompanyName.trim().length < 2) {
+      toast.error('Company Name Required', 'Please enter a valid company name (at least 2 characters).');
+      return;
+    }
+    setIsCreatingWorkspace(true);
+    try {
+      const res = await workspaceService.createWorkspace({ companyName: newCompanyName.trim() });
+      if (res.ok && res.tenant) {
+        toast.success('Workspace Created!', `"${newCompanyName.trim()}" created successfully. You are the Owner.`);
+        setNewCompanyName('');
+        setShowCreateModal(false);
+        await fetchWorkspaces();
+        if (res.tenant.id) {
+          await switchWorkspace(res.tenant.id);
+        }
+        await loadAccount(true);
+      } else {
+        toast.error('Creation Failed', res.error || 'Could not create company workspace.');
+      }
+    } catch {
+      toast.error('Network Error', 'Unable to connect to the server.');
+    } finally {
+      setIsCreatingWorkspace(false);
+    }
+  };
 
   // Change Password Form State
   const [currentPassword, setCurrentPassword] = useState('');
@@ -170,7 +207,8 @@ export default function AccountScreen() {
 
   useEffect(() => {
     loadAccount();
-  }, [loadAccount]);
+    fetchWorkspaces().catch(() => {});
+  }, [loadAccount, fetchWorkspaces]);
 
   /**
    * Password strength validations
@@ -417,7 +455,7 @@ export default function AccountScreen() {
                 <View style={styles.metaItemTextWrap}>
                   <Text style={[styles.metaItemLabel, { color: t.colors.textTertiary }]}>LOCATION</Text>
                   <Text style={[styles.metaItemVal, { color: t.colors.textPrimary }]} numberOfLines={1}>
-                    {accountData?.assignedBranch || 'Main Headquarters'}
+                    {accountData?.assignedBranch || user?.tenant?.name || 'Assigned Branch'}
                   </Text>
                 </View>
               </View>
@@ -431,6 +469,163 @@ export default function AccountScreen() {
                   </Text>
                 </View>
               </View>
+            </View>
+          </Card>
+
+          {/* Card: Company Workspaces (Multi-Tenant Selector) */}
+          <Card style={styles.cardSpacing}>
+            <View style={styles.cardHeader}>
+              <View
+                style={[
+                  styles.iconWrap,
+                  { backgroundColor: t.colors.brandPrimarySubtle },
+                ]}
+              >
+                <Building2 size={17} color={t.colors.brandPrimary} />
+              </View>
+              <View style={styles.cardHeaderInfo}>
+                <Text style={[styles.cardTitle, { color: t.colors.textPrimary }]}>
+                  Workspaces & Companies
+                </Text>
+                <Text style={[styles.cardDesc, { color: t.colors.textSecondary }]}>
+                  Switch between your active company accounts
+                </Text>
+              </View>
+            </View>
+
+            <View style={{ gap: 8, marginTop: 12 }}>
+              {workspaces.length === 0 ? (
+                <View
+                  style={{
+                    padding: 12,
+                    borderRadius: 10,
+                    backgroundColor: t.colors.surfaceSunken,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <Building2 size={16} color={t.colors.textTertiary} />
+                  <Text style={{ fontSize: 13, color: t.colors.textSecondary, fontWeight: '600' }}>
+                    {accountData?.tenantName || user?.tenant?.name || 'Default Workspace'}
+                  </Text>
+                </View>
+              ) : (
+                workspaces.map((ws) => {
+                  const isActive = ws.isActive || ws.id === user?.tenant?.id;
+                  const isSwitching = switchingTenant === ws.id;
+
+                  return (
+                    <TouchableOpacity
+                      key={ws.id}
+                      disabled={isActive || isSwitching}
+                      onPress={async () => {
+                        setSwitchingTenant(ws.id);
+                        try {
+                          const ok = await switchWorkspace(ws.id);
+                          if (ok) {
+                            toast.success('Workspace Switched', `Active company set to ${ws.name}`);
+                            await loadAccount(true);
+                          } else {
+                            toast.error('Switch Failed', 'Could not switch active workspace.');
+                          }
+                        } finally {
+                          setSwitchingTenant(null);
+                        }
+                      }}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: 12,
+                        borderRadius: 10,
+                        backgroundColor: isActive
+                          ? t.colors.brandPrimarySubtle
+                          : t.colors.surfaceSunken,
+                        borderWidth: 1,
+                        borderColor: isActive
+                          ? t.colors.brandPrimary
+                          : t.colors.borderSubtle,
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                        <Building2
+                          size={16}
+                          color={isActive ? t.colors.brandPrimary : t.colors.textSecondary}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text
+                            style={{
+                              fontSize: 13.5,
+                              fontWeight: '700',
+                              color: isActive ? t.colors.brandPrimary : t.colors.textPrimary,
+                            }}
+                            numberOfLines={1}
+                          >
+                            {ws.name}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: t.colors.textTertiary,
+                              marginTop: 1,
+                            }}
+                          >
+                            Role: {ws.role.name} • Plan: {ws.plan || 'Active'}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {isSwitching ? (
+                        <ActivityIndicator size="small" color={t.colors.brandPrimary} />
+                      ) : isActive ? (
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            paddingHorizontal: 8,
+                            paddingVertical: 3,
+                            borderRadius: 6,
+                            backgroundColor: t.colors.brandPrimary,
+                          }}
+                        >
+                          <Check size={11} color="#FFFFFF" />
+                          <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#FFFFFF' }}>
+                            ACTIVE
+                          </Text>
+                        </View>
+                      ) : (
+                        <ChevronRight size={16} color={t.colors.textTertiary} />
+                      )}
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+
+              {/* Create Another Company Workspace Button */}
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => setShowCreateModal(true)}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  paddingVertical: 11,
+                  marginTop: 6,
+                  borderRadius: 10,
+                  borderWidth: 1.5,
+                  borderStyle: 'dashed',
+                  borderColor: t.colors.brandPrimary,
+                  backgroundColor: t.colors.surfaceCanvasWarm,
+                }}
+              >
+                <Plus size={15} color={t.colors.brandPrimary} />
+                <Text style={{ fontSize: 13, fontWeight: '700', color: t.colors.brandPrimary }}>
+                  Create Another Company Workspace
+                </Text>
+              </TouchableOpacity>
             </View>
           </Card>
 
@@ -692,6 +887,119 @@ export default function AccountScreen() {
           </TouchableOpacity>
         </ScrollView>
       )}
+
+      {/* Modal: Create Another Company Workspace */}
+      <Modal
+        visible={showCreateModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !isCreatingWorkspace && setShowCreateModal(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.55)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 20,
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              backgroundColor: t.colors.surfaceDefault,
+              borderRadius: 16,
+              padding: 22,
+              borderWidth: 1,
+              borderColor: t.colors.borderDefault,
+              shadowColor: '#000',
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.15,
+              shadowRadius: 12,
+              elevation: 8,
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Building2 size={20} color={t.colors.brandPrimary} />
+                <Text style={{ fontSize: 17, fontWeight: '700', color: t.colors.textPrimary }}>
+                  Create New Company
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setShowCreateModal(false)} disabled={isCreatingWorkspace}>
+                <X size={20} color={t.colors.textTertiary} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={{ fontSize: 13, color: t.colors.textSecondary, marginBottom: 16, lineHeight: 18 }}>
+              You will automatically become the <Text style={{ fontWeight: '700', color: t.colors.textPrimary }}>Owner</Text> of this new company workspace. Your existing companies and account data will remain untouched.
+            </Text>
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: t.colors.textSecondary, marginBottom: 6 }}>
+              ORGANIZATION / COMPANY NAME
+            </Text>
+            <TextInput
+              value={newCompanyName}
+              onChangeText={setNewCompanyName}
+              placeholder="e.g. Rishabh Ventures or Code School Ltd"
+              placeholderTextColor={t.colors.textTertiary}
+              editable={!isCreatingWorkspace}
+              autoFocus
+              style={{
+                height: 46,
+                borderWidth: 1,
+                borderColor: t.colors.borderDefault,
+                borderRadius: 8,
+                paddingHorizontal: 12,
+                fontSize: 14,
+                color: t.colors.textPrimary,
+                backgroundColor: t.colors.surfaceSunken,
+                marginBottom: 20,
+              }}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }}>
+              <TouchableOpacity
+                onPress={() => setShowCreateModal(false)}
+                disabled={isCreatingWorkspace}
+                style={{
+                  paddingVertical: 10,
+                  paddingHorizontal: 16,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: t.colors.borderDefault,
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '600', color: t.colors.textSecondary }}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={handleCreateWorkspace}
+                disabled={isCreatingWorkspace}
+                style={{
+                  paddingVertical: 10,
+                  paddingHorizontal: 18,
+                  borderRadius: 8,
+                  backgroundColor: t.colors.brandPrimary,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                {isCreatingWorkspace ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <>
+                    <Plus size={15} color="#FFFFFF" />
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#FFFFFF' }}>Create Workspace</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

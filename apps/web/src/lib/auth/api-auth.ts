@@ -37,6 +37,9 @@ export interface ApiAuthSuccess {
     tenantId: string;
     userId: string;
     roleId: string;
+    status?: string;
+    createdAt?: Date;
+    bloodGroup?: string | null;
     role: { key: string; name: string };
     employeeCode: string | null;
     branchId: string | null;
@@ -111,16 +114,6 @@ export async function resolveApiAuth(
     }
   }
 
-  // Non-production demo token bypass
-  if (!authUser && process.env.NODE_ENV !== "production" && bearerToken) {
-    if (bearerToken === "demo-token-admin") {
-      const u = await db.user.findFirst({ where: { email: "admin@flowacord.com" } });
-      if (u) authUser = { id: u.authUserId || u.id, email: u.email };
-    } else if (bearerToken === "demo-token-employee") {
-      const u = await db.user.findFirst({ where: { email: "ramesh.kumar@flowacord.com" } });
-      if (u) authUser = { id: u.authUserId || u.id, email: u.email };
-    }
-  }
 
   // Supabase Auth verification
   if (!authUser && bearerToken) {
@@ -339,6 +332,9 @@ function checkPermissionsAndReturn(
         key: membership.role?.key || "EMPLOYEE",
         name: membership.role?.name || "Employee",
       },
+      status: membership.status,
+      createdAt: membership.createdAt,
+      bloodGroup: membership.bloodGroup,
       employeeCode: membership.employeeCode,
       branchId: membership.branchId,
       shiftId: membership.shiftId,

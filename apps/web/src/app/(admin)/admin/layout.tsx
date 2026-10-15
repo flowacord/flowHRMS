@@ -115,6 +115,8 @@ export default async function AdminLayout({
               )}
               <AdminTopBar
                 tenantName={session.tenant.name}
+                currentTenantId={session.tenant.id}
+                workspaces={session.workspaces}
                 logoUrl={branding.logoUrl}
                 notificationCount={unread}
                 nav={nav}

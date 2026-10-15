@@ -80,6 +80,30 @@ export async function GET(req: NextRequest) {
         : await mediaUrl(activeMembership.photoPath)
       : null;
 
+    // Resolve live location from database
+    let resolvedBranchName = activeMembership?.branch?.name;
+    if (!resolvedBranchName) {
+      const primaryBranch = await db.branch.findFirst({
+        where: { tenantId, isActive: true },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, name: true },
+      }).catch(() => null);
+
+      if (primaryBranch?.name) {
+        resolvedBranchName = primaryBranch.name;
+        if (activeMembership?.id && !activeMembership.branchId) {
+          await db.tenantMembership.update({
+            where: { id: activeMembership.id },
+            data: { branchId: primaryBranch.id },
+          }).catch(() => {});
+        }
+      } else if (activeMembership?.tenant?.addressCity) {
+        resolvedBranchName = `${activeMembership.tenant.addressCity} Office`;
+      } else {
+        resolvedBranchName = "Primary Branch";
+      }
+    }
+
     return NextResponse.json({
       ok: true,
       data: {
@@ -91,7 +115,7 @@ export async function GET(req: NextRequest) {
         phone: dbUser.phone || "+91 (Not set)",
         department: activeMembership?.department?.name || "General",
         designation: activeMembership?.designation || activeMembership?.designationRef?.name || (isOwner ? "Managing Director" : "Team Member"),
-        assignedBranch: activeMembership?.branch?.name || "Main Headquarters",
+        assignedBranch: resolvedBranchName,
         tenantName: activeMembership?.tenant?.name || "FlowHRMS Workspace",
         tenantSlug: activeMembership?.tenant?.slug || "FLOW",
         photoUrl,
@@ -176,27 +200,10 @@ export async function PUT(req: NextRequest) {
         );
       }
 
-      // 1. Password verification check
-      const isDemoOwner = dbUser.email?.toLowerCase() === "admin@flowacord.com";
-      const isDemoField = dbUser.email?.toLowerCase() === "ramesh.kumar@flowacord.com";
-
+      // 1. Password verification check via Supabase Auth probe
       let passwordVerified = false;
-
-      // Check known seed/dev passwords
-      if (isDemoOwner || isDemoField) {
-        const knownPasswords = isDemoOwner
-          ? ["FlowHRMS2026!", "CodeSchool2026!", "Admin@123", "flowhrms2026"]
-          : ["JaipurField2026#", "Field@123", "field2026"];
-
-        if (knownPasswords.includes(currentPassword)) {
-          passwordVerified = true;
-        }
-      }
-
-      // If not verified yet, verify via Supabase Auth probe if configured
-      if (!passwordVerified) {
-        const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-        const anonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const anonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
         if (url && anonKey && dbUser.email) {
           try {
@@ -226,7 +233,6 @@ export async function PUT(req: NextRequest) {
             console.warn("[account/change-password] Supabase probe warning:", supaErr);
           }
         }
-      }
 
       if (!passwordVerified) {
         return NextResponse.json(

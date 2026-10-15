@@ -3,6 +3,8 @@ import { NotificationBell } from "@/components/actions/NotificationBell";
 import { MobileNav } from "./MobileNav";
 import type { NavItem } from "@/lib/shell/nav";
 import { FlowacordMark } from "@/components/brand/FlowacordMark";
+import { WorkspaceSelector } from "./WorkspaceSelector";
+import type { AvailableWorkspace } from "@/lib/auth/types";
 
 /**
  * Top bars (component-specifications.md §17).
@@ -32,13 +34,17 @@ function CompanyLogo({ url }: { url: string }) {
 
 export function AdminTopBar({
   tenantName,
+  currentTenantId,
   logoUrl = null,
   notificationCount = 0,
+  workspaces,
   nav,
 }: {
   tenantName: string;
+  currentTenantId?: string;
   logoUrl?: string | null;
   notificationCount?: number;
+  workspaces?: AvailableWorkspace[];
   nav: NavProps;
 }) {
   return (
@@ -50,10 +56,21 @@ export function AdminTopBar({
     >
       <div className="flex min-w-0 items-center gap-2">
         <MobileNav {...nav} />
-        {logoUrl && <CompanyLogo url={logoUrl} />}
-        <span className="truncate text-label text-text-secondary">
-          {tenantName}
-        </span>
+        {currentTenantId && workspaces && workspaces.length > 0 ? (
+          <WorkspaceSelector
+            currentTenantName={tenantName}
+            currentTenantId={currentTenantId}
+            logoUrl={logoUrl}
+            workspaces={workspaces}
+          />
+        ) : (
+          <div className="flex items-center gap-2">
+            {logoUrl && <CompanyLogo url={logoUrl} />}
+            <span className="truncate text-label text-text-secondary">
+              {tenantName}
+            </span>
+          </div>
+        )}
       </div>
       <div className="flex items-center gap-2">
         <NotificationBell initialUnread={notificationCount} />

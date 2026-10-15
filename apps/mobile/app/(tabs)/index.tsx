@@ -306,25 +306,34 @@ export default function RoleResolvedDashboardScreen() {
                 </View>
 
                 <TouchableOpacity
-                  style={[
-                    styles.adminAvatarBox,
-                    {
-                      backgroundColor: t.colors.brandPrimarySubtle,
-                      borderColor: t.colors.brandPrimary,
-                    },
-                  ]}
+                  style={styles.adminAvatarContainer}
                   onPress={() => router.push('/(tabs)/profile')}
                   activeOpacity={0.8}
                   accessibilityLabel="View profile"
                 >
-                  {user?.photoUrl ? (
-                    <Image source={{ uri: user.photoUrl }} style={styles.adminAvatarImage} />
-                  ) : (
-                    <Text style={[styles.adminAvatarInitials, { color: t.colors.brandPrimary }]}>
-                      {adminInitials}
-                    </Text>
-                  )}
-                  <View style={styles.adminOnlineDot} />
+                  <View
+                    style={[
+                      styles.adminAvatarBox,
+                      {
+                        backgroundColor: t.colors.brandPrimarySubtle,
+                        borderColor: t.colors.brandPrimary,
+                      },
+                    ]}
+                  >
+                    {user?.photoUrl ? (
+                      <Image source={{ uri: user.photoUrl }} style={styles.adminAvatarImage} />
+                    ) : (
+                      <Text style={[styles.adminAvatarInitials, { color: t.colors.brandPrimary }]}>
+                        {adminInitials}
+                      </Text>
+                    )}
+                  </View>
+                  <View
+                    style={[
+                      styles.adminOnlineDot,
+                      { borderColor: t.colors.surfaceCanvasWarm },
+                    ]}
+                  />
                 </TouchableOpacity>
               </View>
             </View>
@@ -799,6 +808,11 @@ const styles = StyleSheet.create({
     marginTop: 3,
     lineHeight: 16,
   },
+  adminAvatarContainer: {
+    position: 'relative',
+    width: 44,
+    height: 44,
+  },
   adminAvatarBox: {
     width: 44,
     height: 44,
@@ -806,7 +820,6 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
     overflow: 'hidden',
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 2 },
@@ -826,14 +839,15 @@ const styles = StyleSheet.create({
   },
   adminOnlineDot: {
     position: 'absolute',
-    bottom: -1,
-    right: -1,
-    width: 11,
-    height: 11,
-    borderRadius: 6,
+    bottom: 0,
+    right: 0,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
     backgroundColor: '#10B981',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+    borderWidth: 2.5,
+    zIndex: 10,
+    elevation: 4,
   },
   container: {
     flex: 1,

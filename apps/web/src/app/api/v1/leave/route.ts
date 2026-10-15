@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -23,71 +24,6 @@ function calculateDays(start: string, end: string, isHalfDay?: boolean): number 
   } catch {
     return 1;
   }
-}
-
-/**
- * Resolves the caller's TenantMembership from the live PostgreSQL database.
- */
-async function resolveMembership(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const headerTenantId = req.headers.get("x-tenant-id");
-
-  // 1. Look up by user email if passed
-  if (headerEmail) {
-    const user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-      include: {
-        memberships: {
-          include: { tenant: true, user: true },
-        },
-      },
-    });
-    if (user && user.memberships.length > 0) {
-      if (headerTenantId) {
-        const matching = user.memberships.find((m) => m.tenantId === headerTenantId);
-        if (matching) return matching;
-      }
-      return user.memberships[0];
-    }
-  }
-
-  // 2. Look up by user ID
-  if (headerUserId) {
-    const user = await db.user.findUnique({
-      where: { id: headerUserId },
-      include: {
-        memberships: {
-          include: { tenant: true, user: true },
-        },
-      },
-    }).catch(() => null);
-    if (user && user.memberships.length > 0) {
-      if (headerTenantId) {
-        const matching = user.memberships.find((m) => m.tenantId === headerTenantId);
-        if (matching) return matching;
-      }
-      return user.memberships[0];
-    }
-  }
-
-  // 3. Look up by tenant ID if passed
-  if (headerTenantId) {
-    const membership = await db.tenantMembership.findFirst({
-      where: { tenantId: headerTenantId, status: "ACTIVE" },
-      include: { tenant: true, user: true },
-    }).catch(() => null);
-    if (membership) return membership;
-  }
-
-  // 4. Fallback to the first active tenant membership in the database (e.g. FX & Float or Sunrise Traders)
-  const fallback = await db.tenantMembership.findFirst({
-    where: { status: "ACTIVE" },
-    include: { tenant: true, user: true },
-  });
-
-  return fallback;
 }
 
 function inferLeaveCategory(r: { type: string; reason?: string | null }): string {
@@ -180,54 +116,33 @@ function computeDynamicBalances(approvedRequests: Array<{
  */
 export async function GET(req: NextRequest) {
   try {
-    const db = getDb();
-    const membership = await resolveMembership(req);
-
-    if (!membership) {
-      return NextResponse.json({
-        ok: true,
-        data: {
-          balances: [
-            { type: "Paid Leave", key: "PL", total: 18, used: 0, available: 18 },
-            { type: "Casual Leave", key: "CL", total: 12, used: 0, available: 12 },
-            { type: "Sick Leave", key: "SL", total: 8, used: 0, available: 8 },
-          ],
-          requests: [],
-        },
-      });
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
     }
 
-    const headerEmail = req.headers.get("x-user-email");
-    const headerUserId = req.headers.get("x-user-id");
-    const hasExplicitUser = Boolean(headerEmail || headerUserId);
+    const db = auth.db;
+    const membership = auth.membership;
+    const isPrivileged =
+      auth.isOwner ||
+      auth.membership.permissions.has("leave.approve") ||
+      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key);
 
     // Query real leave requests from PostgreSQL for this employee
     const userRequests = await db.leaveRequest.findMany({
       where: {
         membershipId: membership.id,
+        tenantId: membership.tenantId,
       },
       orderBy: { createdAt: "desc" },
       take: 50,
     });
 
-    // If an explicit user is logged in, show their records (or empty if none yet).
-    // If no explicit user header exists, fall back to tenant sample records.
-    const requestsToDisplay = (hasExplicitUser || userRequests.length > 0)
-      ? userRequests
-      : await db.leaveRequest.findMany({
-          where: { tenantId: membership.tenantId },
-          orderBy: { createdAt: "desc" },
-          take: 20,
-        });
-
     // Calculate dynamic live balances from APPROVED requests in database
-    const approvedRequests = (hasExplicitUser || userRequests.length > 0)
-      ? userRequests.filter((r) => r.status === "APPROVED")
-      : requestsToDisplay.filter((r) => r.status === "APPROVED");
-
+    const approvedRequests = userRequests.filter((r) => r.status === "APPROVED");
     const dynamicBalances = computeDynamicBalances(approvedRequests);
 
-    const formattedRequests = requestsToDisplay.map((r) => {
+    const formattedRequests = userRequests.map((r) => {
       const startStr = r.startDate instanceof Date ? r.startDate.toISOString().split("T")[0] : String(r.startDate).split("T")[0];
       const endStr = r.endDate instanceof Date ? r.endDate.toISOString().split("T")[0] : String(r.endDate).split("T")[0];
       const appliedStr = r.createdAt instanceof Date ? r.createdAt.toISOString().split("T")[0] : String(r.createdAt).split("T")[0];
@@ -252,48 +167,52 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // Query team requests for manager/admin visibility
-    const rawTeamRequests = await db.leaveRequest.findMany({
-      where: {
-        tenantId: membership.tenantId,
-      },
-      include: {
-        membership: {
-          include: {
-            user: { select: { displayName: true, email: true } },
+    // Query team requests for manager/admin visibility only
+    let formattedTeamRequests: any[] = [];
+    if (isPrivileged) {
+      const rawTeamRequests = await db.leaveRequest.findMany({
+        where: {
+          tenantId: membership.tenantId,
+        },
+        include: {
+          membership: {
+            include: {
+              user: true,
+              branch: true,
+            },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-    });
+        orderBy: { createdAt: "desc" },
+        take: 30,
+      });
 
-    const formattedTeamRequests = rawTeamRequests.map((r) => {
-      const startStr = r.startDate instanceof Date ? r.startDate.toISOString().split("T")[0] : String(r.startDate).split("T")[0];
-      const endStr = r.endDate instanceof Date ? r.endDate.toISOString().split("T")[0] : String(r.endDate).split("T")[0];
-      const appliedStr = r.createdAt instanceof Date ? r.createdAt.toISOString().split("T")[0] : String(r.createdAt).split("T")[0];
-      const category = inferLeaveCategory(r);
-      const durationDays = (r.unpaidDays && r.unpaidDays > 0)
-        ? r.unpaidDays
-        : (r.type === "HALF_DAY" ? 0.5 : calculateDays(startStr, endStr));
+      formattedTeamRequests = rawTeamRequests.map((r) => {
+        const startStr = r.startDate instanceof Date ? r.startDate.toISOString().split("T")[0] : String(r.startDate).split("T")[0];
+        const endStr = r.endDate instanceof Date ? r.endDate.toISOString().split("T")[0] : String(r.endDate).split("T")[0];
+        const appliedStr = r.createdAt instanceof Date ? r.createdAt.toISOString().split("T")[0] : String(r.createdAt).split("T")[0];
+        const category = inferLeaveCategory(r);
 
-      return {
-        id: r.id,
-        employeeName: r.membership?.user?.displayName || "Employee",
-        employeeEmail: r.membership?.user?.email || "",
-        category,
-        type: r.type === "FULL_DAY" ? "Full Day" : r.type === "HALF_DAY" ? "Half Day" : "Emergency",
-        startDate: startStr,
-        endDate: endStr,
-        dateRange: `${startStr} – ${endStr}`,
-        days: durationDays,
-        reason: r.reason || "No reason provided",
-        status: r.status,
-        note: r.decisionReason || (r.status === "PENDING" ? "Pending Review" : r.status === "APPROVED" ? "Approved by Manager" : "Rejected"),
-        appliedOn: appliedStr,
-        isOwn: r.membershipId === membership.id,
-      };
-    });
+        const durationDays = (r.unpaidDays && r.unpaidDays > 0)
+          ? r.unpaidDays
+          : (r.type === "HALF_DAY" ? 0.5 : calculateDays(startStr, endStr));
+
+        return {
+          id: r.id,
+          employeeName: r.membership?.user?.displayName || "Employee",
+          employeeCode: r.membership?.employeeCode || "N/A",
+          branch: r.membership?.branch?.name || "Main Branch",
+          category,
+          type: r.type === "FULL_DAY" ? "Full Day" : r.type === "HALF_DAY" ? "Half Day" : "Emergency",
+          startDate: startStr,
+          endDate: endStr,
+          dateRange: `${startStr} – ${endStr}`,
+          days: durationDays,
+          reason: r.reason || "Applied via Mobile",
+          status: r.status,
+          appliedOn: appliedStr,
+        };
+      });
+    }
 
     return NextResponse.json(
       {
@@ -325,7 +244,13 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const db = getDb();
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
+    }
+
+    const db = auth.db;
+    const membership = auth.membership;
     const body = await req.json().catch(() => ({}));
     const { leaveType, leaveCategory, startDate, endDate, reason, isHalfDay } = body;
 
@@ -336,17 +261,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const membership = await resolveMembership(req);
-    if (!membership) {
-      return NextResponse.json(
-        { ok: false, error: "No active tenant membership found for user. Please check workspace sign-in." },
-        { status: 403 }
-      );
-    }
-
     const start = new Date(startDate);
     const end = new Date(endDate);
-    
+
     // Normalize type and category
     let normalizedType: LeaveTypeEnum = normalizeLeaveType(leaveType);
     if (leaveCategory === "Sick Leave" || leaveType === "EMERGENCY") {
@@ -362,9 +279,7 @@ export async function POST(req: NextRequest) {
       finalReason = `[${leaveCategory}] ${finalReason}`;
     }
 
-    console.log(`\n💾 [DB POST /api/v1/leave] Inserting leave request for tenant ${membership.tenantId}, member ${membership.id}`);
-
-    // Create the row directly in PostgreSQL
+    // Create the row directly in PostgreSQL scoped to auth tenant and membership
     const created = await db.leaveRequest.create({
       data: {
         tenantId: membership.tenantId,
@@ -378,8 +293,6 @@ export async function POST(req: NextRequest) {
         clientCapturedAt: new Date(),
       },
     });
-
-    console.log(`✅ [DB POST /api/v1/leave] Successfully saved to PostgreSQL! ID: ${created.id}`);
 
     const appliedStr = created.createdAt.toISOString().split("T")[0];
     const category = inferLeaveCategory({ type: normalizedType, reason: finalReason });
@@ -410,17 +323,26 @@ export async function POST(req: NextRequest) {
 
 /**
  * PATCH /api/v1/leave
- * Allows an admin or manager to approve or reject an employee's leave request.
+ * Allows an admin, HR, or manager to approve or reject an employee's leave request.
+ * Strictly checks tenant scope and authority.
  */
 export async function PATCH(req: NextRequest) {
   try {
-    const db = getDb();
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
+    }
+
+    const db = auth.db;
+    const membership = auth.membership;
     const body = await req.json().catch(() => ({}));
-    const { requestId, decision, paid, reason } = body;
+    const requestId = body.requestId || body.id;
+    const decision = body.decision || body.status;
+    const { paid, reason } = body;
 
     if (!requestId || !decision) {
       return NextResponse.json(
-        { ok: false, error: "requestId and decision (APPROVED | REJECTED) are required." },
+        { ok: false, error: "requestId (or id) and decision/status (APPROVED | REJECTED) are required." },
         { status: 400 }
       );
     }
@@ -432,18 +354,38 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const membership = await resolveMembership(req);
-    if (!membership) {
-      return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 403 });
-    }
-
-    const leave = await db.leaveRequest.findUnique({
-      where: { id: requestId },
-      include: { membership: { include: { user: true } } },
+    // Verify leave request belongs to the caller's authorized tenant
+    const leave = await db.leaveRequest.findFirst({
+      where: {
+        id: requestId,
+        tenantId: membership.tenantId,
+      },
+      include: {
+        membership: {
+          include: { user: true },
+        },
+      },
     });
 
     if (!leave) {
-      return NextResponse.json({ ok: false, error: "Leave request not found." }, { status: 404 });
+      return NextResponse.json(
+        { ok: false, error: "Leave request not found in this company workspace." },
+        { status: 404 }
+      );
+    }
+
+    // Privilege check: must be Owner, Admin, HR, hold leave.approve, or be the employee's reporting manager
+    const isPrivileged =
+      auth.isOwner ||
+      auth.membership.permissions.has("leave.approve") ||
+      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key) ||
+      leave.membership.reportingToId === membership.id;
+
+    if (!isPrivileged) {
+      return NextResponse.json(
+        { ok: false, error: "Access denied. Only company managers or administrators can review leave requests." },
+        { status: 403 }
+      );
     }
 
     const isPaid = decision === "APPROVED" ? (paid !== undefined ? Boolean(paid) : true) : null;
@@ -460,7 +402,18 @@ export async function PATCH(req: NextRequest) {
       },
     });
 
-    console.log(`✅ [PATCH /api/v1/leave] Request ${requestId} marked as ${decision} by ${membership.user?.displayName || membership.id}`);
+    // Write audit event inside tenant context
+    await db.auditEvent.create({
+      data: {
+        tenantId: membership.tenantId,
+        actorUserId: auth.user.id,
+        actorType: "USER",
+        action: `leave.${decision.toLowerCase()}`,
+        entityType: "leave_request",
+        entityId: requestId,
+        reason: reason?.trim() || `Leave ${decision.toLowerCase()} by ${auth.user.displayName}`,
+      },
+    }).catch(() => null);
 
     return NextResponse.json({
       ok: true,

@@ -59,11 +59,15 @@ export async function publishedNotice(key: DocumentKey, db: Tx | ReturnType<type
 
 /** Where the request came from — recorded as part of the evidence. */
 export async function requestMeta(): Promise<{ ipAddress: string | null; userAgent: string | null }> {
-  const h = await headers();
-  const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const ipAddress = forwarded || h.get("x-real-ip") || null;
-  const userAgent = h.get("user-agent")?.slice(0, 400) ?? null;
-  return { ipAddress, userAgent };
+  try {
+    const h = await headers();
+    const forwarded = h.get("x-forwarded-for")?.split(",")[0]?.trim();
+    const ipAddress = forwarded || h.get("x-real-ip") || null;
+    const userAgent = h.get("user-agent")?.slice(0, 400) ?? null;
+    return { ipAddress, userAgent };
+  } catch {
+    return { ipAddress: null, userAgent: null };
+  }
 }
 
 export interface ConsentEntry {

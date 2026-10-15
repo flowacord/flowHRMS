@@ -35,7 +35,7 @@ export async function requireSession(options?: {
     const authUser = supabase
       ? (await supabase.auth.getUser()).data.user
       : null;
-    redirect(authUser ? "/unauthorized" : "/sign-in");
+    redirect(authUser ? "/onboarding" : "/sign-in");
   }
   // DPDP Act s.6: no processing without consent to the notice that applies
   // to this person, at its current version. Everything in the app passes

@@ -19,9 +19,22 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const category = searchParams.get("category"); // 'all' | 'attendance' | 'company' | 'organization' | 'consent'
 
+    const isPrivileged =
+      auth.role.key === "OWNER" ||
+      auth.role.key === "ADMIN" ||
+      auth.role.key === "SUPER_ADMIN" ||
+      auth.role.key === "HR";
+
     // 1. Fetch live audit records from audit_events table
     const auditEvents = await db.auditEvent.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        ...(isPrivileged
+          ? {}
+          : {
+              OR: [{ actorUserId: auth.user.id }, { entityId: auth.user.id }],
+            }),
+      },
       orderBy: { createdAt: "desc" },
       take: 100,
       include: {
@@ -35,27 +48,29 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    // 2. Fetch live attendance punches as real-time workforce operational audit events
-    const punches = await db.attendancePunch.findMany({
-      where: {
-        record: { tenantId },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: {
-        record: {
+    // 2. Fetch live attendance punches as real-time workforce operational audit events (privileged roles only)
+    const punches = isPrivileged
+      ? await db.attendancePunch.findMany({
+          where: {
+            record: { tenantId },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 50,
           include: {
-            membership: {
+            record: {
               include: {
-                user: true,
-                role: true,
+                membership: {
+                  include: {
+                    user: true,
+                    role: true,
+                  },
+                },
+                branch: true,
               },
             },
-            branch: true,
           },
-        },
-      },
-    });
+        })
+      : [];
 
     // Map audit events to unified frontend structure
     const mappedAudits = auditEvents.map((evt) => {

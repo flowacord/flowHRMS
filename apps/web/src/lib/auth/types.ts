@@ -35,12 +35,24 @@ export interface AppSession {
    * (lib/auth/support.ts).
    */
   source: "supabase" | "dev-fixture" | "support";
-  /** Set only in a support session: who is really at the keyboard. */
   support?: {
     sessionId: string;
     platformUserId: string;
     platformUserName: string;
   };
+  /**
+   * Available active workspaces this user belongs to across the platform.
+   */
+  workspaces?: AvailableWorkspace[];
+}
+
+export interface AvailableWorkspace {
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  roleKey: string;
+  roleName: string;
+  isActiveWorkspace: boolean;
 }
 
 /**

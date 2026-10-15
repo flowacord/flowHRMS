@@ -677,3 +677,43 @@ export const auditService = {
   getAuditLogs: featureService.getAuditLogs,
 };
 
+export interface WorkspaceItem {
+  id: string;
+  name: string;
+  slug: string;
+  plan: string;
+  role: {
+    id: string;
+    key: string;
+    name: string;
+  };
+  isOwner: boolean;
+  isActive: boolean;
+}
+
+// 13. Workspace / Multi-Tenant Service
+export const workspaceService = {
+  async listWorkspaces(): Promise<WorkspaceItem[]> {
+    const res = await apiClient<{ ok: boolean; tenants: WorkspaceItem[] }>('/tenants', { method: 'GET' });
+    return res.data?.tenants || [];
+  },
+
+  async createWorkspace(payload: {
+    companyName: string;
+    industry?: string;
+    teamSize?: string;
+    city?: string;
+    state?: string;
+  }) {
+    const res = await apiClient<{ ok: boolean; message?: string; tenant?: any }>('/tenants', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (res.data?.ok) {
+      return { ok: true, message: res.data.message, tenant: res.data.tenant };
+    }
+    return { ok: false, error: res.error || 'Failed to create workspace' };
+  },
+};
+
+

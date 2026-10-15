@@ -9,6 +9,8 @@ import { devFixtureRole, fixtureSession } from "./fixture";
 import { SUPPORT_COOKIE, supportSessionFor } from "./support";
 import type { AppSession } from "./types";
 
+export const ACTIVE_TENANT_COOKIE = "flowhrms_active_tenant";
+
 /**
  * Resolve the tenant-aware session for this request.
  * Order (SYSTEM-ARCHITECTURE.md security boundary): authenticate the user
@@ -86,7 +88,10 @@ async function resolveSession(allowSupport: boolean): Promise<AppSession | null>
     if (support) return support;
   }
 
-  const membership = await db.tenantMembership.findFirst({
+  const cookieStore = await cookies();
+  const requestedTenant = cookieStore.get(ACTIVE_TENANT_COOKIE)?.value;
+
+  const allMemberships = await db.tenantMembership.findMany({
     where: { userId: user.id, status: "ACTIVE", tenant: { status: "ACTIVE" } },
     orderBy: { createdAt: "asc" },
     include: {
@@ -94,13 +99,33 @@ async function resolveSession(allowSupport: boolean): Promise<AppSession | null>
       role: { include: { permissions: { include: { permission: true } } } },
     },
   });
-  if (!membership) return null;
+
+  if (allMemberships.length === 0) return null;
+
+  let membership = allMemberships[0];
+  if (requestedTenant) {
+    const matched = allMemberships.find(
+      (m) => m.tenantId === requestedTenant || m.tenant.slug === requestedTenant
+    );
+    if (matched) {
+      membership = matched;
+    }
+  }
 
   const permissions = new Set<PermissionKey>(
     membership.role.permissions.map(
       (rp) => rp.permission.key as PermissionKey,
     ),
   );
+
+  const workspaces = allMemberships.map((m) => ({
+    tenantId: m.tenantId,
+    tenantSlug: m.tenant.slug,
+    tenantName: m.tenant.name,
+    roleKey: m.role.key,
+    roleName: m.role.name,
+    isActiveWorkspace: m.id === membership.id,
+  }));
 
   return {
     user: {
@@ -127,6 +152,7 @@ async function resolveSession(allowSupport: boolean): Promise<AppSession | null>
       employeeCode: membership.employeeCode,
     },
     permissions,
+    workspaces,
     source: "supabase",
   };
 }

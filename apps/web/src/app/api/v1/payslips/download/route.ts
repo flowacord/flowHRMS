@@ -1,24 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { resolveApiAuth, isUuid } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-}
-
 export async function GET(req: NextRequest) {
   try {
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return new NextResponse(auth.error, { status: auth.status });
+    }
+
     const { searchParams } = new URL(req.url);
     const slipId = searchParams.get("id");
 
     if (!slipId || !isUuid(slipId)) {
-      return new NextResponse("Invalid payslip ID", { status: 400 });
+      return new NextResponse("Invalid payslip ID format", { status: 400 });
     }
 
-    const db = getDb();
-    const line = await db.payrollLine.findUnique({
-      where: { id: slipId },
+    const db = auth.db;
+    const line = await db.payrollLine.findFirst({
+      where: {
+        id: slipId,
+        tenantId: auth.membership.tenantId,
+      },
       include: {
         run: true,
         adjustments: true,
@@ -32,7 +37,28 @@ export async function GET(req: NextRequest) {
     });
 
     if (!line) {
-      return new NextResponse("Payslip not found", { status: 404 });
+      return new NextResponse("Payslip not found or access denied", { status: 404 });
+    }
+
+    // Authorization checks:
+    // 1. Employees can ONLY download their own payslip
+    // 2. Administrators / HR with payroll.view can download any employee's payslip in this tenant
+    const isSelf = line.membershipId === auth.membership.id;
+    const isPrivileged =
+      auth.isOwner ||
+      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key) ||
+      auth.membership.permissions.has("payroll.view");
+
+    if (!isSelf && !isPrivileged) {
+      return new NextResponse(
+        "Access denied. You do not have permission to download another employee's salary statement.",
+        { status: 403 }
+      );
+    }
+
+    // Employees cannot see unapproved runs (Constitution §6)
+    if (!isPrivileged && line.run.status !== "APPROVED") {
+      return new NextResponse("Payslip has not been approved for release yet.", { status: 403 });
     }
 
     const periodDate = new Date(line.run.periodMonth);

@@ -9,6 +9,7 @@ import { trialEndsAt } from "@/lib/signup/validate";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { createClient } from "@supabase/supabase-js";
 import { resolveApiAuth } from "@/lib/auth/api-auth";
+import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +42,16 @@ async function uniqueSlug(name: string): Promise<string> {
  * 5. Atomic provisioning ensures no partial or corrupted records are left behind on failure.
  */
 export async function POST(req: NextRequest) {
+  // Rate limiting: 3 company signup attempts per 60 seconds per IP to prevent registration spam
+  const rateLimit = await checkRateLimit(req, {
+    action: "auth:sign-up",
+    maxRequests: 3,
+    windowSeconds: 60,
+  });
+  if (!rateLimit.allowed) {
+    return rateLimitResponse(rateLimit);
+  }
+
   try {
     const db = getDb();
     const body = await req.json().catch(() => ({}));
@@ -131,12 +142,22 @@ export async function POST(req: NextRequest) {
 
     if (!existingUser && supabaseAdmin) {
       try {
-        const { data: supaUser, error: supaErr } = await supabaseAdmin.auth.admin.createUser({
-          email: normEmail,
-          password,
-          email_confirm: true,
-          user_metadata: { name: fullName },
-        });
+        let supaUser: any = null;
+        let supaErr: any = null;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const res = await supabaseAdmin.auth.admin.createUser({
+            email: normEmail,
+            password,
+            email_confirm: true,
+            user_metadata: { name: fullName },
+          });
+          supaUser = res.data;
+          supaErr = res.error;
+          if (!supaErr || supaErr.status === 422) break;
+          // Wait briefly before retry if fetch failed
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
 
         if (supaErr) {
           const msg = supaErr.message.toLowerCase();
@@ -224,6 +245,12 @@ export async function POST(req: NextRequest) {
         data: { authUserId: supaAuthUserId, status: "ACTIVE" },
       });
     }
+
+    // Activate the owner's workspace membership
+    await db.tenantMembership.updateMany({
+      where: { tenantId: provisionResult.tenantId, userId: provisionResult.ownerUserId },
+      data: { status: "ACTIVE" },
+    });
 
     // Record DPDP compliance consent audit event inside tenant context
     await db.auditEvent.create({

@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabase';
-import { authService, settingsService, featureService } from './api-service';
+import { authService, settingsService, featureService, workspaceService, WorkspaceItem } from './api-service';
 
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
 
@@ -37,6 +37,9 @@ interface AuthContextType {
   switchRole: (role: 'admin' | 'employee') => void;
   updateTenantName: (name: string) => void;
   updateUserPhoto: (photoUrl: string) => Promise<void>;
+  workspaces: WorkspaceItem[];
+  fetchWorkspaces: () => Promise<WorkspaceItem[]>;
+  switchWorkspace: (tenantId: string) => Promise<boolean>;
 }
 
 const STORAGE_KEY_USER = 'flowhrms_user_profile';
@@ -76,36 +79,32 @@ const storage = {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// Demo seed accounts for reliable development & demoing
+// Demo profiles for dev UI inspection (no hardcoded credentials)
 export const DEMO_ACCOUNTS = {
   admin: {
     id: 'usr-admin-001',
     email: 'admin@flowacord.com',
-    password: 'FlowHRMS2026!',
     name: 'CodeSchool Admin',
     role: 'Owner' as UserRole,
     employeeCode: 'EMP-0001',
     cluster: 'Jaipur Central Cluster',
     tenant: {
-      id: '19cc363d-f16f-4f4d-a6ea-102e336e24d9',
-      name: 'Demo Trading Co.',
-      code: 'DEMO',
-      cluster: 'Jaipur Central Cluster',
+      id: '00000000-0000-0000-0000-000000000001',
+      name: 'FlowHRMS HQ',
+      code: 'hq',
     },
   },
   employee: {
     id: 'usr-field-0428',
     email: 'ramesh.kumar@flowacord.com',
-    password: 'JaipurField2026#',
     name: 'Ramesh Kumar',
     role: 'Employee' as UserRole,
     employeeCode: 'EMP-0428',
     cluster: 'Jaipur Central Warehouse',
     tenant: {
-      id: '19cc363d-f16f-4f4d-a6ea-102e336e24d9',
-      name: 'Demo Trading Co.',
-      code: 'DEMO',
-      cluster: 'Jaipur Central Warehouse',
+      id: '00000000-0000-0000-0000-000000000001',
+      name: 'FlowHRMS HQ',
+      code: 'hq',
     },
   },
 };
@@ -136,12 +135,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return true;
   });
 
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+
   const normalizeRole = (roleStr?: string): UserRole => {
     if (!roleStr) return 'Employee';
     const lower = roleStr.toLowerCase();
     if (lower.includes('admin') || lower.includes('owner')) return 'Owner';
     return 'Employee';
   };
+
+  const fetchWorkspaces = useCallback(async (): Promise<WorkspaceItem[]> => {
+    try {
+      const list = await workspaceService.listWorkspaces();
+      if (Array.isArray(list)) {
+        setWorkspaces(list);
+        return list;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const switchWorkspace = useCallback(async (tenantId: string): Promise<boolean> => {
+    if (!tenantId) return false;
+    try {
+      let currentList = workspaces;
+      if (currentList.length === 0) {
+        currentList = await workspaceService.listWorkspaces();
+        setWorkspaces(currentList);
+      }
+      const target = currentList.find((w) => w.id === tenantId);
+      if (!target) return false;
+
+      const newRole: UserRole = normalizeRole(target.role.key);
+      setUser((prev) => {
+        if (!prev) return prev;
+        const updated: UserProfile = {
+          ...prev,
+          role: newRole,
+          tenant: {
+            id: target.id,
+            name: target.name,
+            code: target.slug,
+          },
+        };
+        storage.setItem(STORAGE_KEY_USER, JSON.stringify(updated));
+        return updated;
+      });
+
+      setWorkspaces((prev) =>
+        prev.map((w) => ({
+          ...w,
+          isActive: w.id === tenantId,
+        }))
+      );
+
+      return true;
+    } catch {
+      return false;
+    }
+  }, [workspaces]);
 
   const updateUserPhoto = useCallback(async (photoUrl: string) => {
     if (!photoUrl) return;
@@ -190,6 +244,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }).catch(() => {});
 
+        // Fetch workspaces in background to populate available companies
+        fetchWorkspaces().catch(() => {});
+
         return { isAuthenticated: true, role: parsedUser.role };
       }
 
@@ -236,14 +293,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       setIsLoading(true);
 
-      // Fast check for local demo accounts
-      if (email.trim().toLowerCase() === DEMO_ACCOUNTS.admin.email.toLowerCase() && password === DEMO_ACCOUNTS.admin.password) {
-        return await signInDemo('admin');
-      }
-      if (email.trim().toLowerCase() === DEMO_ACCOUNTS.employee.email.toLowerCase() && password === DEMO_ACCOUNTS.employee.password) {
-        return await signInDemo('employee');
-      }
-
       const res = await authService.signIn(email.trim(), password);
       if (res.ok && res.data) {
         const apiUser = res.data.user || {};
@@ -266,6 +315,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSessionToken(token);
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
         await storage.setItem(STORAGE_KEY_TOKEN, token);
+        fetchWorkspaces().catch(() => {});
         setIsLoading(false);
         return { ok: true, role };
       }
@@ -314,18 +364,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const apiUser = res.data.user || {};
         const apiTenant = res.data.tenant;
         const role: UserRole = normalizeRole(apiUser.role || 'Owner');
+        if (!apiTenant || !apiTenant.id) {
+          setIsLoading(false);
+          return { ok: false, error: "Failed to provision workspace details from server." };
+        }
+
         const userProfile: UserProfile = {
-          id: apiUser.id || ('usr-new-' + Date.now()),
+          id: apiUser.id,
           email: apiUser.email || payload.email,
           name: apiUser.name || payload.fullName,
           role,
-          employeeCode: apiUser.employeeCode || 'EMP-0001',
-          cluster: apiTenant?.cluster || 'Headquarters',
-          tenant: apiTenant || {
-            id: 'tenant-' + Date.now(),
-            name: payload.companyName,
-            code: payload.companyName.substring(0, 4).toUpperCase(),
-          },
+          employeeCode: apiUser.employeeCode || "EMP-0001",
+          cluster: apiTenant.cluster || "Headquarters",
+          tenant: apiTenant,
         };
         const token = res.data.session?.accessToken;
         setUser(userProfile);
@@ -411,6 +462,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         switchRole,
         updateTenantName,
         updateUserPhoto,
+        workspaces,
+        fetchWorkspaces,
+        switchWorkspace,
       }}
     >
       {children}

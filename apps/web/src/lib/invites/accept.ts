@@ -1,10 +1,12 @@
 "use server";
 
 import { z } from "zod";
+import { cookies } from "next/headers";
 import { getDb } from "@/lib/db";
 import { recordSystemAuditEvent } from "@/lib/audit";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { ACTIVE_TENANT_COOKIE } from "@/lib/auth/session";
 import { hashInviteToken } from "./token";
 import { isInviteRedeemable } from "./policy";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
@@ -189,17 +191,42 @@ export async function acceptInviteAction(
       email_confirm: true,
       password: parsed.data.password,
     });
-    if (created.error || !created.data.user) {
-      return {
-        ok: false,
-        error: `Your sign-in couldn't be set up: ${created.error?.message ?? "unknown error"}. Ask your admin to send the invitation again.`,
-      };
+    if (created.error) {
+      const msg = created.error.message.toLowerCase();
+      if (/already|registered|exists/i.test(msg)) {
+        const { data: listData } = await admin.auth.admin.listUsers();
+        const found = listData?.users?.find(
+          (u) => u.email?.toLowerCase() === email.toLowerCase()
+        );
+        if (found) {
+          authUserId = found.id;
+          await admin.auth.admin.updateUserById(authUserId, {
+            password: parsed.data.password,
+            email_confirm: true,
+          });
+          await getDb().user.update({
+            where: { id: invite.membership.userId },
+            data: { authUserId },
+          });
+        } else {
+          return {
+            ok: false,
+            error: "An existing account was detected. Please sign in to link your workspace.",
+          };
+        }
+      } else {
+        return {
+          ok: false,
+          error: `Your sign-in couldn't be set up: ${created.error?.message ?? "unknown error"}. Ask your admin to send the invitation again.`,
+        };
+      }
+    } else if (created.data.user) {
+      authUserId = created.data.user.id;
+      await getDb().user.update({
+        where: { id: invite.membership.userId },
+        data: { authUserId },
+      });
     }
-    authUserId = created.data.user.id;
-    await getDb().user.update({
-      where: { id: invite.membership.userId },
-      data: { authUserId },
-    });
   }
 
   const db = getDb();
@@ -280,6 +307,18 @@ export async function acceptInviteAction(
       return { ok: true, redirectTo: "/sign-in?joined=1" };
     }
   }
+
+  // Set the active tenant cookie so the user enters the newly joined workspace immediately
+  try {
+    const cookieStore = await cookies();
+    cookieStore.set(ACTIVE_TENANT_COOKIE, invite.tenantId, {
+      path: "/",
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 30 * 24 * 60 * 60,
+    });
+  } catch {}
 
   return { ok: true, redirectTo: "/" };
 }

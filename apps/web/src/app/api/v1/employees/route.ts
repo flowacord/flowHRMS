@@ -153,9 +153,27 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. Resolve Role
+    // Check if person already has membership in this workspace
+    const existingMembership = await db.tenantMembership.findUnique({
+      where: {
+        tenantId_userId: {
+          tenantId,
+          userId: user.id,
+        },
+      },
+    });
+
+    if (existingMembership) {
+      return NextResponse.json(
+        { ok: false, error: "This person is already a member of this workspace." },
+        { status: 409 }
+      );
+    }
+
+    // 2. Resolve Role in caller's tenant
     let roleRecord = await db.role.findFirst({
       where: {
+        tenantId,
         OR: [
           { name: { equals: role, mode: "insensitive" } },
           { key: role?.toUpperCase() === "ADMIN" ? "ADMIN" : "EMPLOYEE" },
@@ -164,12 +182,12 @@ export async function POST(req: NextRequest) {
     });
 
     if (!roleRecord) {
-      roleRecord = await db.role.findFirst({ where: { key: "EMPLOYEE" } });
+      roleRecord = await db.role.findFirst({ where: { tenantId, key: "EMPLOYEE" } });
     }
 
     if (!roleRecord) {
       return NextResponse.json(
-        { ok: false, error: "System role configuration missing." },
+        { ok: false, error: "System role configuration missing for this workspace." },
         { status: 500 }
       );
     }

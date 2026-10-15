@@ -1,109 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Helper to resolve user and tenant from incoming request headers
- */
-async function resolveContext(req: NextRequest) {
-  const db = getDb();
-  const headerEmail = req.headers.get("x-user-email");
-  const headerUserId = req.headers.get("x-user-id");
-  const headerTenantId = req.headers.get("x-tenant-id");
-
-  const isUuid = (val?: string | null) =>
-    Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-  const validTenantId = isUuid(headerTenantId) ? headerTenantId! : undefined;
-
-  let membership = null;
-
-  if (headerEmail) {
-    membership = await db.tenantMembership.findFirst({
-      where: {
-        user: { email: { equals: headerEmail, mode: "insensitive" } },
-        ...(validTenantId ? { tenantId: validTenantId } : {}),
-      },
-      include: { user: true, tenant: true, role: true },
-      orderBy: { updatedAt: "desc" },
-    }).catch(() => null);
-
-    if (!membership && validTenantId) {
-      membership = await db.tenantMembership.findFirst({
-        where: {
-          user: { email: { equals: headerEmail, mode: "insensitive" } },
-        },
-        include: { user: true, tenant: true, role: true },
-        orderBy: { updatedAt: "desc" },
-      }).catch(() => null);
-    }
-  }
-
-  if (!membership && isUuid(headerUserId)) {
-    membership = await db.tenantMembership.findFirst({
-      where: {
-        userId: headerUserId!,
-        ...(validTenantId ? { tenantId: validTenantId } : {}),
-      },
-      include: { user: true, tenant: true, role: true },
-    }).catch(() => null);
-
-    if (!membership && validTenantId) {
-      membership = await db.tenantMembership.findFirst({
-        where: {
-          userId: headerUserId!,
-        },
-        include: { user: true, tenant: true, role: true },
-      }).catch(() => null);
-    }
-  }
-
-  if (!membership) {
-    membership = await db.tenantMembership.findFirst({
-      where: {
-        status: "ACTIVE",
-        ...(validTenantId ? { tenantId: validTenantId } : {}),
-      },
-      include: { user: true, tenant: true, role: true },
-      orderBy: { createdAt: "asc" },
-    }).catch(() => null);
-  }
-
-  let user = membership?.user ?? null;
-  if (!user && headerEmail) {
-    user = await db.user.findFirst({
-      where: { email: { equals: headerEmail, mode: "insensitive" } },
-    }).catch(() => null);
-  }
-
-  const tenant = membership?.tenant ?? null;
-  const tenantId = membership?.tenantId || validTenantId;
-
-  return { db, user, tenant, membership, tenantId };
-}
-
-/**
  * Mobile DPDP Privacy & Consent API (GET /api/v1/consent)
- * Checks if the current user or active workspace has already accepted terms & consent.
+ * Checks if the current authenticated user or active workspace has accepted DPDP terms.
  */
 export async function GET(req: NextRequest) {
   try {
-    const { db, user, tenant, membership, tenantId } = await resolveContext(req);
-
-    if (!user && !tenant) {
-      return NextResponse.json(
-        { ok: false, error: "Unable to resolve user or tenant." },
-        { status: 404 }
-      );
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
     }
+
+    const db = auth.db;
+    const user = auth.user;
+    const membership = auth.membership;
+    const tenantId = membership.tenantId;
+    const tenant = auth.tenant;
 
     // 1. Check for existing consent record in PostgreSQL
     const consentRow = await db.consentRecord.findFirst({
       where: {
         OR: [
-          ...(user?.id ? [{ userId: user.id }] : []),
-          ...(user?.email ? [{ email: { equals: user.email, mode: "insensitive" as const } }] : []),
+          { userId: user.id },
+          ...(user.email ? [{ email: { equals: user.email, mode: "insensitive" as const } }] : []),
           { tenantId },
         ],
         action: "GRANTED",
@@ -120,14 +42,12 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: "desc" },
     }).catch(() => null);
 
-    // If an active membership exists or a consent/audit row is found, consent is already on record
-    const isAccepted = Boolean(consentRow || auditRow || membership?.status === "ACTIVE");
+    const isAccepted = Boolean(consentRow || auditRow || membership.status === "ACTIVE");
 
     const acceptedDate =
       consentRow?.createdAt ||
       auditRow?.createdAt ||
-      membership?.createdAt ||
-      tenant?.createdAt ||
+      membership.createdAt ||
       new Date();
 
     const formattedDate = new Date(acceptedDate).toLocaleDateString("en-IN", {
@@ -144,10 +64,10 @@ export async function GET(req: NextRequest) {
         version: "1.0 (DPDP Act, 2023)",
         acceptedAt: formattedDate,
         rawTimestamp: acceptedDate,
-        acceptedBy: user?.displayName || user?.email || "Workspace Owner",
-        email: user?.email || "",
-        tenantName: tenant?.name || "FlowHRMS Workspace",
-        role: membership?.role?.name || "Owner",
+        acceptedBy: user.displayName || user.email || "Workspace Member",
+        email: user.email || "",
+        tenantName: tenant.name || "FlowHRMS Workspace",
+        role: membership.role?.name || "Member",
         purposes: [
           "18_years_or_older",
           "authorized_representative",
@@ -166,19 +86,23 @@ export async function GET(req: NextRequest) {
 
 /**
  * Mobile DPDP Privacy & Consent API (POST /api/v1/consent)
- * Records explicit consent affirmation in PostgreSQL and appends audit event.
+ * Records explicit consent affirmation in PostgreSQL and appends immutable audit event.
  */
 export async function POST(req: NextRequest) {
   try {
-    const { db, user, tenant, tenantId } = await resolveContext(req);
+    const auth = await resolveApiAuth(req);
+    if (!auth.ok) {
+      return apiAuthError(auth);
+    }
+
+    const db = auth.db;
+    const user = auth.user;
+    const membership = auth.membership;
+    const tenantId = membership.tenantId;
+    const tenant = auth.tenant;
+
     const body = await req.json().catch(() => ({}));
     const { marketingConsent = false } = body;
-
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-
-    const validUserId = isUuid(user?.id) ? user!.id : null;
-    const validTenantId = isUuid(tenantId) ? tenantId : null;
 
     const notice = await db.consentNotice.findFirst({
       where: { status: "PUBLISHED" },
@@ -201,10 +125,10 @@ export async function POST(req: NextRequest) {
           noticeKey: notice.key,
           noticeVersion: notice.version,
           noticeHash: notice.sha256,
-          userId: validUserId,
-          email: user?.email || req.headers.get("x-user-email") || "user@flowacord.com",
-          tenantId: validTenantId,
-          tenantName: tenant?.name || "FlowHRMS Workspace",
+          userId: user.id,
+          email: user.email || "user@flowacord.com",
+          tenantId,
+          tenantName: tenant.name || "FlowHRMS Workspace",
           subject: "ACCOUNT_HOLDER",
           action: "GRANTED",
           purposes: {
@@ -224,7 +148,7 @@ export async function POST(req: NextRequest) {
           userAgent: req.headers.get("user-agent") || "FlowHRMS Mobile App",
           createdAt: now,
           prevHash,
-          recordHash: `hash-${Date.now()}-${validUserId || "anon"}`,
+          recordHash: `hash-${Date.now()}-${user.id}`,
         },
       }).catch((err) => {
         console.warn("[consent/record] Could not append consentRecord, falling back to auditEvent:", err);
@@ -234,12 +158,12 @@ export async function POST(req: NextRequest) {
     // 2. Append immutable Audit Event in PostgreSQL
     await db.auditEvent.create({
       data: {
-        tenantId: validTenantId,
-        actorUserId: validUserId,
+        tenantId,
+        actorUserId: user.id,
         actorType: "USER",
         action: "consent.recorded",
         entityType: "dpdp_consent",
-        entityId: validUserId || "anon",
+        entityId: user.id,
         reason: "User affirmed DPDP 2023 privacy and terms of service in Mobile App",
         metadata: {
           version: "1.0",
@@ -257,7 +181,7 @@ export async function POST(req: NextRequest) {
         status: "CURRENT",
         version: "1.0 (DPDP Act, 2023)",
         acceptedAt: now.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }),
-        acceptedBy: user?.displayName || user?.email || "Workspace Owner",
+        acceptedBy: user.displayName || user.email || "Workspace Member",
       },
     });
   } catch (err: unknown) {
