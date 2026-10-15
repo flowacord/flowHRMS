@@ -97,3 +97,4 @@ through npm, never `npx tsx` — see `apps/web/scripts/tsconfig.json`.
 | `ACCEPTANCE.md` | Acceptance checklist A–K with the honest result |
 | `OPERATIONS.md` | Backups, RLS, incidents, secrets, known gaps |
 | `PILOT.md` | Notes to hand to the first customer |
+| `FEATURE-LIST.md` | Complete and exhaustive master feature list and functional specification |
