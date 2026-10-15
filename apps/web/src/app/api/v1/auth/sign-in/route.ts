@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getDb, hasDatabaseConfig } from "@/lib/db";
 import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
+import { mediaUrl } from "@/lib/media/urls";
 
 export const dynamic = "force-dynamic";
 
@@ -132,12 +133,25 @@ export async function POST(req: NextRequest) {
               activeMembership.role?.key === "ADMIN" ||
               activeMembership.role?.key === "SUPER_ADMIN";
 
+            let photoUrl: string | null = null;
+            try {
+              if (activeMembership.photoPath) {
+                photoUrl = activeMembership.photoPath.startsWith("http")
+                  ? activeMembership.photoPath
+                  : await mediaUrl(activeMembership.photoPath);
+              }
+            } catch (photoErr) {
+              console.warn("Could not resolve photoUrl on sign in:", photoErr);
+            }
+
             realProfile = {
               id: dbUser?.id || data.user.id,
               email: dbUser?.email || data.user.email,
               name: dbUser?.displayName || data.user.user_metadata?.name || (isOwner ? "Admin" : email.split("@")[0]),
               role: activeMembership.role?.name || (isOwner ? "Owner" : "Employee"),
               employeeCode: activeMembership.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
+              photoUrl,
+              photoPath: activeMembership.photoPath || null,
               tenant: {
                 id: activeMembership.tenant.id,
                 name: activeMembership.tenant.name,
