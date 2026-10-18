@@ -119,9 +119,7 @@ export async function POST(req: NextRequest) {
     //   REFUSE signup with 409 Conflict. Never silently create or inherit tenancy!
     if (existingUser) {
       const isSameAuthenticatedUser =
-        authenticatedUser &&
-        (authenticatedUser.id === existingUser.id ||
-          authenticatedUser.email?.toLowerCase() === existingUser.email?.toLowerCase());
+        authenticatedUser && authenticatedUser.id === existingUser.id;
 
       if (!isSameAuthenticatedUser) {
         return NextResponse.json(
@@ -221,10 +219,12 @@ export async function POST(req: NextRequest) {
         },
       });
     } catch (provisionErr: any) {
-      // Rollback Supabase user if tenant provisioning failed
-      if (supaAuthUserId && supabaseAdmin) {
-        await supabaseAdmin.auth.admin.deleteUser(supaAuthUserId).catch(() => {});
-      }
+      // Invariant: No API request handler should delete a Supabase Auth identity as compensation
+      // for a failed database transaction. Unlinked Auth identities have no tenant access.
+      console.warn(
+        `[SIGNUP_PROVISIONING_FAILED] Tenant provisioning threw an error for supaAuthUserId: ${supaAuthUserId || "unknown"}, email: ${email}. ` +
+        `Preserving Auth identity; flagging for reconciliation audit.`
+      );
       return NextResponse.json(
         { ok: false, error: provisionErr?.message || "Tenant provisioning failed." },
         { status: 500 }
@@ -232,18 +232,35 @@ export async function POST(req: NextRequest) {
     }
 
     if (!provisionResult.ok) {
-      if (supaAuthUserId && supabaseAdmin) {
-        await supabaseAdmin.auth.admin.deleteUser(supaAuthUserId).catch(() => {});
-      }
+      console.warn(
+        `[SIGNUP_PROVISIONING_FAILED] Tenant provisioning returned error for supaAuthUserId: ${supaAuthUserId || "unknown"}, email: ${email}: ${provisionResult.error}. ` +
+        `Preserving Auth identity; flagging for reconciliation audit.`
+      );
       return NextResponse.json({ ok: false, error: provisionResult.error }, { status: 400 });
     }
 
-    // Link Supabase authUserId to DB user and ensure status is ACTIVE
+    // Link Supabase authUserId to DB user conditionally and ensure status is ACTIVE
     if (supaAuthUserId) {
-      await db.user.update({
-        where: { id: provisionResult.ownerUserId },
+      const linkResult = await db.user.updateMany({
+        where: {
+          id: provisionResult.ownerUserId,
+          OR: [
+            { authUserId: null },
+            { authUserId: supaAuthUserId },
+          ],
+        },
         data: { authUserId: supaAuthUserId, status: "ACTIVE" },
       });
+
+      if (linkResult.count !== 1) {
+        console.error(
+          `[SECURITY_ALERT_IDENTITY_CONFLICT] Signup failed to conditionally link authUserId ${supaAuthUserId} to user ${provisionResult.ownerUserId}: user was linked to a different identity concurrently.`
+        );
+        return NextResponse.json(
+          { ok: false, error: "Identity conflict during registration. Please sign in to access your workspace." },
+          { status: 409 }
+        );
+      }
     }
 
     // Activate the owner's workspace membership

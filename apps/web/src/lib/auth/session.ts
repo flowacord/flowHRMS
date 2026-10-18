@@ -66,21 +66,7 @@ async function resolveSession(allowSupport: boolean): Promise<AppSession | null>
   if (!authUser) return null;
 
   const db = getDb();
-  let user = await db.user.findUnique({ where: { authUserId: authUser.id } });
-
-  // Link a provisioned (invited) user record to its Supabase account on
-  // first sign-in, matching by verified email. See SECURITY-NOTES.md.
-  if (!user && authUser.email) {
-    const byEmail = await db.user.findUnique({
-      where: { email: authUser.email },
-    });
-    if (byEmail && !byEmail.authUserId) {
-      user = await db.user.update({
-        where: { id: byEmail.id },
-        data: { authUserId: authUser.id },
-      });
-    }
-  }
+  const user = await db.user.findUnique({ where: { authUserId: authUser.id } });
   if (!user || user.status !== "ACTIVE") return null;
 
   if (allowSupport && user.isPlatformAdmin) {

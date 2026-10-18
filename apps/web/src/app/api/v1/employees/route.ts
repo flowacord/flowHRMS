@@ -8,6 +8,7 @@ export const dynamic = "force-dynamic";
  * Connected to live PostgreSQL database.
  */
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { normaliseEmail } from "@/lib/invites/policy";
 
 export async function GET(req: NextRequest) {
   try {
@@ -138,17 +139,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Find or create user
-    let user = await db.user.findFirst({
-      where: { email: { equals: email, mode: "insensitive" } },
+    // 1. Find or create user with canonical normalized email
+    const normEmail = normaliseEmail(email);
+    let user = await db.user.findUnique({
+      where: { email: normEmail },
     });
 
     if (!user) {
       user = await db.user.create({
         data: {
-          email: email.trim().toLowerCase(),
+          email: normEmail,
           displayName: name.trim(),
-          phone: mobile || null,
+          phone: mobile ? String(mobile).trim() : null,
         },
       });
     }

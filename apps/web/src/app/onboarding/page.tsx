@@ -34,13 +34,8 @@ export default async function OnboardingPage() {
   }
 
   const db = getDb();
-  let dbUser = await db.user.findFirst({
-    where: {
-      OR: [
-        { authUserId: authUser.id },
-        ...(authUser.email ? [{ email: { equals: authUser.email, mode: "insensitive" as const } }] : []),
-      ],
-    },
+  const dbUser = await db.user.findUnique({
+    where: { authUserId: authUser.id },
   });
 
   const displayName = dbUser?.displayName || authUser.user_metadata?.name || authUser.email?.split("@")[0] || "User";

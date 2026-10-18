@@ -56,6 +56,7 @@ model User {
   auditEvents        AuditEvent[]           @relation("auditActor")
   notifications      Notification[]         @relation("notificationUser")
   demoRequestsHandled DemoRequest[]         @relation("demoRequestHandler")
+  provisioningOperations IdentityProvisioningOperation[]
 
   @@map("users")
 }
@@ -1232,6 +1233,8 @@ model Designation {
 enum InviteStatus {
   /// Sent (or ready to send) and not yet accepted.
   PENDING
+  /// Claimed and actively executing acceptance and Auth provisioning.
+  PROCESSING
   /// The person set a password and signed in.
   ACCEPTED
   /// Past expiresAt without acceptance. Resend issues a NEW token.
@@ -1272,16 +1275,59 @@ model EmployeeInvite {
   /// How many times an admin re-sent. Rate-limited in the action.
   resendCount  Int           @default(0)
   lastResendAt DateTime?
+  /// Unique lease-owner token when status is PROCESSING to fence concurrent workers
+  claimToken   String?       @db.Uuid
+  claimedAt    DateTime?
   createdById  String?       @db.Uuid
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
   tenant     Tenant           @relation(fields: [tenantId], references: [id])
   membership TenantMembership @relation(fields: [membershipId], references: [id])
+  provisioningOperations IdentityProvisioningOperation[]
 
   @@index([tenantId, status])
   @@index([membershipId])
   @@map("employee_invites")
+}
+
+// --------------------------------------------- identity provisioning operations
+
+enum ProvisioningOperationStatus {
+  /// Intent recorded before interacting with external Auth
+  PENDING
+  /// Identity created in external Supabase Auth; pending database finalization
+  AUTH_CREATED
+  /// Fully linked, activated and finalized in PostgreSQL
+  COMPLETED
+  /// Transaction failed or was interrupted; requires reconciliation
+  RECONCILIATION_REQUIRED
+  /// Identity linked to an unexpected or conflicting HRMS user; requires manual investigation
+  AMBIGUOUS_CONFLICT
+  /// Cleaned up or superseded safely
+  CLEANED_UP
+}
+
+/// Durable audit and recovery record tracking cross-system identity provisioning.
+/// Prevents cross-system deletion races between Supabase Auth and PostgreSQL.
+/// Uses onDelete: SetNull to prevent cascading deletion from destroying durable operational history.
+model IdentityProvisioningOperation {
+  id           String                      @id @default(uuid()) @db.Uuid
+  inviteId     String?                     @db.Uuid
+  userId       String?                     @db.Uuid
+  claimToken   String?                     @db.Uuid
+  authUserId   String?                     @db.Uuid
+  status       ProvisioningOperationStatus @default(PENDING)
+  errorDetails String?                     @db.Text
+  createdAt    DateTime                    @default(now())
+  updatedAt    DateTime                    @updatedAt
+
+  invite EmployeeInvite? @relation(fields: [inviteId], references: [id], onDelete: SetNull)
+  user   User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([inviteId, status])
+  @@index([authUserId])
+  @@map("identity_provisioning_operations")
 }
 
 // --------------------------------------------------------- action requests

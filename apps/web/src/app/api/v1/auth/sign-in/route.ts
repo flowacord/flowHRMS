@@ -103,13 +103,11 @@ export async function POST(req: NextRequest) {
           let realProfile: any = null;
           try {
             const db = getDb();
-            const dbUser = await db.user.findFirst({
-              where: {
-                OR: [
-                  { email: { equals: email, mode: "insensitive" } },
-                  { authUserId: data.user.id },
-                ],
-              },
+            // Authoritative lookup: immutable Supabase Auth user ID only.
+            // Email matching does NOT prove entitlement to claim an HRMS account.
+            // Unlinked invited users must accept their single-use expiring invitation link.
+            const dbUser = await db.user.findUnique({
+              where: { authUserId: data.user.id },
               include: {
                 memberships: {
                   include: { tenant: true, role: true },
@@ -118,8 +116,20 @@ export async function POST(req: NextRequest) {
               },
             });
 
+            if (!dbUser || dbUser.status !== "ACTIVE") {
+              return NextResponse.json(
+                {
+                  ok: false,
+                  code: "ACCOUNT_NOT_PROVISIONED",
+                  error:
+                    "Account is not provisioned or active in any workspace. If you received an invitation, please accept your invitation link first.",
+                },
+                { status: 403 }
+              );
+            }
+
             const activeMembership =
-              dbUser?.memberships?.find((m) => m.status === "ACTIVE") || dbUser?.memberships?.[0];
+              dbUser.memberships?.find((m) => m.status === "ACTIVE") || dbUser.memberships?.[0];
 
             if (!activeMembership?.tenant) {
               return NextResponse.json(

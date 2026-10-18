@@ -41,21 +41,9 @@ async function resolveCallerUser() {
   if (!authUser) return null;
 
   const db = getDb();
-  let dbUser = await db.user.findUnique({
+  const dbUser = await db.user.findUnique({
     where: { authUserId: authUser.id },
   });
-
-  if (!dbUser && authUser.email) {
-    dbUser = await db.user.findFirst({
-      where: { email: { equals: authUser.email, mode: "insensitive" } },
-    });
-    if (dbUser && !dbUser.authUserId) {
-      dbUser = await db.user.update({
-        where: { id: dbUser.id },
-        data: { authUserId: authUser.id },
-      });
-    }
-  }
 
   if (!dbUser || dbUser.status !== "ACTIVE") return null;
   return { dbUser, authUser };

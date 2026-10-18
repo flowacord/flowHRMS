@@ -105,12 +105,21 @@ export async function resolveApiAuth(
   // Test environment bypass: allow test-token:<userIdOrEmail> for fast, deterministic unit/integration testing
   if (process.env.NODE_ENV === "test" && bearerToken && bearerToken.startsWith("test-token:")) {
     const ident = bearerToken.replace("test-token:", "");
+    let u: any = null;
     if (isUuid(ident)) {
-      const u = await db.user.findUnique({ where: { id: ident } });
-      if (u) authUser = { id: u.authUserId || u.id, email: u.email };
+      u = await db.user.findUnique({ where: { id: ident } });
     } else {
-      const u = await db.user.findFirst({ where: { email: { equals: ident, mode: "insensitive" } } });
-      if (u) authUser = { id: u.authUserId || u.id, email: u.email };
+      u = await db.user.findFirst({ where: { email: { equals: ident, mode: "insensitive" } } });
+    }
+    if (u) {
+      if (!u.authUserId) {
+        await db.user.update({
+          where: { id: u.id },
+          data: { authUserId: u.id },
+        }).catch(() => null);
+        u.authUserId = u.id;
+      }
+      authUser = { id: u.authUserId || u.id, email: u.email };
     }
   }
 
@@ -152,14 +161,10 @@ export async function resolveApiAuth(
     };
   }
 
-  // 2. Resolve User Record in DB
-  const dbUser = await db.user.findFirst({
-    where: {
-      OR: [
-        { authUserId: authUser.id },
-        ...(authUser.email ? [{ email: { equals: authUser.email, mode: "insensitive" as const } }] : []),
-      ],
-    },
+  // 2. Resolve User Record in DB by immutable, authoritative Supabase Auth ID
+  // Never fall back to email or silently link identities on regular API requests.
+  const dbUser = await db.user.findUnique({
+    where: { authUserId: authUser.id },
   });
 
   if (!dbUser || dbUser.status !== "ACTIVE") {
@@ -169,14 +174,6 @@ export async function resolveApiAuth(
       code: "USER_INACTIVE",
       error: "User account inactive, suspended, or not found.",
     };
-  }
-
-  // Link authUserId if missing
-  if (!dbUser.authUserId && authUser.id) {
-    await db.user.update({
-      where: { id: dbUser.id },
-      data: { authUserId: authUser.id },
-    }).catch(() => null);
   }
 
   // 3. Resolve Tenant & Membership

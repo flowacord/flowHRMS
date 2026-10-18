@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { randomUUID } from "crypto";
 import { cookies } from "next/headers";
 import { getDb } from "@/lib/db";
 import { recordSystemAuditEvent } from "@/lib/audit";
@@ -8,7 +9,7 @@ import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { ACTIVE_TENANT_COOKIE } from "@/lib/auth/session";
 import { hashInviteToken } from "./token";
-import { isInviteRedeemable } from "./policy";
+import { isInviteRedeemable, normaliseEmail } from "./policy";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
 import { choicesFor, requiredNoticeKeys, type PurposeChoice } from "@/lib/consent/chain";
 import { consentStandings, recordConsents, requestMeta } from "@/lib/consent/record";
@@ -16,21 +17,29 @@ import { consentStandings, recordConsents, requestMeta } from "@/lib/consent/rec
 /**
  * Accepting an invitation.
  *
- * Called by someone who is NOT signed in. The token is the only credential,
- * so it is treated like one:
+ * Called by someone accepting an invitation. The token is the secret credential:
  *
- * - Looked up by hash. The raw token never reaches the database.
+ * - Looked up by SHA-256 hash. The raw token never reaches the database.
  * - Every failure returns the SAME shape and reveals nothing about whether
  *   a token exists — a wrong token and an expired token are both "this
- *   link doesn't work", so the page cannot be used to probe for live
- *   invitations.
- * - Single use. Acceptance is a transaction that flips the invitation, the
- *   user and the membership together; a replayed request finds it already
- *   ACCEPTED and is refused.
+ *   link doesn't work", so the page cannot be used to probe for live invitations.
+ * - Single use and lease-fenced. Acceptance uses an interactive PostgreSQL transaction
+ *   guarded by a unique claimToken to prevent split-brain worker races.
+ * - Recipient-bound: The acceptance target email is bound to the immutable sentToEmail.
+ *   Missing or mismatched recipients fail closed.
+ * - Revalidated preconditions: The interactive transaction strictly revalidates that
+ *   the membership and user are NOT deactivated, and that the invite is not revoked.
+ * - Durable provisioning tracking: Cross-system operations between Supabase Auth and
+ *   PostgreSQL are tracked via IdentityProvisioningOperation. We do not delete
+ *   identities directly in the request error handler; failed operations are flagged
+ *   for durable reconciliation.
+ * - Existing identity protection: If an account already exists in Supabase,
+ *   its password is NEVER overwritten. The user must authenticate with their
+ *   verified existing account to accept and link.
  *
  * The audit event is recorded as SYSTEM: the acting party is the invitee,
- * who has no session yet, and attributing it to the admin who sent the
- * invitation would be a lie about who did what (Constitution §3).
+ * who has no session yet (or a newly established session), and attributing it
+ * to the admin who sent the invitation would be incorrect.
  */
 
 export interface InvitePreview {
@@ -84,7 +93,7 @@ export async function previewInviteAction(token: string): Promise<InvitePreview>
   );
   if (!redeemable.ok) return { ok: false, reason: redeemable.reason };
 
-  if (invite.membership.status === "DEACTIVATED") {
+  if (invite.membership.status === "DEACTIVATED" || invite.membership.user.status === "DEACTIVATED") {
     return {
       ok: false,
       reason:
@@ -92,11 +101,31 @@ export async function previewInviteAction(token: string): Promise<InvitePreview>
     };
   }
 
+  // Verify recipient binding: sentToEmail must be present and match current profile email
+  if (!invite.sentToEmail || !invite.sentToEmail.trim()) {
+    return {
+      ok: false,
+      reason:
+        "This invitation has no recorded recipient email. Ask your admin to reissue the invitation.",
+    };
+  }
+
+  if (
+    !invite.membership.user.email ||
+    normaliseEmail(invite.sentToEmail) !== normaliseEmail(invite.membership.user.email)
+  ) {
+    return {
+      ok: false,
+      reason:
+        "This invitation link does not match the employee's current email. Ask your admin to send a new one.",
+    };
+  }
+
   return {
     ok: true,
     companyName: invite.tenant.name,
     employeeName: invite.membership.user.displayName,
-    email: invite.membership.user.email ?? undefined,
+    email: invite.sentToEmail,
     consentKeys: await outstandingFor(invite.membership.role.key, invite.membership.userId),
   };
 }
@@ -105,8 +134,8 @@ const acceptSchema = z.object({
   token: z.string().min(20),
   password: z
     .string()
-    .min(8, "Use at least 8 characters.")
-    .max(200, "That password is too long."),
+    .max(200, "That password is too long.")
+    .optional(),
   /** Purpose keys ticked per notice shown on the page. */
   consents: z.record(z.string(), z.array(z.string()).max(10)).optional(),
 });
@@ -115,8 +144,14 @@ export type AcceptResult =
   | { ok: true; redirectTo: string }
   | { ok: false; error: string };
 
+export interface AcceptInviteOptions {
+  /** Test seam to deterministically trigger transitions right before the final transaction */
+  beforeTransaction?: () => Promise<void>;
+}
+
 export async function acceptInviteAction(
   input: z.input<typeof acceptSchema>,
+  options?: AcceptInviteOptions,
 ): Promise<AcceptResult> {
   const parsed = acceptSchema.safeParse(input);
   if (!parsed.success) {
@@ -132,16 +167,36 @@ export async function acceptInviteAction(
   );
   if (!redeemable.ok) return { ok: false, error: redeemable.reason };
 
-  if (invite.membership.status === "DEACTIVATED") {
+  if (
+    invite.membership.status === "DEACTIVATED" ||
+    invite.membership.status === "SUSPENDED" ||
+    invite.membership.user.status === "DEACTIVATED" ||
+    invite.membership.user.status === "SUSPENDED"
+  ) {
     return { ok: false, error: "This account has been closed. Speak to your admin." };
   }
 
-  const email = invite.membership.user.email;
-  if (!email) {
+  // 1. Recipient Binding: Acceptance is strictly bound to the immutable sentToEmail
+  if (!invite.sentToEmail || !invite.sentToEmail.trim()) {
     return {
       ok: false,
       error:
-        "This account has no email address, so a password can't be set. Ask your admin to add one.",
+        "This invitation has no recorded recipient email. Ask your admin to reissue the invitation.",
+    };
+  }
+
+  const targetEmail = normaliseEmail(invite.sentToEmail);
+
+  // If the profile email was changed after the invite was issued or is missing, reject the old invite!
+  if (
+    !invite.membership.user.email ||
+    !invite.membership.user.email.trim() ||
+    targetEmail !== normaliseEmail(invite.membership.user.email)
+  ) {
+    return {
+      ok: false,
+      error:
+        "This invitation was sent to a different email address than the current employee profile. Ask your admin to issue a new invitation.",
     };
   }
 
@@ -163,106 +218,523 @@ export async function acceptInviteAction(
   const admin = getSupabaseAdmin();
   if (!admin) return { ok: false, error: ADMIN_KEY_MISSING };
 
-  // The token proved they control the invitation, so we set the password on
-  // their behalf. FlowHRMS writes a password in two places — here, and in
-  // src/lib/account/actions.ts where the person proves the current one
-  // first — and never sees an existing one.
-  let authUserId = invite.membership.user.authUserId;
-
-  if (authUserId) {
-    const updated = await admin.auth.admin.updateUserById(authUserId, {
-      password: parsed.data.password,
-      email_confirm: true,
-    });
-    if (updated.error) {
-      return {
-        ok: false,
-        error: `The password couldn't be saved: ${updated.error.message}`,
-      };
-    }
-  } else {
-    // No sign-in account yet. This happens to anyone invited before the
-    // Supabase secret key was configured — the employee record was created,
-    // the invitation was not able to make an account. Rather than send them
-    // back to an admin, create it now: the token is the same proof of
-    // control it would have been at invite time.
-    const created = await admin.auth.admin.createUser({
-      email,
-      email_confirm: true,
-      password: parsed.data.password,
-    });
-    if (created.error) {
-      const msg = created.error.message.toLowerCase();
-      if (/already|registered|exists/i.test(msg)) {
-        const { data: listData } = await admin.auth.admin.listUsers();
-        const found = listData?.users?.find(
-          (u) => u.email?.toLowerCase() === email.toLowerCase()
-        );
-        if (found) {
-          authUserId = found.id;
-          await admin.auth.admin.updateUserById(authUserId, {
-            password: parsed.data.password,
-            email_confirm: true,
-          });
-          await getDb().user.update({
-            where: { id: invite.membership.userId },
-            data: { authUserId },
-          });
-        } else {
-          return {
-            ok: false,
-            error: "An existing account was detected. Please sign in to link your workspace.",
-          };
-        }
-      } else {
-        return {
-          ok: false,
-          error: `Your sign-in couldn't be set up: ${created.error?.message ?? "unknown error"}. Ask your admin to send the invitation again.`,
-        };
-      }
-    } else if (created.data.user) {
-      authUserId = created.data.user.id;
-      await getDb().user.update({
-        where: { id: invite.membership.userId },
-        data: { authUserId },
-      });
-    }
-  }
-
   const db = getDb();
-  const now = new Date();
+  const claimTime = new Date();
 
-  // Guarded by the status check inside the transaction: two tabs racing
-  // produce one acceptance, not two.
+  // 2. Concurrency Control: Lease fencing using a unique claimToken.
+  // Guard against concurrent claims: atomically lease the invitation into PROCESSING state.
+  // Requires: status = PENDING (or stale PROCESSING past 2-min lease), AND expiresAt > claimTime.
+  const claimToken = randomUUID();
+  const leaseExpiry = new Date(Date.now() - 120_000); // 2 minute crash recovery lease
+
   const claimed = await db.employeeInvite.updateMany({
-    where: { id: invite.id, status: "PENDING" },
-    data: { status: "ACCEPTED", acceptedAt: now },
+    where: {
+      id: invite.id,
+      expiresAt: { gt: claimTime },
+      OR: [
+        { status: "PENDING" },
+        { status: "PROCESSING", claimedAt: { lt: leaseExpiry } },
+      ],
+    },
+    data: {
+      status: "PROCESSING",
+      claimToken,
+      claimedAt: claimTime,
+    },
   });
+
   if (claimed.count === 0) {
     return { ok: false, error: DEAD_LINK };
   }
 
-  await db.$transaction([
-    db.user.update({
-      where: { id: invite.membership.userId },
-      data: { status: "ACTIVE" },
-    }),
-    db.tenantMembership.update({
-      where: { id: invite.membershipId },
-      data: { status: "ACTIVE" },
-    }),
-    // The chase tile for this invitation, if one was raised, is done.
-    db.actionRequest.updateMany({
-      where: {
-        tenantId: invite.tenantId,
-        subjectType: "employee_invite",
-        subjectId: invite.membershipId,
-        status: { in: ["PENDING", "SNOOZED"] },
-      },
-      data: { status: "RESOLVED", resolvedAt: now, resolution: "accepted" },
-    }),
-  ]);
+  // Rollback helper is strictly fenced by claimToken: Worker A cannot undo Worker B's lease!
+  const rollbackInviteClaim = async () => {
+    try {
+      const res = await db.employeeInvite.updateMany({
+        where: {
+          id: invite.id,
+          status: "PROCESSING",
+          claimToken,
+        },
+        data: {
+          status: "PENDING",
+          claimToken: null,
+          claimedAt: null,
+        },
+      });
+      if (res.count === 0) {
+        console.warn(`[INVITE_ROLLBACK_WARN] Invite ${invite.id} could not be reverted; claimToken lease was no longer owned.`);
+      }
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(`[INVITE_ROLLBACK_FAILURE] Failed to rollback invite ${invite.id} claim:`, errMsg);
+    }
+  };
 
+  // 3. Record Durable Provisioning Intent
+  const operationId = randomUUID();
+  try {
+    await db.identityProvisioningOperation.create({
+      data: {
+        id: operationId,
+        inviteId: invite.id,
+        userId: invite.membership.userId,
+        claimToken,
+        status: "PENDING",
+      },
+    });
+  } catch {
+    await rollbackInviteClaim();
+    return { ok: false, error: "Could not initialize provisioning operation. Please try again." };
+  }
+
+  // 4. Identity Resolution & Existing-Account Protection:
+  // Check if caller is authenticated with an existing Supabase session.
+  const supabase = await createSupabaseServerClient();
+  const sessionUser = (await supabase?.auth.getUser().catch(() => null))?.data?.user;
+
+  let authUserId = invite.membership.user.authUserId;
+  let isNewlyCreatedAuthUser = false;
+
+  try {
+    if (authUserId) {
+      // SECURITY: If the employee already has an authUserId, DO NOT update or reset their password!
+      // Require the employee to be authenticated with that exact Supabase identity.
+      if (!sessionUser || sessionUser.id !== authUserId) {
+        await rollbackInviteClaim();
+        return {
+          ok: false,
+          error: "An account for this employee already exists. Please sign in to accept this workspace invitation.",
+        };
+      }
+      // Verify email confirmation on the existing session
+      const isEmailConfirmed = Boolean(
+        sessionUser.email_confirmed_at || (sessionUser as { confirmed_at?: string }).confirmed_at
+      );
+      if (!isEmailConfirmed) {
+        await rollbackInviteClaim();
+        return {
+          ok: false,
+          error: "Your email address has not been verified yet. Please verify your email before accepting this invitation.",
+        };
+      }
+      // User is verified and already authenticated; password remains untouched.
+    } else if (sessionUser && normaliseEmail(sessionUser.email ?? "") === targetEmail) {
+      // The employee record is unlinked, but caller has an active authenticated session
+      // matching the invited email. Explicitly verify email confirmation!
+      const isEmailConfirmed = Boolean(
+        sessionUser.email_confirmed_at || (sessionUser as { confirmed_at?: string }).confirmed_at
+      );
+      if (!isEmailConfirmed) {
+        await rollbackInviteClaim();
+        return {
+          ok: false,
+          error: "Your email address has not been verified yet. Please verify your email before accepting this invitation.",
+        };
+      }
+      // Link to this verified identity without modifying credentials.
+      authUserId = sessionUser.id;
+    } else {
+      // New account creation flow. A password must be provided.
+      if (!parsed.data.password || parsed.data.password.length < 8) {
+        await rollbackInviteClaim();
+        return { ok: false, error: "Use at least 8 characters for your password." };
+      }
+
+      const created = await admin.auth.admin.createUser({
+        email: targetEmail,
+        email_confirm: true,
+        password: parsed.data.password,
+      });
+
+      if (created.error) {
+        const msg = created.error.message.toLowerCase();
+        await rollbackInviteClaim();
+        try {
+          await db.identityProvisioningOperation.updateMany({
+            where: {
+              id: operationId,
+              status: { in: ["PENDING", "AUTH_CREATED"] },
+            },
+            data: {
+              status: "RECONCILIATION_REQUIRED",
+              errorDetails: created.error.message,
+            },
+          });
+        } catch {
+          console.error(
+            `[AUTH_SETUP_RECOVERY_PERSISTENCE_FAILED] Failed to record error for operation ${operationId}.`
+          );
+        }
+
+        if (/already|registered|exists/i.test(msg)) {
+          // If the user identity already exists in Supabase, DO NOT silently overwrite their password.
+          // Require them to sign in or use an authenticated session.
+          return {
+            ok: false,
+            error: "An account with this email address already exists. Please sign in to link your workspace to your existing account.",
+          };
+        } else {
+          return {
+            ok: false,
+            error: `Your sign-in couldn't be set up: ${created.error?.message ?? "unknown error"}. Ask your admin to send the invitation again.`,
+          };
+        }
+      } else if (created.data.user) {
+        authUserId = created.data.user.id;
+        isNewlyCreatedAuthUser = true;
+
+        // Durable tracking: record that Auth identity was created
+        try {
+          await db.identityProvisioningOperation.updateMany({
+            where: {
+              id: operationId,
+              status: { in: ["PENDING", "AUTH_CREATED"] },
+            },
+            data: { authUserId, status: "AUTH_CREATED" },
+          });
+        } catch {
+          console.error(
+            `[AUTH_SETUP_RECOVERY_PERSISTENCE_FAILED] Failed to record AUTH_CREATED for operation ${operationId}.`
+          );
+        }
+      }
+    }
+
+    // Persist known authUserId onto identityProvisioningOperation before the transaction
+    if (authUserId) {
+      try {
+        await db.identityProvisioningOperation.updateMany({
+          where: {
+            id: operationId,
+            status: { in: ["PENDING", "AUTH_CREATED"] },
+          },
+          data: {
+            authUserId,
+            status: isNewlyCreatedAuthUser ? "AUTH_CREATED" : "PENDING",
+          },
+        });
+      } catch {
+        console.error(
+          `[AUTH_SETUP_RECOVERY_PERSISTENCE_FAILED] Failed to persist authUserId for operation ${operationId}.`
+        );
+      }
+    }
+  } catch (authErr: unknown) {
+    await rollbackInviteClaim();
+    const authErrMsg = authErr instanceof Error ? authErr.message : "Authentication setup failed";
+    try {
+      await db.identityProvisioningOperation.updateMany({
+        where: {
+          id: operationId,
+          status: { in: ["PENDING", "AUTH_CREATED"] },
+        },
+        data: {
+          status: "RECONCILIATION_REQUIRED",
+          ...(authUserId ? { authUserId } : {}),
+          errorDetails: authErrMsg,
+        },
+      });
+    } catch {
+      console.error(
+        `[AUTH_SETUP_RECOVERY_PERSISTENCE_FAILED] Failed to record RECONCILIATION_REQUIRED for operation ${operationId}.`
+      );
+    }
+    return { ok: false, error: authErrMsg };
+  }
+
+  if (!authUserId) {
+    await rollbackInviteClaim();
+    return { ok: false, error: "Identity resolution failed. Please try again." };
+  }
+
+  if (options?.beforeTransaction) {
+    await options.beforeTransaction();
+  }
+
+  // 5. Interactive Transaction: Atomically verify lease ownership, revalidate membership
+  // and user active eligibility, enforce identity-linking preconditions, activate user & membership,
+  // update provisioning operation, and finalize invite.
+  let acceptedAt: Date = new Date();
+  try {
+    await db.$transaction(async (tx) => {
+      const txNow = new Date();
+
+      // 5a. Verify lease ownership with the unique claimToken and check revocation
+      const currentInvite = await tx.employeeInvite.findUnique({
+        where: { id: invite.id },
+      });
+
+      if (
+        !currentInvite ||
+        currentInvite.status !== "PROCESSING" ||
+        currentInvite.claimToken !== claimToken
+      ) {
+        throw new Error("LEASE_LOST: Invitation lease expired or was reclaimed by another worker.");
+      }
+
+      if (currentInvite.revokedAt !== null) {
+        throw new Error("INVITE_REVOKED: This invitation has been revoked.");
+      }
+
+      // 4. Recheck expiry in the final transaction using a fresh timestamp
+      if (currentInvite.expiresAt <= txNow) {
+        throw new Error("INVITE_EXPIRED: Invitation has expired.");
+      }
+
+      if (
+        currentInvite.tenantId !== invite.tenantId ||
+        currentInvite.membershipId !== invite.membershipId
+      ) {
+        throw new Error("INVITE_CORRUPTED: Invitation metadata does not match current membership/tenant.");
+      }
+
+      // 1. Fail-closed recipient validation inside the final transaction
+      // Reject currentInvite.sentToEmail when it is null, empty, or whitespace-only
+      if (!currentInvite.sentToEmail || !currentInvite.sentToEmail.trim()) {
+        throw new Error("RECIPIENT_MISSING: Invitation has no valid recipient recorded.");
+      }
+
+      if (normaliseEmail(currentInvite.sentToEmail) !== targetEmail) {
+        throw new Error("RECIPIENT_MISMATCH: Invitation recipient mismatch.");
+      }
+
+      // 5b. Revalidate CURRENT membership status inside transaction (prevent deactivation races)
+      const currentMembership = await tx.tenantMembership.findUnique({
+        where: { id: invite.membershipId },
+      });
+
+      if (!currentMembership) {
+        throw new Error("MEMBERSHIP_NOT_FOUND: Membership record not found.");
+      }
+
+      // 3. Prevent unintended reactivation: reject ineligible membership statuses
+      if (currentMembership.status === "DEACTIVATED") {
+        throw new Error("MEMBERSHIP_DEACTIVATED: This membership has been deactivated.");
+      }
+      if (currentMembership.status === "SUSPENDED") {
+        throw new Error("MEMBERSHIP_SUSPENDED: This membership has been suspended.");
+      }
+      if (currentMembership.status !== "INVITED" && currentMembership.status !== "ACTIVE") {
+        throw new Error("MEMBERSHIP_INELIGIBLE: Membership is not eligible for acceptance.");
+      }
+
+      // 5c. Revalidate CURRENT user status & email inside transaction
+      const currentUser = await tx.user.findUnique({
+        where: { id: invite.membership.userId },
+      });
+
+      if (!currentUser) {
+        throw new Error("USER_NOT_FOUND: Invited user record not found.");
+      }
+
+      if (currentMembership.tenantId !== currentInvite.tenantId || currentMembership.userId !== currentUser.id) {
+        throw new Error("MEMBERSHIP_TENANT_MISMATCH: Membership does not belong to the invitation tenant or intended user.");
+      }
+
+      // 3. Prevent unintended reactivation: reject ineligible user statuses
+      if (currentUser.status === "DEACTIVATED") {
+        throw new Error("USER_DEACTIVATED: This user account has been deactivated.");
+      }
+      if (currentUser.status === "SUSPENDED") {
+        throw new Error("USER_SUSPENDED: This user account has been suspended.");
+      }
+      if (currentUser.status !== "INVITED" && currentUser.status !== "ACTIVE") {
+        throw new Error("USER_INELIGIBLE: User account is not eligible for acceptance.");
+      }
+
+      // 2. Fail-closed user-email validation
+      // Reject currentUser.email when it is null, empty, or whitespace-only
+      if (!currentUser.email || !currentUser.email.trim()) {
+        throw new Error("USER_EMAIL_MISSING: User record has no valid email address.");
+      }
+
+      if (normaliseEmail(currentUser.email) !== targetEmail) {
+        throw new Error("USER_EMAIL_CHANGED: Employee email was modified after invitation was issued.");
+      }
+
+      // Enforce identity-linking preconditions on user:
+      // Must not overwrite a conflicting authUserId assigned to another identity.
+      if (currentUser.authUserId && currentUser.authUserId !== authUserId) {
+        throw new Error(
+          `IDENTITY_CONFLICT: User ${currentUser.id} is already linked to authUserId ${currentUser.authUserId}; refusing to overwrite with ${authUserId}.`
+        );
+      }
+
+      // Also ensure this authUserId is not already bound to a DIFFERENT user record
+      const conflictingUser = await tx.user.findFirst({
+        where: {
+          authUserId,
+          id: { not: currentUser.id },
+        },
+      });
+
+      if (conflictingUser) {
+        throw new Error(
+          `IDENTITY_CONFLICT: authUserId ${authUserId} is already bound to user ${conflictingUser.id}.`
+        );
+      }
+
+      // 5d. Perform conditional atomic linking
+      // Closure condition: two independent operations attempting to link different Auth identities
+      // to the same HRMS user cannot overwrite one another.
+      // Do not reactivate a suspended or deactivated account; status must be INVITED or ACTIVE.
+      const linkResult = await tx.user.updateMany({
+        where: {
+          id: currentUser.id,
+          status: { in: ["INVITED", "ACTIVE"] },
+          OR: [
+            { authUserId: null },
+            { authUserId },
+          ],
+        },
+        data: {
+          authUserId,
+          status: "ACTIVE",
+        },
+      });
+
+      if (linkResult.count !== 1) {
+        throw new Error(
+          "IDENTITY_CONFLICT: User was linked by another operation or account status is ineligible."
+        );
+      }
+
+      // Conditional activation: only activate if membership has not been deactivated or suspended concurrently
+      const membershipActivation = await tx.tenantMembership.updateMany({
+        where: {
+          id: invite.membershipId,
+          status: { in: ["INVITED", "ACTIVE"] },
+        },
+        data: { status: "ACTIVE" },
+      });
+
+      if (membershipActivation.count === 0) {
+        throw new Error("MEMBERSHIP_INELIGIBLE: Membership was deactivated or suspended concurrently.");
+      }
+
+      // Conditional finalization: ensure claimToken matches AND invitation has not expired
+      const finalizedInvite = await tx.employeeInvite.updateMany({
+        where: {
+          id: invite.id,
+          status: "PROCESSING",
+          claimToken,
+          expiresAt: { gt: txNow },
+        },
+        data: {
+          status: "ACCEPTED",
+          acceptedAt: txNow,
+          claimToken: null,
+        },
+      });
+
+      if (finalizedInvite.count === 0) {
+        const recheck = await tx.employeeInvite.findUnique({
+          where: { id: invite.id },
+          select: { expiresAt: true, status: true, claimToken: true },
+        });
+        if (recheck && recheck.expiresAt <= new Date()) {
+          throw new Error("INVITE_EXPIRED: Invitation expired before finalization.");
+        }
+        throw new Error("LEASE_LOST: Failed to finalize invite; claim lease lost.");
+      }
+
+      acceptedAt = txNow;
+
+      // Mark provisioning operation as completed atomically inside the final transaction
+      const opResult = await tx.identityProvisioningOperation.updateMany({
+        where: { id: operationId, status: { in: ["PENDING", "AUTH_CREATED"] } },
+        data: { status: "COMPLETED", authUserId },
+      });
+
+      if (opResult.count !== 1) {
+        throw new Error("OPERATION_STATE_CONFLICT: Provisioning operation is not in an active transition state.");
+      }
+
+      // Resolve chase request for this invite if one exists
+      await tx.actionRequest.updateMany({
+        where: {
+          tenantId: invite.tenantId,
+          subjectType: "employee_invite",
+          subjectId: invite.membershipId,
+          status: { in: ["PENDING", "SNOOZED"] },
+        },
+        data: { status: "RESOLVED", resolvedAt: txNow, resolution: "accepted" },
+      });
+    });
+  } catch (txErr: unknown) {
+    // Compensating action: revert claim if we still hold the lease
+    await rollbackInviteClaim();
+
+    const message = txErr instanceof Error ? txErr.message : String(txErr ?? "");
+
+    // Durable reconciliation tracking: record operation failure.
+    // Invariant: Never set COMPLETED from the transaction's error handler!
+    // A failed transaction must ALWAYS remain in RECONCILIATION_REQUIRED.
+    if (operationId) {
+      await db.identityProvisioningOperation.updateMany({
+        where: {
+          id: operationId,
+          status: { in: ["PENDING", "AUTH_CREATED"] },
+        },
+        data: {
+          status: "RECONCILIATION_REQUIRED",
+          authUserId: authUserId ?? undefined,
+          errorDetails: message || "Transaction aborted",
+        },
+      }).catch((err: unknown) => {
+        console.error(`[PROVISIONING_TRACKING_FAILURE] Failed to record RECONCILIATION_REQUIRED for operation ${operationId}:`, err instanceof Error ? err.message : err);
+      });
+
+      console.warn(
+        `[INVITE_PROVISIONING_FAILED] Operation ${operationId} (invite: ${invite.id}, authUserId: ${authUserId}) retained in RECONCILIATION_REQUIRED. Reason: ${message || "unknown"}`
+      );
+    }
+    if (message.includes("LEASE_LOST") || message.includes("INVITE_EXPIRED")) {
+      return { ok: false, error: DEAD_LINK };
+    }
+    if (message.includes("INVITE_REVOKED")) {
+      return {
+        ok: false,
+        error: "This invitation was withdrawn. Ask your admin to send a new one.",
+      };
+    }
+    if (
+      message.includes("MEMBERSHIP_DEACTIVATED") ||
+      message.includes("USER_DEACTIVATED") ||
+      message.includes("MEMBERSHIP_SUSPENDED") ||
+      message.includes("USER_SUSPENDED") ||
+      message.includes("MEMBERSHIP_INELIGIBLE") ||
+      message.includes("USER_INELIGIBLE")
+    ) {
+      return {
+        ok: false,
+        error: "This account has been closed. Speak to your admin.",
+      };
+    }
+    if (message.includes("IDENTITY_CONFLICT")) {
+      return {
+        ok: false,
+        error: "Account linking conflict detected. Please contact your administrator.",
+      };
+    }
+    if (
+      message.includes("RECIPIENT_MISMATCH") ||
+      message.includes("RECIPIENT_MISSING") ||
+      message.includes("USER_EMAIL_CHANGED") ||
+      message.includes("USER_EMAIL_MISSING") ||
+      message.includes("MEMBERSHIP_TENANT_MISMATCH") ||
+      message.includes("INVITE_CORRUPTED")
+    ) {
+      return {
+        ok: false,
+        error: "The employee profile was modified while this invitation was pending. Ask your admin for a new invitation.",
+      };
+    }
+    return { ok: false, error: "Database error during activation. Please try again." };
+  }
+
+  // 6. Record consent choices if any
   if (consentChoices.length > 0) {
     const meta = await requestMeta();
     await recordConsents(
@@ -272,7 +744,7 @@ export async function acceptInviteAction(
         action: "GRANTED" as const,
         purposes: choices,
         userId: invite.membership.userId,
-        email,
+        email: targetEmail,
         tenantId: invite.tenantId,
         tenantName: invite.tenant.name,
         method: "checkbox+submit:/invite",
@@ -287,24 +759,24 @@ export async function acceptInviteAction(
     entityType: "membership",
     entityId: invite.membershipId,
     metadata: {
-      email,
+      email: targetEmail,
       role: invite.membership.role.name,
       invitedAt: invite.createdAt.toISOString(),
-      acceptedAt: now.toISOString(),
+      acceptedAt: acceptedAt.toISOString(),
     },
   });
 
-  // Sign them in with the password they just chose, so onboarding ends on
-  // their own screen rather than at another form.
-  const supabase = await createSupabaseServerClient();
-  if (supabase) {
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password: parsed.data.password,
-    });
-    if (error) {
-      // The password IS set; only the automatic sign-in failed.
-      return { ok: true, redirectTo: "/sign-in?joined=1" };
+  // 7. Automatic sign-in if password was provided and not already signed in
+  if (!sessionUser && parsed.data.password) {
+    const supabaseClient = await createSupabaseServerClient();
+    if (supabaseClient) {
+      const { error } = await supabaseClient.auth.signInWithPassword({
+        email: targetEmail,
+        password: parsed.data.password,
+      });
+      if (error) {
+        return { ok: true, redirectTo: "/sign-in?joined=1" };
+      }
     }
   }
 
