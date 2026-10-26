@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import type { PayslipComponentLine } from "@/lib/payroll/engine";
 import { resolveApiAuth, isUuid } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    // Same gate as the web's payslip pages: module on; anyone else's needs
+    // payroll.view (lib/payroll/payslip.ts loadPayslip).
+    const auth = await resolveApiAuth(req, { module: "PAYROLL" });
     if (!auth.ok) {
       return new NextResponse(auth.error, { status: auth.status });
     }
@@ -22,7 +24,7 @@ export async function GET(req: NextRequest) {
     const line = await db.payrollLine.findFirst({
       where: {
         id: slipId,
-        tenantId: auth.membership.tenantId,
+        tenantId: auth.session.tenant.id,
       },
       include: {
         run: true,
@@ -44,10 +46,7 @@ export async function GET(req: NextRequest) {
     // 1. Employees can ONLY download their own payslip
     // 2. Administrators / HR with payroll.view can download any employee's payslip in this tenant
     const isSelf = line.membershipId === auth.membership.id;
-    const isPrivileged =
-      auth.isOwner ||
-      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key) ||
-      auth.membership.permissions.has("payroll.view");
+    const isPrivileged = auth.session.permissions.has("payroll.view");
 
     if (!isSelf && !isPrivileged) {
       return new NextResponse(
@@ -67,8 +66,8 @@ export async function GET(req: NextRequest) {
     const empCode = line.membership.employeeCode || "N/A";
     const company = line.membership.tenant.name;
 
-    const earnings = (line.earnings as any[]) || [];
-    const deductions = (line.deductions as any[]) || [];
+    const earnings = (line.earnings as PayslipComponentLine[] | null) || [];
+    const deductions = (line.deductions as PayslipComponentLine[] | null) || [];
 
     const textContent = `
 ================================================================================
@@ -127,7 +126,8 @@ Amounts are rounded to whole rupees (half-up).
         "Content-Disposition": `attachment; filename="Payslip_${monthName.replace(/\s+/g, "_")}_${empCode}.txt"`,
       },
     });
-  } catch (err: any) {
-    return new NextResponse(err?.message || "Internal error", { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/payslips/download]", err);
+    return new NextResponse("Couldn't prepare this payslip. Try again.", { status: 500 });
   }
 }

@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import type { ModuleKey } from "@/lib/catalog";
+import type { AppSession } from "@/lib/auth/types";
+import { escapeCsvCell } from "@/lib/csv";
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import { evaluateAccess } from "@/lib/authz/flags";
+import { loadRecordScope } from "@/lib/authz/record-scope";
+import { visibleIds } from "@/lib/authz/scope";
+import { recordAuditEvent } from "@/lib/audit";
+import { workDateInTimezone } from "@/lib/attendance/policy";
 
 export const dynamic = "force-dynamic";
-
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-}
 
 function formatClockTime(date?: Date | null): string | null {
   if (!date) return null;
@@ -21,8 +26,11 @@ function formatDateIso(date?: Date | null): string {
   return new Date(date).toISOString().split("T")[0];
 }
 
-import { escapeCsvCell } from "@/lib/csv";
-import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+/** Which modules are on for this person — the daily report shows only those. */
+async function moduleSwitch(session: AppSession) {
+  const entitlements = await loadEntitlements(session.tenant.id, session.user.id);
+  return (module: ModuleKey) => evaluateAccess({ session, entitlements, module }).allowed;
+}
 
 /**
  * Mobile Reports & Exports API (GET & POST /api/v1/reports)
@@ -30,19 +38,27 @@ import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
-    if (!auth.ok) return apiAuthError(auth);
-    const tenantId = auth.tenantId;
-    const db = getDb();
     const { searchParams } = new URL(req.url);
     const type = searchParams.get("type");
     const dateParam = searchParams.get("date");
 
     if (type === "daily") {
-      let targetDate = new Date();
+      // Same guard as /admin/daily-report (app/(admin)/admin/daily-report/page.tsx).
+      const auth = await resolveApiAuth(req, { module: "DAILY_REPORTING", requiredPermission: "reports.view" });
+      if (!auth.ok) return apiAuthError(auth);
+      const session = auth.session;
+      const tenantId = session.tenant.id;
+      const db = auth.db;
+      const on = await moduleSwitch(session);
+
+      let targetDate = workDateInTimezone(new Date(), session.tenant.timezone);
       if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
         targetDate = new Date(`${dateParam}T00:00:00.000Z`);
       }
+
+      // A Manager's report covers their team and themselves (lib/authz/scope.ts).
+      const visible = visibleIds(await loadRecordScope(session), session.membership.id);
+      const inView = visible ? { membershipId: { in: visible } } : {};
 
       const dayStart = new Date(targetDate);
       dayStart.setUTCHours(0, 0, 0, 0);
@@ -53,7 +69,7 @@ export async function GET(req: NextRequest) {
       // Query live PostgreSQL tables
       const [memberships, attendanceRecords, pendingLeaves, tasks] = await Promise.all([
         db.tenantMembership.findMany({
-          where: { tenantId, status: "ACTIVE" },
+          where: { tenantId, status: "ACTIVE", ...(visible ? { id: { in: visible } } : {}) },
           include: {
             user: true,
             role: true,
@@ -63,23 +79,38 @@ export async function GET(req: NextRequest) {
           },
           orderBy: [{ user: { displayName: "asc" } }],
         }),
-        db.attendanceRecord.findMany({
-          where: {
-            tenantId,
-            workDate: { gte: dayStart, lte: dayEnd },
-          },
-          include: {
-            punches: { orderBy: { sequence: "asc" } },
-          },
-        }),
-        db.leaveRequest.findMany({
-          where: { tenantId, status: "PENDING" },
-          include: { membership: { include: { user: true } } },
-        }),
-        db.task.findMany({
-          where: { tenantId },
-          include: { assignee: { include: { user: true } } },
-        }),
+        on("ATTENDANCE")
+          ? db.attendanceRecord.findMany({
+              where: {
+                tenantId,
+                workDate: { gte: dayStart, lte: dayEnd },
+                ...inView,
+              },
+              select: {
+                membershipId: true,
+                checkInAt: true,
+                checkOutAt: true,
+                lateMinutes: true,
+                reviewStatus: true,
+              },
+            })
+          : [],
+        on("LEAVE")
+          ? db.leaveRequest.count({
+              where: { tenantId, status: "PENDING", ...inView },
+            })
+          : 0,
+        on("TASKS")
+          ? db.task.findMany({
+              where: {
+                tenantId,
+                ...(visible
+                  ? { OR: [{ assigneeId: { in: visible } }, { createdById: session.membership.id }] }
+                  : {}),
+              },
+              select: { status: true },
+            })
+          : [],
       ]);
 
       const attendanceMap = new Map(
@@ -149,7 +180,7 @@ export async function GET(req: NextRequest) {
           presentRate,
           lateCount,
           exceptionsCount,
-          leaveCount: pendingLeaves.length,
+          leaveCount: pendingLeaves,
           tasksCompleted,
           tasksOpen,
           roster,
@@ -157,41 +188,43 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Default: exports listing
+    // Default: recent exports — the same list /admin/reports shows
+    // (app/(admin)/admin/reports/page.tsx), from the activity log.
+    const auth = await resolveApiAuth(req, { module: "EMPLOYEES", requiredPermission: "reports.view" });
+    if (!auth.ok) return apiAuthError(auth);
+    const events = await auth.db.auditEvent.findMany({
+      where: { tenantId: auth.session.tenant.id, action: "report.exported" },
+      orderBy: { createdAt: "desc" },
+      take: 5,
+    });
+
     return NextResponse.json({
       ok: true,
       data: {
-        recentExports: [
-          {
-            id: "exp-01",
-            name: "Attendance_Register_September_2026.csv",
-            generatedAt: "01 Oct 2026, 10:14 AM",
-            size: "48 KB",
-            recordsCount: 60,
+        recentExports: events.map((event) => {
+          const meta = (event.metadata ?? {}) as { type?: string; filename?: string; rows?: number };
+          return {
+            id: event.id,
+            name: meta.filename ?? `${meta.type ?? "Report"}.csv`,
+            generatedAt: event.createdAt.toLocaleString("en-IN", {
+              day: "2-digit",
+              month: "short",
+              year: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: true,
+              timeZone: auth.session.tenant.timezone,
+            }),
+            size: "—",
+            recordsCount: Number(meta.rows ?? 0),
             format: "CSV",
-          },
-          {
-            id: "exp-02",
-            name: "Payroll_Disbursements_September_2026.csv",
-            generatedAt: "01 Oct 2026, 11:30 AM",
-            size: "18 KB",
-            recordsCount: 2,
-            format: "CSV",
-          },
-          {
-            id: "exp-03",
-            name: "Audit_Trail_Q3_2026.csv",
-            generatedAt: "28 Sep 2026, 04:45 PM",
-            size: "142 KB",
-            recordsCount: 310,
-            format: "CSV",
-          },
-        ],
+          };
+        }),
       },
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load reports";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/reports GET]", err);
+    return NextResponse.json({ ok: false, error: "Couldn't load reports. Try again." }, { status: 500 });
   }
 }
 
@@ -200,21 +233,54 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
-    if (!auth.ok) return apiAuthError(auth);
-    const tenantId = auth.tenantId;
-    const db = getDb();
     const body = await req.json().catch(() => ({}));
-    const { action, reportType, dateRange } = body;
+    const { action, reportType } = body ?? {};
 
     if (action === "share-daily") {
+      const auth = await resolveApiAuth(req, { module: "DAILY_REPORTING", requiredPermission: "reports.view" });
+      if (!auth.ok) return apiAuthError(auth);
       return NextResponse.json({
         ok: true,
         message: "Daily Pulse summary prepared for dispatch.",
       });
     }
 
-    const typeKey = (reportType || "attendance").toLowerCase();
+    const typeKey = String(reportType || "attendance").toLowerCase();
+    const kind = typeKey.includes("attend")
+      ? "attendance"
+      : typeKey.includes("employ") || typeKey.includes("staff")
+        ? "employees"
+        : typeKey.includes("leave")
+          ? "leave"
+          : typeKey.includes("task")
+            ? "tasks"
+            : "other";
+    const moduleForKind: Record<typeof kind, ModuleKey> = {
+      attendance: "ATTENDANCE",
+      employees: "EMPLOYEES",
+      leave: "LEAVE",
+      tasks: "TASKS",
+      other: "EMPLOYEES",
+    };
+
+    // Exporting is sensitive: reports.export in the report's own module, as
+    // the web's exportReportAction (lib/reports/actions.ts).
+    const auth = await resolveApiAuth(req, { module: moduleForKind[kind], requiredPermission: "reports.export" });
+    if (!auth.ok) return apiAuthError(auth);
+    const session = auth.session;
+    const tenantId = session.tenant.id;
+    const db = auth.db;
+
+    if (kind === "employees" && !session.permissions.has("employees.view")) {
+      return NextResponse.json(
+        { ok: false, code: "FORBIDDEN", error: "You don't have access to the employee directory." },
+        { status: 403 }
+      );
+    }
+
+    // An export holds no more than its maker can see (lib/authz/scope.ts).
+    const visible = visibleIds(await loadRecordScope(session), session.membership.id);
+    const inView = visible ? { membershipId: { in: visible } } : {};
     const now = new Date();
     const dateStamp = now.toISOString().split("T")[0];
 
@@ -222,7 +288,7 @@ export async function POST(req: NextRequest) {
     let headers: string[] = [];
     let rows: (string | null | undefined)[][] = [];
 
-    if (typeKey.includes("attend")) {
+    if (kind === "attendance") {
       filename = `FlowHRMS_Attendance_Register_${dateStamp}.csv`;
       headers = [
         "Work Date",
@@ -237,7 +303,7 @@ export async function POST(req: NextRequest) {
       ];
 
       const records = await db.attendanceRecord.findMany({
-        where: { tenantId },
+        where: { tenantId, ...inView },
         include: {
           membership: { include: { user: true, role: true } },
         },
@@ -256,7 +322,7 @@ export async function POST(req: NextRequest) {
         String(r.lateMinutes || 0),
         r.reviewStatus,
       ]);
-    } else if (typeKey.includes("employ") || typeKey.includes("staff")) {
+    } else if (kind === "employees") {
       filename = `FlowHRMS_Employees_Directory_${dateStamp}.csv`;
       headers = [
         "Employee Code",
@@ -271,7 +337,7 @@ export async function POST(req: NextRequest) {
       ];
 
       const members = await db.tenantMembership.findMany({
-        where: { tenantId },
+        where: { tenantId, ...(visible ? { id: { in: visible } } : {}) },
         include: {
           user: true,
           role: true,
@@ -293,7 +359,7 @@ export async function POST(req: NextRequest) {
         m.status,
         formatDateIso(m.createdAt),
       ]);
-    } else if (typeKey.includes("leave")) {
+    } else if (kind === "leave") {
       filename = `FlowHRMS_Leaves_Register_${dateStamp}.csv`;
       headers = [
         "Request ID",
@@ -309,7 +375,7 @@ export async function POST(req: NextRequest) {
       ];
 
       const leaves = await db.leaveRequest.findMany({
-        where: { tenantId },
+        where: { tenantId, ...inView },
         include: {
           membership: { include: { user: true } },
         },
@@ -336,7 +402,7 @@ export async function POST(req: NextRequest) {
           formatDateIso(l.createdAt),
         ];
       });
-    } else if (typeKey.includes("task")) {
+    } else if (kind === "tasks") {
       filename = `FlowHRMS_Tasks_Register_${dateStamp}.csv`;
       headers = [
         "Task ID",
@@ -350,7 +416,12 @@ export async function POST(req: NextRequest) {
       ];
 
       const tasks = await db.task.findMany({
-        where: { tenantId },
+        where: {
+          tenantId,
+          ...(visible
+            ? { OR: [{ assigneeId: { in: visible } }, { createdById: session.membership.id }] }
+            : {}),
+        },
         include: {
           assignee: { include: { user: true } },
         },
@@ -382,6 +453,14 @@ export async function POST(req: NextRequest) {
 
     const sizeKb = Math.max(1, Math.round((csvContent.length / 1024) * 10) / 10);
 
+    // Exports are recorded — who exported what, and when (Constitution §7).
+    await recordAuditEvent(session, {
+      action: "report.exported",
+      entityType: "report",
+      entityId: kind,
+      metadata: { type: kind, rows: rows.length, filename, source: "mobile" },
+    });
+
     return NextResponse.json({
       ok: true,
       message: `Export "${filename}" generated with ${rows.length} records.`,
@@ -397,8 +476,8 @@ export async function POST(req: NextRequest) {
         format: "CSV",
       },
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Export generation failed";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/reports POST]", err);
+    return NextResponse.json({ ok: false, error: "Export generation failed. Try again." }, { status: 500 });
   }
 }

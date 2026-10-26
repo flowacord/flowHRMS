@@ -104,6 +104,10 @@ const TENANT_TABLES = [
   "field_legs",
   // The evidence behind a travel allowance claim.
   "field_conveyances",
+  // Invitation sign-in set-ups that need following up: emails and sign-in ids.
+  "identity_provisioning_operations",
+  // Request counters for rate limiting (hashed keys only).
+  "rate_limit_entries",
 ];
 
 const connectionString = process.env.DIRECT_URL ?? process.env.DATABASE_URL;

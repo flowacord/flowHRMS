@@ -1,5 +1,6 @@
 import "server-only";
 import { v2 as cloudinary } from "cloudinary";
+import { parseOurCloudinaryUrl, type CloudinaryFolder } from "./ref";
 
 /**
  * FlowHRMS Cloudinary Integration
@@ -45,13 +46,42 @@ export function getCloudinaryPublicConfig() {
   };
 }
 
-export type CloudinaryFolder =
-  | "vault-documents"
-  | "profiles"
-  | "branding"
-  | "task-proofs"
-  | "expenses"
-  | "field-visits";
+export {
+  CLOUDINARY_FOLDERS,
+  isCloudinaryFolder,
+  parseOurCloudinaryUrl,
+  cloudinaryRefInTenant,
+  cloudinaryRefForRecord,
+  type CloudinaryFolder,
+  type CloudinaryRef,
+} from "./ref";
+
+/**
+ * Files are uploaded as "authenticated": Cloudinary serves them only through
+ * a link our server signs, never from a guessable public URL. Older uploads
+ * made before this ("upload" type) are still public until moved in Cloudinary.
+ */
+const DELIVERY_TYPE = "authenticated";
+
+/**
+ * A link that works for `ttlSeconds`, for a file the caller has ALREADY been
+ * checked for. Null for anything that isn't on our account.
+ */
+export function cloudinaryDeliveryUrl(url: string, ttlSeconds: number): string | null {
+  const ref = parseOurCloudinaryUrl(url);
+  if (!ref || !isCloudinaryConfigured()) return null;
+  // A legacy public upload: already public, nothing to sign.
+  if (ref.deliveryType === "upload") return url;
+  try {
+    return cloudinary.utils.private_download_url(ref.publicId, ref.format, {
+      resource_type: ref.resourceType,
+      type: ref.deliveryType,
+      expires_at: Math.floor(Date.now() / 1000) + ttlSeconds,
+    });
+  } catch {
+    return null;
+  }
+}
 
 export interface SignatureRequest {
   tenantId: string;
@@ -67,6 +97,8 @@ export interface SignatureResponse {
   apiKey?: string;
   cloudName?: string;
   folder?: string;
+  /** Delivery type the client must send with the upload (it is signed). */
+  type?: string;
   error?: string;
 }
 
@@ -92,9 +124,11 @@ export function generateUploadSignature(
     ? `flowhrms/${cleanTenant}/${req.folderCategory}/${cleanSub}`
     : `flowhrms/${cleanTenant}/${req.folderCategory}`;
 
+  // `type` is signed too, so the client can't turn it back into a public upload.
   const paramsToSign: Record<string, string | number> = {
     folder,
     timestamp,
+    type: DELIVERY_TYPE,
   };
 
   try {
@@ -106,10 +140,11 @@ export function generateUploadSignature(
       apiKey,
       cloudName,
       folder,
+      type: DELIVERY_TYPE,
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to sign upload request";
-    return { ok: false, error: message };
+    console.error("[CLOUDINARY_SIGN_FAILED]", err);
+    return { ok: false, error: "Upload couldn't be prepared. Try again." };
   }
 }
 

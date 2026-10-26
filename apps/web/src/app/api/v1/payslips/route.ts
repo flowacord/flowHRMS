@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import type { PayslipComponentLine } from "@/lib/payroll/engine";
 import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
@@ -15,22 +15,27 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    // Same gate as the web's /payslips (app/(employee)/payslips/page.tsx):
+    // the module must be on; seeing anyone else's needs payroll.view
+    // (lib/payroll/payslip.ts loadPayslip).
+    const auth = await resolveApiAuth(req, { module: "PAYROLL" });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
     const membership = auth.membership;
+    const tenantId = auth.session.tenant.id;
     const { searchParams } = new URL(req.url);
     const slipId = searchParams.get("id");
     const requestedMemberId = searchParams.get("membershipId");
     const fy = searchParams.get("fy") || "FY 2026-27";
 
-    const isPrivileged =
-      auth.isOwner ||
-      auth.membership.permissions.has("payroll.view") ||
-      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key);
+    if (requestedMemberId && !isUuid(requestedMemberId)) {
+      return NextResponse.json({ ok: false, error: "Employee not found in this company." }, { status: 404 });
+    }
+
+    const isPrivileged = auth.session.permissions.has("payroll.view");
 
     // Regular employees can ONLY query their own payslips
     if (requestedMemberId && requestedMemberId !== membership.id && !isPrivileged) {
@@ -43,7 +48,7 @@ export async function GET(req: NextRequest) {
     // If privileged and requesting a specific member's slips, verify member belongs to this tenant
     if (requestedMemberId && isPrivileged && requestedMemberId !== membership.id) {
       const targetMember = await db.tenantMembership.findFirst({
-        where: { id: requestedMemberId, tenantId: membership.tenantId },
+        where: { id: requestedMemberId, tenantId },
       });
       if (!targetMember) {
         return NextResponse.json(
@@ -60,7 +65,7 @@ export async function GET(req: NextRequest) {
       const line = await db.payrollLine.findFirst({
         where: {
           id: slipId,
-          tenantId: membership.tenantId,
+          tenantId,
           ...(isPrivileged ? {} : { membershipId: membership.id }),
         },
         include: {
@@ -120,8 +125,8 @@ export async function GET(req: NextRequest) {
             lateMinutes: line.lateMinutes,
             lateDeductionDays: Number(line.lateDeductionDays),
           },
-          earnings: (line.earnings as any[]) ?? [],
-          deductions: (line.deductions as any[]) ?? [],
+          earnings: (line.earnings as PayslipComponentLine[] | null) ?? [],
+          deductions: (line.deductions as PayslipComponentLine[] | null) ?? [],
           adjustments: line.adjustments.map((a) => ({
             label: a.label,
             amount: Number(a.amount),
@@ -134,7 +139,7 @@ export async function GET(req: NextRequest) {
     // 2. List of payslips for employee
     const lines = await db.payrollLine.findMany({
       where: {
-        tenantId: membership.tenantId,
+        tenantId,
         membershipId: targetMembershipId,
         status: "READY",
         run: { status: "APPROVED" }, // Constitution §6: Never show drafts to employees
@@ -188,8 +193,8 @@ export async function GET(req: NextRequest) {
           lateMinutes: line.lateMinutes,
           lateDeductionDays: Number(line.lateDeductionDays),
         },
-        earnings: (line.earnings as any[]) ?? [],
-        deductions: (line.deductions as any[]) ?? [],
+        earnings: (line.earnings as PayslipComponentLine[] | null) ?? [],
+        deductions: (line.deductions as PayslipComponentLine[] | null) ?? [],
         adjustments: line.adjustments.map((a) => ({
           label: a.label,
           amount: Number(a.amount),
@@ -203,10 +208,10 @@ export async function GET(req: NextRequest) {
       financialYear: fy,
       data: payslips,
     });
-  } catch (error: any) {
-    console.error("Error in /api/v1/payslips:", error);
+  } catch (error) {
+    console.error("[api/v1/payslips]", error);
     return NextResponse.json(
-      { ok: false, error: error?.message || "Failed to load payslips" },
+      { ok: false, error: "Couldn't load payslips. Try again." },
       { status: 500 }
     );
   }

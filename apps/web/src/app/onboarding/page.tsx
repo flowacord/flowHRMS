@@ -12,10 +12,16 @@ export const metadata: Metadata = {
   description: "Create or join your FlowHRMS company workspace.",
 };
 
-export default async function OnboardingPage() {
-  // If user already has an active workspace membership, send them directly to the app
+export default async function OnboardingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ new?: string }>;
+}) {
+  // Someone who already works somewhere goes straight to the app — unless
+  // they asked to add another company ("Create workspace" in the switcher).
   const session = await getAppSession();
-  if (session) {
+  const addingCompany = (await searchParams).new === "1";
+  if (session && !addingCompany) {
     redirect("/");
   }
 

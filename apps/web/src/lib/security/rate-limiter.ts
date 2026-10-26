@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 
@@ -17,48 +18,29 @@ export interface RateLimitResult {
 }
 
 /**
- * Extracts a dependable client IP from reverse proxy and standard headers.
+ * The client's address, best effort.
+ *
+ * NOT a security boundary: the first X-Forwarded-For entry is whatever the
+ * caller sent, so a per-address limit only slows casual abuse. Which hop our
+ * host's proxy vouches for is unverified, and guessing wrong would put every
+ * visitor behind one shared key. Routes that guard accounts therefore ALSO
+ * limit per account (the `identifier` option), which a caller can't vary.
  */
 export function getClientIp(req: NextRequest): string {
   const forwarded = req.headers.get("x-forwarded-for");
   if (forwarded) {
-    const firstIp = forwarded.split(",")[0]?.trim();
-    if (firstIp) return firstIp;
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
   }
   const realIp = req.headers.get("x-real-ip");
   if (realIp) return realIp.trim();
 
-  const cfIp = req.headers.get("cf-connecting-ip");
-  if (cfIp) return cfIp.trim();
-
-  return "127.0.0.1";
+  return "unknown";
 }
 
-let tableEnsured = false;
-
-/**
- * Ensures the dedicated rate_limit_entries table exists in PostgreSQL.
- * Completely independent of business entities — zero risk to tenant data.
- */
-async function ensureRateLimitTable(): Promise<void> {
-  if (tableEnsured) return;
-  try {
-    const db = getDb();
-    await db.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS rate_limit_entries (
-        key TEXT PRIMARY KEY,
-        count INT NOT NULL DEFAULT 1,
-        reset_at TIMESTAMPTZ NOT NULL,
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-    `);
-    await db.$executeRawUnsafe(`
-      CREATE INDEX IF NOT EXISTS idx_rate_limit_reset_at ON rate_limit_entries (reset_at);
-    `);
-    tableEnsured = true;
-  } catch (err) {
-    console.warn("[RateLimiter] Error ensuring rate limit table:", err);
-  }
+/** Keys are stored hashed: the table never holds an IP address or an email. */
+function hashedKey(action: string, identifier: string): string {
+  return `${action}:${createHash("sha256").update(identifier.toLowerCase()).digest("hex")}`;
 }
 
 /**
@@ -71,8 +53,7 @@ export async function checkRateLimit(
   options: RateLimitOptions
 ): Promise<RateLimitResult> {
   const { action, maxRequests, windowSeconds } = options;
-  const ip = options.identifier || getClientIp(req);
-  const key = `${action}:${ip}`;
+  const key = hashedKey(action, options.identifier || getClientIp(req));
   const now = Date.now();
   const resetAtMs = now + windowSeconds * 1000;
   const resetAtDate = new Date(resetAtMs);
@@ -126,9 +107,9 @@ export async function checkRateLimit(
     }
   }
 
-  // Primary Distributed Engine: PostgreSQL Atomic Sliding-Window
+  // Primary Distributed Engine: PostgreSQL Atomic Sliding-Window.
+  // The table comes from a migration (20261026120000_rate_limit_entries_and_rls).
   try {
-    await ensureRateLimitTable();
     const db = getDb();
 
     // Atomic insert-or-update with sliding window reset
@@ -172,14 +153,16 @@ export async function checkRateLimit(
       retryAfter: allowed ? 0 : remainingSeconds,
     };
   } catch (pgErr) {
-    // Fail-open for availability if DB check encounters an error, but log it
-    console.warn("[RateLimiter] Database rate limit evaluation warning (failing open):", pgErr);
+    // Fail closed: these limits guard sign-in and sign-up, which need the
+    // database anyway. Letting requests through unchecked during an error is
+    // exactly when guessing would go unnoticed.
+    console.error("[RateLimiter] Rate limit check failed (refusing):", pgErr);
     return {
-      allowed: true,
+      allowed: false,
       limit: maxRequests,
-      remaining: 1,
-      resetAt: Math.ceil(resetAtMs / 1000),
-      retryAfter: 0,
+      remaining: 0,
+      resetAt: Math.ceil((now + 30_000) / 1000),
+      retryAfter: 30,
     };
   }
 }

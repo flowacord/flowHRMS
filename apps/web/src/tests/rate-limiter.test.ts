@@ -1,152 +1,270 @@
 /**
- * Automated Test Suite: Distributed Rate Limiter
+ * Rate limiter (lib/security/rate-limiter.ts) — pure logic, no database.
  *
- * Verifies:
- * 1. Sequential requests within threshold are allowed and decrement remaining count.
- * 2. Excess requests are rejected with HTTP 429 and standard headers (Retry-After, X-RateLimit-*).
- * 3. Different IPs or actions maintain strictly isolated buckets.
- * 4. Integration with /api/v1/auth/sign-in blocks credential stuffing attacks at the edge.
+ * The Postgres store is replaced by an in-memory stand-in that runs the
+ * same counting rule as the SQL (count per key until reset_at passes), so
+ * these prove what the code decides from what the store returns:
+ *
+ * 1. Requests within the limit are allowed and the remaining count falls.
+ * 2. Over the limit: refused, and rateLimitResponse is a 429 with the
+ *    standard headers.
+ * 3. Different addresses, actions and accounts have separate counters.
+ * 4. Keys are `action:<sha256>` — no address or email is ever stored, and
+ *    an account's email is matched case-insensitively.
+ * 5. getClientIp takes the FIRST X-Forwarded-For entry, then X-Real-IP,
+ *    then "unknown".
+ * 6. A store error FAILS CLOSED (refused, retry in 30 s).
+ * 7. No table is created at runtime (the table comes from a migration).
+ * 8. /api/v1/auth/sign-in answers the sixth attempt from one address with
+ *    429, before any password check.
+ *
+ * The real table is exercised by rate-limiter-integration.test.ts.
  */
-import { describe, expect, it, vi } from "vitest";
-import { config as loadEnv } from "dotenv";
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-
-vi.setConfig({ testTimeout: 60000 });
-
-loadEnv({ path: [".env.local", ".env"], quiet: true });
-if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
-const HAS_DB = Boolean(process.env.DATABASE_URL);
 
 vi.mock("server-only", () => ({}));
 
-import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
+const store = vi.hoisted(() => ({
+  rows: new Map<string, { count: number; resetAt: Date }>(),
+  sql: [] as string[],
+  keys: [] as string[],
+  fail: false,
+}));
+
+vi.mock("@/lib/db", () => ({
+  hasDatabaseConfig: () => true,
+  getDb: () => ({
+    $queryRawUnsafe: vi.fn(async (sql: string, key: string, resetAt: Date) => {
+      store.sql.push(sql);
+      store.keys.push(key);
+      if (store.fail) throw new Error("connection refused");
+      const row = store.rows.get(key);
+      const next =
+        !row || row.resetAt.getTime() <= Date.now()
+          ? { count: 1, resetAt }
+          : { count: row.count + 1, resetAt: row.resetAt };
+      store.rows.set(key, next);
+      return [{ count: next.count, reset_at: next.resetAt }];
+    }),
+    $executeRawUnsafe: vi.fn(async (sql: string) => {
+      store.sql.push(sql);
+      return 0;
+    }),
+  }),
+}));
+
+// Sign-in's password check must never be reached on a refused request;
+// with no Supabase client it answers 401 for the allowed ones.
+const signInCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock("@/lib/supabase/server", () => ({
+  createSupabaseServerClient: vi.fn(async () => {
+    signInCalls.count += 1;
+    return null;
+  }),
+}));
+vi.mock("@/lib/media/urls", () => ({ mediaUrl: vi.fn(async () => null) }));
+
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/security/rate-limiter";
 import { POST as signInRoute } from "@/app/api/v1/auth/sign-in/route";
 
-const d = describe.skipIf(!HAS_DB);
+const sha = (s: string) => createHash("sha256").update(s.toLowerCase()).digest("hex");
 
-d("Distributed Rate Limiter Integration Suite", () => {
-  it("Scenario 1: Allows requests within threshold and tracks remaining budget", async () => {
-    const testIp = `192.168.100.${Math.floor(Math.random() * 200) + 10}`;
-    const action = `test-action-${Date.now()}`;
+function req(headers: Record<string, string> = {}, opts: { limited?: boolean } = { limited: true }) {
+  return new NextRequest("http://localhost:3000/api/v1/test", {
+    headers: { ...(opts.limited ? { "x-test-rate-limit": "1" } : {}), ...headers },
+  });
+}
 
-    // Request 1: allowed
-    const req1 = new NextRequest("http://localhost:3000/api/v1/test", {
-      headers: { "x-forwarded-for": testIp, "x-test-rate-limit": "1" },
-    });
-    const res1 = await checkRateLimit(req1, {
-      action,
-      maxRequests: 3,
-      windowSeconds: 60,
-    });
-    expect(res1.allowed).toBe(true);
-    expect(res1.remaining).toBe(2);
+describe("rate limiter (no database)", () => {
+  const savedUpstash = { url: process.env.UPSTASH_REDIS_REST_URL, token: process.env.UPSTASH_REDIS_REST_TOKEN };
 
-    // Request 2: allowed
-    const res2 = await checkRateLimit(req1, {
-      action,
-      maxRequests: 3,
-      windowSeconds: 60,
-    });
-    expect(res2.allowed).toBe(true);
-    expect(res2.remaining).toBe(1);
-
-    // Request 3: allowed (last one)
-    const res3 = await checkRateLimit(req1, {
-      action,
-      maxRequests: 3,
-      windowSeconds: 60,
-    });
-    expect(res3.allowed).toBe(true);
-    expect(res3.remaining).toBe(0);
-
-    // Request 4: REJECTED (threshold exceeded)
-    const res4 = await checkRateLimit(req1, {
-      action,
-      maxRequests: 3,
-      windowSeconds: 60,
-    });
-    expect(res4.allowed).toBe(false);
-    expect(res4.remaining).toBe(0);
-    expect(res4.retryAfter).toBeGreaterThan(0);
-
-    // Verify 429 response formatting
-    const httpResponse = rateLimitResponse(res4);
-    const body = await httpResponse.json();
-    expect(httpResponse.status).toBe(429);
-    expect(body.ok).toBe(false);
-    expect(body.code).toBe("RATE_LIMIT_EXCEEDED");
-    expect(httpResponse.headers.get("Retry-After")).toBeDefined();
-    expect(httpResponse.headers.get("X-RateLimit-Limit")).toBe("3");
-    expect(httpResponse.headers.get("X-RateLimit-Remaining")).toBe("0");
+  beforeEach(() => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    store.rows.clear();
+    store.sql.length = 0;
+    store.keys.length = 0;
+    store.fail = false;
+    signInCalls.count = 0;
   });
 
-  it("Scenario 2: Different IPs have independent, isolated quotas", async () => {
-    const subRun = Date.now();
-    const action = `isolated-action-${subRun}`;
-    const ipA = `10.0.0.1`;
-    const ipB = `10.0.0.2`;
+  afterEach(() => {
+    if (savedUpstash.url !== undefined) process.env.UPSTASH_REDIS_REST_URL = savedUpstash.url;
+    if (savedUpstash.token !== undefined) process.env.UPSTASH_REDIS_REST_TOKEN = savedUpstash.token;
+    vi.restoreAllMocks();
+  });
 
-    const reqA = new NextRequest("http://localhost:3000/api/v1/test", {
-      headers: { "x-forwarded-for": ipA, "x-test-rate-limit": "1" },
-    });
-    const reqB = new NextRequest("http://localhost:3000/api/v1/test", {
-      headers: { "x-forwarded-for": ipB, "x-test-rate-limit": "1" },
-    });
-
-    // Exhaust IP A's quota
-    for (let i = 0; i < 2; i++) {
-      await checkRateLimit(reqA, { action, maxRequests: 2, windowSeconds: 60 });
+  it("allows requests within the limit and counts down what is left", async () => {
+    const r = req({ "x-forwarded-for": "192.0.2.10" });
+    const opts = { action: "test-action", maxRequests: 3, windowSeconds: 60 };
+    const remaining = [];
+    for (let i = 0; i < 3; i += 1) {
+      const res = await checkRateLimit(r, opts);
+      expect(res.allowed).toBe(true);
+      expect(res.retryAfter).toBe(0);
+      remaining.push(res.remaining);
     }
-    const blockedA = await checkRateLimit(reqA, { action, maxRequests: 2, windowSeconds: 60 });
-    expect(blockedA.allowed).toBe(false);
-
-    // IP B must remain unaffected and allowed
-    const allowedB = await checkRateLimit(reqB, { action, maxRequests: 2, windowSeconds: 60 });
-    expect(allowedB.allowed).toBe(true);
-    expect(allowedB.remaining).toBe(1);
+    expect(remaining).toEqual([2, 1, 0]);
   });
 
-  it("Scenario 3: /api/v1/auth/sign-in blocks brute-force credential stuffing", async () => {
-    const attackIp = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
+  it("refuses over the limit and answers 429 with the standard headers", async () => {
+    const r = req({ "x-forwarded-for": "192.0.2.11" });
+    const opts = { action: "test-action", maxRequests: 3, windowSeconds: 60 };
+    for (let i = 0; i < 3; i += 1) await checkRateLimit(r, opts);
+    const blocked = await checkRateLimit(r, opts);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.remaining).toBe(0);
+    expect(blocked.retryAfter).toBeGreaterThan(0);
+    expect(blocked.retryAfter).toBeLessThanOrEqual(60);
 
-    // Send 5 rapid sign-in requests
-    for (let i = 0; i < 5; i++) {
-      const req = new NextRequest("http://localhost:3000/api/v1/auth/sign-in", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-forwarded-for": attackIp,
-          "x-test-rate-limit": "1",
-        },
-        body: JSON.stringify({
-          email: "victim@example.com",
-          password: `wrong-pass-${i}`,
+    const res = rateLimitResponse(blocked);
+    const body = await res.json();
+    expect(res.status).toBe(429);
+    expect(body).toMatchObject({ ok: false, code: "RATE_LIMIT_EXCEEDED", retryAfter: blocked.retryAfter });
+    expect(res.headers.get("Retry-After")).toBe(String(blocked.retryAfter));
+    expect(res.headers.get("X-RateLimit-Limit")).toBe("3");
+    expect(res.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(res.headers.get("X-RateLimit-Reset")).toBe(String(blocked.resetAt));
+  });
+
+  it("keeps separate counters per address, per action and per account", async () => {
+    const opts = { action: "isolated", maxRequests: 2, windowSeconds: 60 };
+    const a = req({ "x-forwarded-for": "10.0.0.1" });
+    const b = req({ "x-forwarded-for": "10.0.0.2" });
+    await checkRateLimit(a, opts);
+    await checkRateLimit(a, opts);
+    expect((await checkRateLimit(a, opts)).allowed).toBe(false);
+
+    const fromB = await checkRateLimit(b, opts);
+    expect(fromB.allowed).toBe(true);
+    expect(fromB.remaining).toBe(1);
+
+    const otherAction = await checkRateLimit(a, { ...opts, action: "isolated-2" });
+    expect(otherAction.allowed).toBe(true);
+
+    // Per account: the identifier wins over the address, whatever address is used.
+    const acct = { action: "acct", maxRequests: 1, windowSeconds: 60, identifier: "Victim@Example.com" };
+    expect((await checkRateLimit(a, acct)).allowed).toBe(true);
+    expect((await checkRateLimit(b, { ...acct, identifier: "victim@example.COM" })).allowed).toBe(false);
+  });
+
+  it("stores only hashed keys: never the address or the email", async () => {
+    await checkRateLimit(req({ "x-forwarded-for": "198.51.100.7" }), {
+      action: "auth:sign-in",
+      maxRequests: 5,
+      windowSeconds: 60,
+    });
+    await checkRateLimit(req({ "x-forwarded-for": "198.51.100.7" }), {
+      action: "auth:sign-in:account",
+      identifier: "Someone@Example.com",
+      maxRequests: 10,
+      windowSeconds: 900,
+    });
+    expect(store.keys).toEqual([
+      `auth:sign-in:${sha("198.51.100.7")}`,
+      `auth:sign-in:account:${sha("someone@example.com")}`,
+    ]);
+    for (const key of store.keys) {
+      expect(key).not.toContain("198.51.100.7");
+      expect(key.toLowerCase()).not.toContain("someone@example.com");
+      expect(key).toMatch(/^[a-z:-]+:[0-9a-f]{64}$/);
+    }
+  });
+
+  it("reads the first X-Forwarded-For entry, then X-Real-IP, else 'unknown'", () => {
+    expect(getClientIp(req({ "x-forwarded-for": "203.0.113.5, 10.0.0.1, 10.0.0.2" }))).toBe("203.0.113.5");
+    expect(getClientIp(req({ "x-forwarded-for": " 203.0.113.6 " }))).toBe("203.0.113.6");
+    expect(getClientIp(req({ "x-real-ip": "203.0.113.7" }))).toBe("203.0.113.7");
+    expect(getClientIp(req({ "x-forwarded-for": "203.0.113.8", "x-real-ip": "203.0.113.9" }))).toBe("203.0.113.8");
+    expect(getClientIp(req())).toBe("unknown");
+  });
+
+  it("fails closed when the store errors: refused, retry in 30 seconds", async () => {
+    store.fail = true;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await checkRateLimit(req({ "x-forwarded-for": "192.0.2.50" }), {
+      action: "auth:sign-in",
+      maxRequests: 5,
+      windowSeconds: 60,
+    });
+    expect(res.allowed).toBe(false);
+    expect(res.remaining).toBe(0);
+    expect(res.retryAfter).toBe(30);
+    expect(rateLimitResponse(res).status).toBe(429);
+  });
+
+  it("never creates its table at runtime", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0); // force the opportunistic cleanup too
+    await checkRateLimit(req({ "x-forwarded-for": "192.0.2.60" }), {
+      action: "ddl-check",
+      maxRequests: 5,
+      windowSeconds: 60,
+    });
+    expect(store.sql.length).toBeGreaterThanOrEqual(2);
+    for (const sql of store.sql) {
+      expect(sql).not.toMatch(/CREATE\s+TABLE/i);
+      expect(sql).not.toMatch(/CREATE\s+INDEX/i);
+    }
+  });
+
+  it("is bypassed in tests unless a test asks for it (and then never touches the store)", async () => {
+    const res = await checkRateLimit(req({ "x-forwarded-for": "192.0.2.70" }, { limited: false }), {
+      action: "bypass",
+      maxRequests: 1,
+      windowSeconds: 60,
+    });
+    expect(res.allowed).toBe(true);
+    expect(store.keys).toHaveLength(0);
+  });
+
+  it("/api/v1/auth/sign-in refuses the sixth attempt from one address with 429, before any password check", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const attempt = (i: number) =>
+      signInRoute(
+        new NextRequest("http://localhost:3000/api/v1/auth/sign-in", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "203.0.113.99",
+            "x-test-rate-limit": "1",
+          },
+          // A different account each time: only the per-address limit applies.
+          body: JSON.stringify({ email: `victim${i}@example.invalid`, password: `wrong-${i}` }),
         }),
-      });
-      const res = await signInRoute(req);
-      // First 5 requests reach application validation (return 400, 401, or 500)
-      expect(res.status).not.toBe(429);
+      );
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await attempt(i);
+      expect(res.status).toBe(401);
     }
+    expect(signInCalls.count).toBe(5);
 
-    // 6th sign-in request from same IP MUST be intercepted and returned as 429
-    const blockedReq = new NextRequest("http://localhost:3000/api/v1/auth/sign-in", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-forwarded-for": attackIp,
-        "x-test-rate-limit": "1",
-      },
-      body: JSON.stringify({
-        email: "victim@example.com",
-        password: "another-guess",
-      }),
-    });
-    const blockedRes = await signInRoute(blockedReq);
-    const blockedData = await blockedRes.json();
+    const blocked = await attempt(5);
+    const body = await blocked.json();
+    expect(blocked.status).toBe(429);
+    expect(body).toMatchObject({ ok: false, code: "RATE_LIMIT_EXCEEDED" });
+    expect(blocked.headers.get("Retry-After")).toBeTruthy();
+    // Refused before the password was ever tried.
+    expect(signInCalls.count).toBe(5);
+  });
 
-    expect(blockedRes.status).toBe(429);
-    expect(blockedData.ok).toBe(false);
-    expect(blockedData.code).toBe("RATE_LIMIT_EXCEEDED");
-    expect(blockedRes.headers.get("Retry-After")).toBeDefined();
+  it("/api/v1/auth/sign-in limits guesses at one account from many addresses", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const attempt = (i: number) =>
+      signInRoute(
+        new NextRequest("http://localhost:3000/api/v1/auth/sign-in", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": `198.51.100.${i + 1}`,
+            "x-test-rate-limit": "1",
+          },
+          body: JSON.stringify({ email: "Target@Example.invalid", password: `guess-${i}` }),
+        }),
+      );
+    for (let i = 0; i < 10; i += 1) expect((await attempt(i)).status).toBe(401);
+    expect((await attempt(10)).status).toBe(429);
   });
 });

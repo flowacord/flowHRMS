@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as SecureStore from 'expo-secure-store';
-import { getAccuratePosition, type AccuratePosition } from '@/lib/location';
+import { type AccuratePosition } from '@/lib/location';
 import {
   CheckSquare,
   Clock,
@@ -98,9 +98,6 @@ export default function TasksScreen() {
   const [capturingGeoPhoto, setCapturingGeoPhoto] = useState(false);
   const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
   const [detailTask, setDetailTask] = useState<TaskItem | null>(null);
-  const [localProofMap, setLocalProofMap] = useState<Record<string, string>>({
-    '246f1e2e-dae6-4c0f-9036-d02b572f8b7b': 'https://res.cloudinary.com/cui7fbag/image/upload/v1791988518/flowhrms/task-proofs/246f1e2e-dae6-4c0f-9036-d02b572f8b7b/dqmlzv7tp4zqqywoa4f9.jpg',
-  });
 
   // Create Task Sheet
   const [createSheetOpen, setCreateSheetOpen] = useState(false);
@@ -131,25 +128,13 @@ export default function TasksScreen() {
     loadTasksData();
     employeesService.getEmployees().then((res) => {
       if (res.data?.employees && res.data.employees.length > 0) {
-        const realTeam = res.data.employees.filter((e: any) => e.email !== 'codeschoolrp@gmail.com');
-        const list = realTeam.length > 0 ? realTeam : res.data.employees;
+        const list = res.data.employees;
         setEmployeesList(list);
-        if (list.length > 0) {
-          const rishabhEmp = list.find((e: any) => e.email === 'rishabh17704@gmail.com');
-          setSelectedAssignee(rishabhEmp ? rishabhEmp.name : list[0].name);
-        }
+        setSelectedAssignee(list[0].name);
       }
     }).catch(() => {});
-
-    // Recover cached proofs from device storage
-    SecureStore.getItemAsync('flowhrms_cached_proof_urls').then((raw) => {
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          setLocalProofMap((prev) => ({ ...prev, ...parsed }));
-        } catch {}
-      }
-    }).catch(() => {});
+    // Old builds cached raw proof links on the device; they no longer open.
+    SecureStore.deleteItemAsync('flowhrms_cached_proof_urls').catch(() => {});
 
     // Recover camera result if Android OS temporarily recycled the activity
     if (Platform.OS === 'android') {
@@ -204,7 +189,7 @@ export default function TasksScreen() {
     setProofSheetOpen(true);
   };
 
-  // Capture Live Camera Photo with GPS Pinning
+  // Capture Live Camera Photo
   const handleCaptureProofFromCamera = async () => {
     setCapturingGeoPhoto(true);
     try {
@@ -226,18 +211,9 @@ export default function TasksScreen() {
       if (!result.canceled && result.assets && result.assets[0]) {
         setCapturedPhotoUri(result.assets[0].uri);
         setCapturedPhotoBase64(null);
-
-        // Fetch high-accuracy GPS coordinates in parallel
-        const { position } = await getAccuratePosition();
-        if (position) {
-          setCapturedGeo(position);
-          toast.success(
-            'Photo & GPS Locked',
-            `Pinned at ${position.latitude.toFixed(4)}°N, ${position.longitude.toFixed(4)}°E (±${Math.round(position.accuracy || 10)}m)`
-          );
-        } else {
-          toast.info('Photo Captured', 'Timestamp locked for manager verification.');
-        }
+        // No location here: FlowHRMS reads location only at check-in,
+        // check-out and field-visit taps (the published promise).
+        toast.info('Photo Captured', 'Ready for submission.');
       }
     } catch (err: any) {
       toast.error('Camera Error', err?.message || 'Could not open device camera.');
@@ -261,14 +237,7 @@ export default function TasksScreen() {
       if (!result.canceled && result.assets && result.assets[0]) {
         setCapturedPhotoUri(result.assets[0].uri);
         setCapturedPhotoBase64(result.assets[0].base64 || null);
-
-        const { position } = await getAccuratePosition();
-        if (position) {
-          setCapturedGeo(position);
-          toast.success('Photo Attached', 'GPS location captured.');
-        } else {
-          toast.info('Photo Attached', 'Ready for submission.');
-        }
+        toast.info('Photo Attached', 'Ready for submission.');
       }
     } catch (err: any) {
       toast.error('Gallery Error', err?.message || 'Could not open photo library.');
@@ -317,14 +286,8 @@ export default function TasksScreen() {
         uploadedPhotoUrl = cloudRes.url;
       }
 
-      const geoStamp = capturedGeo
-        ? `\n📍 [GPS Verified: ${capturedGeo.latitude.toFixed(5)}, ${capturedGeo.longitude.toFixed(5)} (±${Math.round(capturedGeo.accuracy || 10)}m) at ${new Date().toLocaleTimeString()}]`
-        : '';
-      const photoStamp = uploadedPhotoUrl
-        ? `\n📷 [Photo Proof Cloudinary: ${uploadedPhotoUrl}]`
-        : '';
-
-      const fullProofNote = `${proofNote.trim()}${geoStamp}${photoStamp}`;
+      // The photo travels as the proof file, never as a link in the note.
+      const fullProofNote = proofNote.trim();
 
       const res = await tasksService.updateTaskStatus(
         selectedTask.id,
@@ -332,12 +295,6 @@ export default function TasksScreen() {
         fullProofNote,
         uploadedPhotoUrl || undefined
       );
-
-      if (uploadedPhotoUrl) {
-        const nextMap = { ...localProofMap, [selectedTask.id]: uploadedPhotoUrl };
-        setLocalProofMap(nextMap);
-        SecureStore.setItemAsync('flowhrms_cached_proof_urls', JSON.stringify(nextMap)).catch(() => {});
-      }
 
       if (res.ok && res.success) {
         setProofSheetOpen(false);
@@ -516,12 +473,8 @@ export default function TasksScreen() {
             const isInProgress = task.status === 'in_progress';
             const isPending = task.status === 'pending';
 
-            const photoUrl =
-              task.proofPhotoUrl ||
-              localProofMap[task.id] ||
-              (task.proofNote
-                ? task.proofNote.match(/https?:\/\/[^\s\]]+/i)?.[0]?.replace(/[\])]$/, '')
-                : null);
+            // Only the short-lived link the server signs for this task's proof.
+            const photoUrl = task.proofPhotoUrl || null;
 
             return (
               <TouchableOpacity
@@ -947,7 +900,7 @@ export default function TasksScreen() {
                     Snap with Camera
                   </Text>
                   <Text style={[styles.proofPickerBtnSub, { color: t.colors.textSecondary }]}>
-                    Captures live photo & GPS tag
+                    Captures a live photo
                   </Text>
                 </TouchableOpacity>
 
@@ -1136,7 +1089,7 @@ export default function TasksScreen() {
                                 },
                               ]}
                             >
-                              {emp.name} {emp.email === 'rishabh17704@gmail.com' ? ' (Assigned Staff)' : ''}
+                              {emp.name}
                             </Text>
                             <Text style={[styles.dropdownItemSub, { color: t.colors.textTertiary }]} numberOfLines={1}>
                               {emp.designation || emp.role || 'Employee'} • {emp.email}
@@ -1281,12 +1234,8 @@ export default function TasksScreen() {
           const isInReview = detailTask.status === 'in_review';
           const isInProgress = detailTask.status === 'in_progress';
 
-          const photoUrl =
-            detailTask.proofPhotoUrl ||
-            localProofMap[detailTask.id] ||
-            (detailTask.proofNote
-              ? detailTask.proofNote.match(/https?:\/\/[^\s\]]+/i)?.[0]?.replace(/[\])]$/, '')
-              : null);
+          // Only the short-lived link the server signs for this task's proof.
+          const photoUrl = detailTask.proofPhotoUrl || null;
 
           const gpsMatch = detailTask.proofNote?.match(/GPS Verified:\s*([0-9.-]+),\s*([0-9.-]+)/i);
 

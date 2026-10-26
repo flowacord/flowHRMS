@@ -1,30 +1,33 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 import { escapeCsvCell } from "@/lib/csv";
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-}
+type ExportLine = Prisma.PayrollLineGetPayload<{
+  include: { membership: { include: { user: true } } };
+}>;
 
 /**
  * GET /api/v1/payroll/export?period=YYYY-MM
  * Generates and downloads real CSV of the tenant's payroll register
  */
-import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
-
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    // Everyone's net pay: the same guard as /admin/payroll.
+    const auth = await resolveApiAuth(req, { module: "PAYROLL", requiredPermission: "payroll.view" });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const membership = auth.membership;
     const { searchParams } = new URL(req.url);
     const periodParam = searchParams.get("period"); // e.g. "2026-10"
 
-    const tenantId = membership.tenantId;
+    const tenantId = auth.session.tenant.id;
+
+    if (periodParam && !/^\d{4}-\d{2}$/.test(periodParam)) {
+      return NextResponse.json({ ok: false, error: "Choose a payroll month (YYYY-MM)." }, { status: 400 });
+    }
 
     // Determine target month
     const targetPeriod = periodParam
@@ -44,7 +47,7 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    let lines: any[] = [];
+    let lines: ExportLine[] = [];
     if (run) {
       lines = await db.payrollLine.findMany({
         where: { runId: run.id, tenantId },
@@ -71,48 +74,23 @@ export async function GET(req: NextRequest) {
       "Status",
     ];
 
-    let rows: (string | number)[][] = [];
-
-    if (lines.length > 0) {
-      rows = lines.map((line: any) => [
-        line.membership.employeeCode || "N/A",
-        line.membership.user.displayName,
-        line.membership.designation || "Staff",
-        Number(line.presentDays),
-        Number(line.paidLeaveDays),
-        Number(line.unpaidDays),
-        line.lateMinutes > 0 ? Math.ceil(line.lateMinutes / 30) : 0,
-        Number(line.lateDeductionDays),
-        Number(line.payableDays),
-        Number(line.gross),
-        Number(line.deductionTotal),
-        Number(line.net),
-        run?.status || "CALCULATED",
-      ]);
-    } else {
-      // Return sample row from active members if not calculated yet
-      const members = await db.tenantMembership.findMany({
-        where: { tenantId, status: "ACTIVE" },
-        include: { user: true },
-        take: 50,
-      });
-
-      rows = members.map((m) => [
-        m.employeeCode || "N/A",
-        m.user.displayName,
-        m.designation || "Staff",
-        30,
-        0,
-        0,
-        0,
-        0,
-        30,
-        50000,
-        2000,
-        48000,
-        "ESTIMATED",
-      ]);
-    }
+    // Only calculated figures — an uncalculated month exports the header
+    // alone rather than made-up salaries.
+    const rows: (string | number)[][] = lines.map((line) => [
+      line.membership.employeeCode || "N/A",
+      line.membership.user.displayName,
+      line.membership.designation || "Staff",
+      Number(line.presentDays),
+      Number(line.paidLeaveDays),
+      Number(line.unpaidDays),
+      line.lateMinutes > 0 ? Math.ceil(line.lateMinutes / 30) : 0,
+      Number(line.lateDeductionDays),
+      Number(line.payableDays),
+      Number(line.gross),
+      Number(line.deductionTotal),
+      Number(line.net),
+      run?.status || "CALCULATED",
+    ]);
 
     const filename = `Payroll_Register_${monthLabel.replace(/\s+/g, "_")}.csv`;
     const headerLine = headers.map(escapeCsvCell).join(",");
@@ -126,8 +104,8 @@ export async function GET(req: NextRequest) {
         "Content-Disposition": `attachment; filename="${filename}"`,
       },
     });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Payroll export error";
-    return new NextResponse(msg, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/payroll/export]", err);
+    return new NextResponse("Couldn't export payroll. Try again.", { status: 500 });
   }
 }

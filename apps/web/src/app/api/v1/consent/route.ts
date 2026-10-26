@@ -1,191 +1,187 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import type { AppSession } from "@/lib/auth/types";
+import { recordAuditEvent } from "@/lib/audit";
+import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
+import { choicesFor, requiredNoticeKeys } from "@/lib/consent/chain";
+import {
+  consentStandings,
+  NoticeNotPublished,
+  recordConsents,
+  requestMeta,
+  type ConsentEntry,
+} from "@/lib/consent/record";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Mobile DPDP Privacy & Consent API (GET /api/v1/consent)
- * Checks if the current authenticated user or active workspace has accepted DPDP terms.
+ * Mobile DPDP consent — the same machinery as the web's /consent page
+ * (app/consent + lib/consent/actions.ts acceptNoticesAction). Both handlers
+ * must work before consent is given and while a company is paused, as the
+ * web's consent actions do (they use getAppSession, not requireSession).
  */
+
+const NOTICE_KEYS: readonly DocumentKey[] = ["account_holder", "customer_terms", "employee"];
+
+function subjectFor(key: DocumentKey): "ACCOUNT_HOLDER" | "EMPLOYEE" {
+  return key === "employee" ? "EMPLOYEE" : "ACCOUNT_HOLDER";
+}
+
+function formatDate(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone }).format(date);
+}
+
+/** Where this person stands, in the shape the app reads. */
+async function standingFor(session: AppSession, roleName: string) {
+  const keys = requiredNoticeKeys({ isOwner: session.membership.roleKey === "OWNER" });
+  const standings = await consentStandings(session.user.id, keys);
+  const outstanding = standings.filter((s) => s.status.state !== "current").map((s) => s.key);
+  const accepted = outstanding.length === 0;
+
+  let grantedAt: Date | null = null;
+  const granted: string[] = [];
+  for (const s of standings) {
+    if (s.status.state !== "current") continue;
+    if (!grantedAt || s.status.grantedAt > grantedAt) grantedAt = s.status.grantedAt;
+    for (const c of s.status.choices) if (c.granted) granted.push(c.key);
+  }
+
+  return {
+    accepted,
+    consent: {
+      status: accepted ? "CURRENT" : standings.some((s) => s.status.state === "outdated") ? "OUTDATED" : "MISSING",
+      version: standings.map((s) => `${CURRENT_DOCUMENTS[s.key].title} v${s.currentVersion}`).join(", "),
+      acceptedAt: accepted && grantedAt ? formatDate(grantedAt, session.tenant.timezone) : null,
+      rawTimestamp: accepted && grantedAt ? grantedAt.toISOString() : null,
+      acceptedBy: session.user.displayName,
+      tenantName: session.tenant.name,
+      role: roleName,
+      purposes: granted,
+    },
+    // What still needs a decision, with the boxes to show. Nothing is
+    // pre-ticked: only purposes the person sends back count as granted.
+    notices: outstanding.map((key) => {
+      const doc = CURRENT_DOCUMENTS[key];
+      return {
+        key,
+        title: doc.title,
+        version: doc.version,
+        summary: doc.summary,
+        purposes: doc.purposes.map((p) => ({ key: p.key, label: p.label, required: p.required })),
+      };
+    }),
+  };
+}
+
+/** GET /api/v1/consent — this person's standing on the notices that apply to them. */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { allowConsentPending: true, allowPaused: true });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
-    const db = auth.db;
-    const user = auth.user;
-    const membership = auth.membership;
-    const tenantId = membership.tenantId;
-    const tenant = auth.tenant;
-
-    // 1. Check for existing consent record in PostgreSQL
-    const consentRow = await db.consentRecord.findFirst({
-      where: {
-        OR: [
-          { userId: user.id },
-          ...(user.email ? [{ email: { equals: user.email, mode: "insensitive" as const } }] : []),
-          { tenantId },
-        ],
-        action: "GRANTED",
-      },
-      orderBy: { createdAt: "desc" },
-    }).catch(() => null);
-
-    // 2. Check for audit event indicating consent on record
-    const auditRow = await db.auditEvent.findFirst({
-      where: {
-        tenantId,
-        action: { in: ["consent.recorded", "consent.accepted", "company.created"] },
-      },
-      orderBy: { createdAt: "desc" },
-    }).catch(() => null);
-
-    const isAccepted = Boolean(consentRow || auditRow || membership.status === "ACTIVE");
-
-    const acceptedDate =
-      consentRow?.createdAt ||
-      auditRow?.createdAt ||
-      membership.createdAt ||
-      new Date();
-
-    const formattedDate = new Date(acceptedDate).toLocaleDateString("en-IN", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
-
-    return NextResponse.json({
-      ok: true,
-      accepted: isAccepted,
-      consent: {
-        status: isAccepted ? "CURRENT" : "MISSING",
-        version: "1.0 (DPDP Act, 2023)",
-        acceptedAt: formattedDate,
-        rawTimestamp: acceptedDate,
-        acceptedBy: user.displayName || user.email || "Workspace Member",
-        email: user.email || "",
-        tenantName: tenant.name || "FlowHRMS Workspace",
-        role: membership.role?.name || "Member",
-        purposes: [
-          "18_years_or_older",
-          "authorized_representative",
-          "terms_and_privacy_accepted",
-          "data_fiduciary_responsibility",
-          "account_service_messages",
-          "security_audit_logs",
-        ],
-      },
-    });
+    const standing = await standingFor(auth.session, auth.role.name);
+    return NextResponse.json({ ok: true, ...standing });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load consent standing";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_CONSENT_GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "Your consent standing could not be loaded. Try again." },
+      { status: 500 }
+    );
   }
 }
 
 /**
- * Mobile DPDP Privacy & Consent API (POST /api/v1/consent)
- * Records explicit consent affirmation in PostgreSQL and appends immutable audit event.
+ * POST /api/v1/consent
+ * Body: { choices: { [noticeKey]: string[] } } — the purposes ticked for
+ * each notice, exactly as the web's acceptNoticesAction takes them. Only
+ * notices that apply to this person are accepted, and each must have every
+ * required purpose ticked.
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { allowConsentPending: true, allowPaused: true });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
-    const db = auth.db;
-    const user = auth.user;
-    const membership = auth.membership;
-    const tenantId = membership.tenantId;
-    const tenant = auth.tenant;
-
+    const session = auth.session;
     const body = await req.json().catch(() => ({}));
-    const { marketingConsent = false } = body;
+    const rawChoices: Record<string, unknown> =
+      body && typeof body.choices === "object" && body.choices !== null && !Array.isArray(body.choices)
+        ? body.choices
+        : {};
 
-    const notice = await db.consentNotice.findFirst({
-      where: { status: "PUBLISHED" },
-      orderBy: { version: "desc" },
-    }).catch(() => null);
+    const required = requiredNoticeKeys({ isOwner: session.membership.roleKey === "OWNER" });
+    const keys = Object.keys(rawChoices).filter((k): k is DocumentKey =>
+      (NOTICE_KEYS as readonly string[]).includes(k) && required.includes(k as DocumentKey),
+    );
+    if (keys.length === 0) {
+      return NextResponse.json({ ok: false, error: "Nothing to accept." }, { status: 400 });
+    }
 
-    const lastRecord = await db.consentRecord.findFirst({
-      orderBy: { seq: "desc" },
-      select: { recordHash: true },
-    }).catch(() => null);
-
-    const prevHash = lastRecord?.recordHash || "genesis-mobile";
-    const now = new Date();
-
-    // 1. Create ConsentRecord if notice exists
-    if (notice) {
-      await db.consentRecord.create({
-        data: {
-          noticeId: notice.id,
-          noticeKey: notice.key,
-          noticeVersion: notice.version,
-          noticeHash: notice.sha256,
-          userId: user.id,
-          email: user.email || "user@flowacord.com",
-          tenantId,
-          tenantName: tenant.name || "FlowHRMS Workspace",
-          subject: "ACCOUNT_HOLDER",
-          action: "GRANTED",
-          purposes: {
-            required: [
-              "age_verified_18_plus",
-              "authorized_representative",
-              "terms_and_privacy_accepted",
-              "data_fiduciary_responsibility",
-              "account_service_messages",
-              "security_logs",
-            ],
-            optional: marketingConsent ? ["marketing_communications"] : [],
-          },
-          method: "FlowHRMS Mobile App Consent Screen",
-          language: "en",
-          ipAddress: req.headers.get("x-forwarded-for") || "127.0.0.1",
-          userAgent: req.headers.get("user-agent") || "FlowHRMS Mobile App",
-          createdAt: now,
-          prevHash,
-          recordHash: `hash-${Date.now()}-${user.id}`,
-        },
-      }).catch((err) => {
-        console.warn("[consent/record] Could not append consentRecord, falling back to auditEvent:", err);
+    const meta = await requestMeta();
+    const entries: ConsentEntry[] = [];
+    for (const key of keys) {
+      const doc = CURRENT_DOCUMENTS[key];
+      const sent = rawChoices[key];
+      const ticked = Array.isArray(sent) ? sent.filter((p): p is string => typeof p === "string") : [];
+      const result = choicesFor(doc, ticked);
+      if (!result.ok) {
+        return NextResponse.json(
+          { ok: false, error: `Tick every required box in "${doc.title}" to continue.` },
+          { status: 400 }
+        );
+      }
+      entries.push({
+        noticeKey: key,
+        subject: subjectFor(key),
+        action: "GRANTED",
+        purposes: result.choices,
+        userId: session.user.id,
+        email: session.user.email ?? "",
+        tenantId: session.tenant.id,
+        tenantName: session.tenant.name,
+        method: "checkbox+submit:mobile/consent",
+        withDocuments: key === "customer_terms" ? ["terms", "privacy"] : undefined,
+        ...meta,
       });
     }
 
-    // 2. Append immutable Audit Event in PostgreSQL
-    await db.auditEvent.create({
-      data: {
-        tenantId,
-        actorUserId: user.id,
-        actorType: "USER",
-        action: "consent.recorded",
-        entityType: "dpdp_consent",
-        entityId: user.id,
-        reason: "User affirmed DPDP 2023 privacy and terms of service in Mobile App",
-        metadata: {
-          version: "1.0",
-          marketingConsent: Boolean(marketingConsent),
-          timestamp: now.toISOString(),
-        },
-      },
-    }).catch(() => null);
+    try {
+      await recordConsents(entries);
+    } catch (err) {
+      if (err instanceof NoticeNotPublished) {
+        console.error("[API_V1_CONSENT_POST] notice not published", err);
+        return NextResponse.json(
+          { ok: false, error: "Consent can't be recorded right now. Please try again later." },
+          { status: 503 }
+        );
+      }
+      throw err;
+    }
 
-    return NextResponse.json({
-      ok: true,
-      message: "DPDP 2023 Consent on record. You do not need to accept it again.",
-      accepted: true,
-      consent: {
-        status: "CURRENT",
-        version: "1.0 (DPDP Act, 2023)",
-        acceptedAt: now.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }),
-        acceptedBy: user.displayName || user.email || "Workspace Member",
+    await recordAuditEvent(session, {
+      action: "consent.granted",
+      entityType: "user",
+      entityId: session.user.id,
+      metadata: {
+        notices: entries.map((e) => `${e.noticeKey} v${CURRENT_DOCUMENTS[e.noticeKey].version}`),
       },
     });
+
+    const standing = await standingFor(session, auth.role.name);
+    return NextResponse.json({
+      ok: true,
+      message: "Thank you — your consent is recorded.",
+      ...standing,
+    });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to record consent";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_CONSENT_POST]", err);
+    return NextResponse.json(
+      { ok: false, error: "Your consent could not be recorded. Try again." },
+      { status: 500 }
+    );
   }
 }

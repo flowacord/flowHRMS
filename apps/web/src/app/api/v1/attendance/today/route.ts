@@ -1,10 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { visibleIds } from "@/lib/authz/scope";
+import { loadRecordScope } from "@/lib/authz/record-scope";
 
 export const dynamic = "force-dynamic";
 
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
+/** One row of the team roster shown to attendance viewers. */
+interface TeamRosterEntry {
+  id: string;
+  name: string;
+  code: string;
+  role: string;
+  email: string | null | undefined;
+  phone: string | null | undefined;
+  status: string;
+  attendanceStatus: "present" | "late" | "checked_out" | "not_recorded" | "needs_review";
+  isCheckedIn: boolean;
+  isCheckedOut: boolean;
+  isLate: boolean;
+  needsReview: boolean;
+  reviewStatus: string;
+  location: string;
+  initials: string;
+  checkInTime: string | null;
+  checkOutTime: string | null;
+  lateMinutes: number;
 }
 
 function formatClockTime(date?: Date | null): string | null {
@@ -33,53 +52,29 @@ import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "ATTENDANCE" });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
     const membership = auth.membership;
+    const session = auth.session;
 
-    const tenantId = membership.tenantId;
+    const tenantId = session.tenant.id;
     const membershipId = membership.id;
 
     // Today's workDate at midnight UTC
     const todayIso = new Date().toISOString().split("T")[0];
     const workDate = new Date(`${todayIso}T00:00:00.000Z`);
 
-    // Ensure or fetch active branch
+    // Read only: a GET never creates or renames branches or shifts. What is
+    // missing is reported with the defaults below.
     let branch = membership.branch;
     if (!branch) {
       branch = await db.branch.findFirst({
         where: { tenantId, isActive: true },
-      }).catch(() => null);
-    }
-    if (branch && (branch.name.toLowerCase().includes("placeholder") || branch.address?.toLowerCase().includes("placeholder"))) {
-      branch = await db.branch.update({
-        where: { id: branch.id },
-        data: {
-          name: "Main Branch",
-          address: "Headquarters Office",
-          lat: branch.lat ?? 28.4960,
-          lng: branch.lng ?? 77.4381,
-          radiusM: 500,
-        },
-      }).catch(() => branch);
-    }
-    if (!branch) {
-      // Seed default branch if none exists
-      branch = await db.branch.create({
-        data: {
-          tenantId,
-          name: "Main Branch",
-          address: "Headquarters Office",
-          lat: 28.4960,
-          lng: 77.4381,
-          radiusM: 500,
-          isActive: true,
-        },
-      }).catch(() => null);
+      });
     }
 
     const cleanBranchName = (branch?.name || "Main Branch")
@@ -92,19 +87,7 @@ export async function GET(req: NextRequest) {
     if (!shift) {
       shift = await db.shift.findFirst({
         where: { tenantId, isDefault: true },
-      }).catch(() => null);
-    }
-    if (!shift) {
-      shift = await db.shift.create({
-        data: {
-          tenantId,
-          name: "General Shift",
-          startMinutes: 540, // 09:00 AM
-          endMinutes: 1080,  // 06:00 PM
-          graceMinutes: 15,
-          isDefault: true,
-        },
-      }).catch(() => null);
+      });
     }
 
     // Format shift start & end
@@ -209,11 +192,13 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // Query team roster if caller is Admin / Owner
-    const roleKey = membership.role?.key?.toLowerCase();
-    const isAdmin = roleKey === "admin" || roleKey === "owner";
+    // Team roster: needs attendance.view, and shows only the caller's team
+    // (company-wide roles: everyone) — the web's admin/attendance page.
+    // Contact details need employees.view, as on the employee directory.
+    const isAdmin = session.permissions.has("attendance.view");
+    const showContact = session.permissions.has("employees.view");
 
-    let teamRoster: any[] = [];
+    let teamRoster: TeamRosterEntry[] = [];
     let teamMetrics = {
       total: 0,
       present: 0,
@@ -224,8 +209,9 @@ export async function GET(req: NextRequest) {
     };
 
     if (isAdmin) {
+      const visible = visibleIds(await loadRecordScope(session), membershipId);
       const allMembers = await db.tenantMembership.findMany({
-        where: { tenantId, status: "ACTIVE" },
+        where: { tenantId, status: "ACTIVE", ...(visible ? { id: { in: visible } } : {}) },
         include: {
           user: true,
           role: true,
@@ -237,6 +223,7 @@ export async function GET(req: NextRequest) {
         where: {
           tenantId,
           workDate,
+          ...(visible ? { membershipId: { in: visible } } : {}),
         },
       });
 
@@ -255,7 +242,7 @@ export async function GET(req: NextRequest) {
 
       teamRoster = allMembers.map((m) => {
         const memberRecord = recordByMemberId.get(m.id);
-        const name = m.user?.displayName || m.user?.email?.split("@")[0] || "Employee";
+        const name = m.user?.displayName || "Employee";
         const initials = name
           .split(" ")
           .map((n) => n[0])
@@ -305,8 +292,8 @@ export async function GET(req: NextRequest) {
           name,
           code: m.employeeCode || `EMP-${m.id.slice(0, 4)}`,
           role: m.role?.name || m.role?.key || "Employee",
-          email: m.user?.email,
-          phone: m.user?.phone,
+          email: showContact ? m.user?.email : undefined,
+          phone: showContact ? m.user?.phone : undefined,
           status: m.status.toLowerCase(),
           attendanceStatus: memberAttendanceStatus,
           isCheckedIn: isMemberCheckedIn,
@@ -365,8 +352,10 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    console.error("GET /api/v1/attendance/today error:", err);
-    const message = err instanceof Error ? err.message : "Failed to load attendance";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_ATTENDANCE_TODAY]", err);
+    return NextResponse.json(
+      { ok: false, error: "Attendance could not be loaded. Try again." },
+      { status: 500 }
+    );
   }
 }

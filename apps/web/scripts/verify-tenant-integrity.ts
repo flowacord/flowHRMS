@@ -16,7 +16,7 @@ loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../src/generated/prisma/client";
+import { PrismaClient, type Prisma } from "../src/generated/prisma/client";
 
 const connectionString = process.env.DIRECT_URL ?? process.env.DATABASE_URL;
 if (!connectionString) {
@@ -111,10 +111,12 @@ async function main() {
   }
 
   // 5. Orphaned Records Check
+  // tenant/tenantId are required, so the generated where-types don't accept
+  // null; the filters are cast deliberately (a query error counts as 0).
   console.log(`\n[5] Checking for Orphaned Business Records...`);
-  const orphanLeaves = await db.leaveRequest.count({ where: { tenant: { is: null as any } } }).catch(() => 0);
-  const orphanPunches = await db.attendancePunch.count({ where: { tenant: { is: null as any } } }).catch(() => 0);
-  const orphanPayrolls = await db.payrollLine.count({ where: { tenantId: null as any } }).catch(() => 0);
+  const orphanLeaves = await db.leaveRequest.count({ where: { tenant: { is: null } } as unknown as Prisma.LeaveRequestWhereInput }).catch(() => 0);
+  const orphanPunches = await db.attendancePunch.count({ where: { tenant: { is: null } } as unknown as Prisma.AttendancePunchWhereInput }).catch(() => 0);
+  const orphanPayrolls = await db.payrollLine.count({ where: { tenantId: null } as unknown as Prisma.PayrollLineWhereInput }).catch(() => 0);
 
   console.log(`  - Orphaned Leave Requests: ${orphanLeaves}`);
   console.log(`  - Orphaned Attendance Punches: ${orphanPunches}`);

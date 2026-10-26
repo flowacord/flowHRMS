@@ -7,9 +7,7 @@ import { slugify } from "@/lib/platform/slug";
 import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
 import { choicesFor } from "@/lib/consent/chain";
 import { appendConsents, requestMeta } from "@/lib/consent/record";
-import { generateInviteToken, hashInviteToken } from "@/lib/invites/token";
-import { emailConfigured, sendMail } from "@/lib/email/send";
-import { verifyEmailMessage } from "@/lib/email/templates";
+import { sendOwnerVerification } from "./owner-verification";
 import {
   EMAIL_TAKEN,
   MOBILE_TAKEN,
@@ -63,8 +61,6 @@ const STEP_OF: Record<string, number> = {
   heardFrom: 3,
   consents: 4,
 };
-
-const VERIFY_TTL_DAYS = 7;
 
 function siteOrigin(): string {
   return process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "https://hrms.flowacord.com";
@@ -195,27 +191,14 @@ export async function startTrialAction(input: SignupInput): Promise<StartTrialRe
   if (!result.ok) return { ok: false, error: result.error };
 
   // Prove the email address. Until it is, the company cannot invite staff.
-  const verifyToken = generateInviteToken();
-  await db.emailVerification.create({
-    data: {
-      tenantId: result.tenantId,
-      userId: result.ownerUserId,
-      email: data.email,
-      tokenHash: hashInviteToken(verifyToken),
-      expiresAt: new Date(Date.now() + VERIFY_TTL_DAYS * 24 * 60 * 60 * 1000),
-    },
+  const verificationEmailSent = await sendOwnerVerification({
+    tenantId: result.tenantId,
+    userId: result.ownerUserId,
+    email: data.email,
+    name: data.name,
+    companyName: data.companyName,
+    trialEndsAt: endsAt,
   });
-  let verificationEmailSent = false;
-  if (emailConfigured()) {
-    const message = verifyEmailMessage({
-      name: data.name,
-      companyName: data.companyName,
-      url: `${siteOrigin()}/verify-email/${encodeURIComponent(verifyToken)}`,
-      trialEndsAt: endsAt,
-    });
-    const sent = await sendMail({ to: data.email, ...message });
-    verificationEmailSent = sent.sent;
-  }
 
   return {
     ok: true,

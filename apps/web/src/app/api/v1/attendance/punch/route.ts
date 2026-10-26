@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import type { AppSession } from "@/lib/auth/types";
+import type { AttendancePunch, AttendanceRecord } from "@/generated/prisma/client";
+import { recordAuditEvent } from "@/lib/audit";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import { evaluateAccess } from "@/lib/authz/flags";
 
 export const dynamic = "force-dynamic";
 
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
+/** An attendance feature switch, evaluated as the web does (lib/attendance/actions.ts). */
+async function featureOn(session: AppSession, feature: string): Promise<boolean> {
+  const entitlements = await loadEntitlements(session.tenant.id, session.user.id);
+  return evaluateAccess({ session, entitlements, module: "ATTENDANCE", feature }).allowed;
 }
 
 function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -39,13 +45,14 @@ import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "ATTENDANCE" });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
     const caller = auth.membership;
+    const session = auth.session;
 
     const body = await req.json().catch(() => ({}));
     const rawAction = String(body.action || body.type || "").trim().toLowerCase();
@@ -67,12 +74,10 @@ export async function POST(req: NextRequest) {
       latitude,
       longitude,
       accuracy,
-      address,
       note,
       targetMembershipId,
       timestamp,
       isMocked,
-      clientRequestId,
     } = body;
 
     // 0. Coordinate & Accuracy Sanity Validation
@@ -121,22 +126,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Check if admin is checking in another employee
-    let effectiveMembership: any = caller;
-    const roleKey = caller.role?.key?.toLowerCase();
-    const isAdmin = roleKey === "admin" || roleKey === "owner";
-
-    if (targetMembershipId && isUuid(targetMembershipId) && isAdmin) {
-      const target = await db.tenantMembership.findUnique({
-        where: { id: targetMembershipId },
-        include: { tenant: true, role: true, user: true, branch: true, shift: true },
-      });
-      if (target && target.tenantId === caller.tenantId) {
-        effectiveMembership = target;
-      }
+    // People punch only for themselves, as on the web: there is no
+    // attendance override yet (catalog `attendance.override` is built:false).
+    if (targetMembershipId && targetMembershipId !== caller.id) {
+      return NextResponse.json(
+        { ok: false, error: "You can only check yourself in or out." },
+        { status: 403 }
+      );
     }
+    const effectiveMembership = caller;
 
-    const tenantId = effectiveMembership.tenantId;
+    const tenantId = session.tenant.id;
     const membershipId = effectiveMembership.id;
 
     // 3. High-Confidence Accuracy Threshold Guard (> 100m rejected immediately; > 50m prompts to retry near window/Wi-Fi)
@@ -156,7 +156,14 @@ export async function POST(req: NextRequest) {
 
     // Resolve branch: If user has canCheckInAtAnyBranch, allow nearest active branch
     let branch = effectiveMembership.branch;
-    if (effectiveMembership.canCheckInAtAnyBranch && typeof latitude === "number" && typeof longitude === "number") {
+    // The per-person roaming setting only counts when the company has the
+    // feature on (lib/attendance/service.ts).
+    if (
+      effectiveMembership.canCheckInAtAnyBranch &&
+      typeof latitude === "number" &&
+      typeof longitude === "number" &&
+      (await featureOn(session, "any_branch_check_in"))
+    ) {
       const allBranches = await db.branch.findMany({
         where: { tenantId, isActive: true },
       });
@@ -290,7 +297,8 @@ export async function POST(req: NextRequest) {
     }
 
     // Find existing record for today (handling overnight shifts if check-out)
-    let record = await db.attendanceRecord.findFirst({
+    // `punches` is absent when the record is yesterday's unclosed shift (below).
+    let record: (AttendanceRecord & { punches?: AttendancePunch[] }) | null = await db.attendanceRecord.findFirst({
       where: {
         tenantId,
         membershipId,
@@ -303,7 +311,7 @@ export async function POST(req: NextRequest) {
 
     // If checking out and no record today, check if punch-out belongs to an overnight shift started yesterday
     if (!record && action === "check-out" && previousUnclosed) {
-      record = previousUnclosed as any;
+      record = previousUnclosed;
     }
 
     const isCheckIn = action === "check-in";
@@ -400,7 +408,32 @@ export async function POST(req: NextRequest) {
         });
 
         record = txResult;
+
+        await recordAuditEvent(session, {
+          action: "attendance.checkin",
+          entityType: "attendance_record",
+          entityId: txResult.id,
+          reason: reasonText ?? undefined,
+          after: {
+            checkInAt: now.toISOString(),
+            outcome: locationOutcome,
+            distanceM,
+            lateMinutes,
+            branch: branch?.name ?? null,
+          },
+        });
       } else {
+        // A closed day re-opens only when the company allows more than one
+        // visit a day — otherwise say no, as the web does.
+        if (!(await featureOn(session, "multiple_punch"))) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: `You already checked out at ${record.checkOutAt ? formatClockTime(record.checkOutAt) : "an earlier time"}. Your company records one check-in per day, so this one can't be added. Ask your manager if you worked again today.`,
+            },
+            { status: 409 }
+          );
+        }
         // Re-opening visit or multi-punch in atomic transaction
         const existingRec = record!;
         const clientCapturedDate = typeof timestamp === "number" && timestamp > 0 ? new Date(timestamp) : null;
@@ -432,6 +465,19 @@ export async function POST(req: NextRequest) {
               branchId: branch?.id ?? null,
             },
           });
+        });
+
+        await recordAuditEvent(session, {
+          action: "attendance.checkin",
+          entityType: "attendance_record",
+          entityId: existingRec.id,
+          after: {
+            punch: nextSeq,
+            checkInAt: now.toISOString(),
+            outcome: locationOutcome,
+            distanceM,
+            branch: branch?.name ?? null,
+          },
         });
       }
 
@@ -485,6 +531,7 @@ export async function POST(req: NextRequest) {
       // Close the open punch sequence
       const openPunch = await db.attendancePunch.findFirst({
         where: {
+          tenantId,
           recordId: record.id,
           checkOutAt: null,
         },
@@ -502,6 +549,17 @@ export async function POST(req: NextRequest) {
           },
         });
       }
+
+      await recordAuditEvent(session, {
+        action: "attendance.checkout",
+        entityType: "attendance_record",
+        entityId: record.id,
+        after: {
+          checkOutAt: now.toISOString(),
+          outcome: locationOutcome,
+          branch: branch?.name ?? null,
+        },
+      });
 
       const workedMs = now.getTime() - new Date(record.checkInAt).getTime();
       const workedHours = (workedMs / 3600000).toFixed(1);
@@ -521,8 +579,10 @@ export async function POST(req: NextRequest) {
       });
     }
   } catch (err: unknown) {
-    console.error("POST /api/v1/attendance/punch error:", err);
-    const message = err instanceof Error ? err.message : "Punch recording failed";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_ATTENDANCE_PUNCH]", err);
+    return NextResponse.json(
+      { ok: false, error: "Your punch could not be recorded. Try again." },
+      { status: 500 }
+    );
   }
 }

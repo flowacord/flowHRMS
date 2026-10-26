@@ -1330,6 +1330,18 @@ model IdentityProvisioningOperation {
   @@map("identity_provisioning_operations")
 }
 
+/// Request counters for rate limiting (apps/web/src/lib/security/rate-limiter.ts).
+/// Keys are hashed, so no IP address or email is stored.
+model RateLimitEntry {
+  key       String   @id
+  count     Int      @default(1)
+  resetAt   DateTime @map("reset_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([resetAt], map: "idx_rate_limit_reset_at")
+  @@map("rate_limit_entries")
+}
+
 // --------------------------------------------------------- action requests
 
 /// What kind of decision is being asked for. Each maps to an existing

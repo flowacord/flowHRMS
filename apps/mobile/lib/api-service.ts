@@ -654,13 +654,21 @@ export const featureService = {
 
   async getConsentStanding() {
     const res = await apiClient<any>('/consent', { method: 'GET' });
+    if (!res.data?.ok) throw new Error(res.error || 'Consent standing unavailable');
     return {
       accepted: Boolean(res.data?.accepted),
       consent: res.data?.consent ?? null,
+      /** Notices still needing a decision, each with its purposes. */
+      notices: (res.data?.notices ?? []) as Array<{
+        key: string;
+        title: string;
+        purposes: Array<{ key: string; label: string; required: boolean }>;
+      }>,
     };
   },
 
-  async recordConsent(payload?: { marketingConsent?: boolean }) {
+  /** `choices`: the purposes ticked per notice — what the server records as granted. */
+  async recordConsent(payload: { choices: Record<string, string[]> }) {
     const res = await apiClient<any>('/consent', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
@@ -704,6 +712,8 @@ export const workspaceService = {
     teamSize?: string;
     city?: string;
     state?: string;
+    /** The owner's DPDP consent for the new company (required by the server). */
+    dpdpConsent: boolean;
   }) {
     const res = await apiClient<{ ok: boolean; message?: string; tenant?: any }>('/tenants', {
       method: 'POST',

@@ -1,8 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import type { LeaveStatus } from "@/generated/prisma/client";
 import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
+import { recordAuditEvent } from "@/lib/audit";
+import { notify } from "@/lib/notifications";
+import { awardForLeaveApproval } from "@/lib/performance/award";
+import { clearActionRequest, raiseLeaveRequest, SUBJECT } from "@/lib/actions/raise";
+import {
+  ALREADY_DECIDED,
+  DECIDABLE_STATUSES,
+  QUESTION_NEEDED,
+  isDecidable,
+  selfDecisionRefusal,
+} from "@/lib/authz/approvals";
+import { decidableWhere, decisionScopeRefusal } from "@/lib/authz/scope";
+import { loadRecordScope } from "@/lib/authz/record-scope";
+import { formatDateRange, overlaps, payrollMonthLabel } from "@/lib/leave/policy";
 
 export const dynamic = "force-dynamic";
+
+/** One team leave request as the mobile approval queue shows it. */
+interface TeamLeaveRequestRow {
+  id: string;
+  employeeName: string;
+  employeeCode: string;
+  branch: string;
+  category: string;
+  type: string;
+  startDate: string;
+  endDate: string;
+  dateRange: string;
+  days: number;
+  reason: string;
+  status: LeaveStatus;
+  appliedOn: string;
+}
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const DECISIONS = ["APPROVED", "REJECTED", "DETAILS_REQUESTED"] as const;
+type Decision = (typeof DECISIONS)[number];
 
 type LeaveTypeEnum = "FULL_DAY" | "HALF_DAY" | "EMERGENCY";
 
@@ -116,17 +151,16 @@ function computeDynamicBalances(approvedRequests: Array<{
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "LEAVE" });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
     const membership = auth.membership;
-    const isPrivileged =
-      auth.isOwner ||
-      auth.membership.permissions.has("leave.approve") ||
-      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key);
+    const session = auth.session;
+    // The web's leave queue (admin/leave/page.tsx) needs leave.view.
+    const canViewTeam = session.permissions.has("leave.view");
 
     // Query real leave requests from PostgreSQL for this employee
     const userRequests = await db.leaveRequest.findMany({
@@ -167,12 +201,18 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    // Query team requests for manager/admin visibility only
-    let formattedTeamRequests: any[] = [];
-    if (isPrivileged) {
+    // Team requests: only people in the caller's team (company-wide roles:
+    // everyone), and their own left out unless they are the Owner — the
+    // same line the web's queue draws (lib/authz/scope.ts decidableWhere).
+    let formattedTeamRequests: TeamLeaveRequestRow[] = [];
+    if (canViewTeam) {
       const rawTeamRequests = await db.leaveRequest.findMany({
         where: {
-          tenantId: membership.tenantId,
+          tenantId: session.tenant.id,
+          ...decidableWhere(
+            { membershipId: session.membership.id, roleKey: session.membership.roleKey },
+            await loadRecordScope(session),
+          ),
         },
         include: {
           membership: {
@@ -232,25 +272,29 @@ export async function GET(req: NextRequest) {
       }
     );
   } catch (err: unknown) {
-    console.error("GET /api/v1/leave error:", err);
-    const message = err instanceof Error ? err.message : "Database error";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_LEAVE_GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "Leave could not be loaded. Try again." },
+      { status: 500 }
+    );
   }
 }
 
 /**
  * POST /api/v1/leave
- * Inserts the leave request directly into PostgreSQL via Prisma.
+ * Files a leave request for the caller, with the web's rules
+ * (lib/leave/actions.ts requestLeaveAction): dates checked, overlaps
+ * refused with the dates named, audited, approvers told.
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "LEAVE" });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
-    const membership = auth.membership;
+    const session = auth.session;
     const body = await req.json().catch(() => ({}));
     const { leaveType, leaveCategory, startDate, endDate, reason, isHalfDay } = body;
 
@@ -260,9 +304,33 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (!DATE_ONLY.test(String(startDate)) || !DATE_ONLY.test(String(endDate))) {
+      return NextResponse.json(
+        { ok: false, error: "Use a date like 2026-08-12." },
+        { status: 400 }
+      );
+    }
+    if (endDate < startDate) {
+      return NextResponse.json(
+        { ok: false, error: "The end date cannot be before the start date." },
+        { status: 400 }
+      );
+    }
+    if (typeof reason === "string" && reason.trim().length > 500) {
+      return NextResponse.json(
+        { ok: false, error: "Keep the reason under 500 characters." },
+        { status: 400 }
+      );
+    }
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = new Date(`${startDate}T00:00:00.000Z`);
+    const end = new Date(`${endDate}T00:00:00.000Z`);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+      return NextResponse.json(
+        { ok: false, error: "Use a date like 2026-08-12." },
+        { status: 400 }
+      );
+    }
 
     // Normalize type and category
     let normalizedType: LeaveTypeEnum = normalizeLeaveType(leaveType);
@@ -272,18 +340,40 @@ export async function POST(req: NextRequest) {
       normalizedType = "HALF_DAY";
     }
 
+    // Overlap guard — a request waiting on details can still be approved,
+    // so it counts too.
+    const existing = await db.leaveRequest.findMany({
+      where: {
+        tenantId: session.tenant.id,
+        membershipId: session.membership.id,
+        status: { in: [...DECIDABLE_STATUSES, "APPROVED"] },
+      },
+      select: { startDate: true, endDate: true },
+    });
+    const clash = existing.find((e) =>
+      overlaps({ start, end }, { start: e.startDate, end: e.endDate }),
+    );
+    if (clash) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `You already have leave for ${formatDateRange(clash.startDate, clash.endDate, session.tenant.timezone)}. Cancel it first or choose other dates.`,
+        },
+        { status: 409 }
+      );
+    }
+
     const daysCount = calculateDays(startDate, endDate, Boolean(isHalfDay || normalizedType === "HALF_DAY"));
 
-    let finalReason = (reason || "").trim() || "Applied via FlowHRMS Mobile";
+    let finalReason = (typeof reason === "string" ? reason : "").trim() || "Applied via FlowHRMS Mobile";
     if (leaveCategory && !finalReason.startsWith(`[${leaveCategory}]`)) {
       finalReason = `[${leaveCategory}] ${finalReason}`;
     }
 
-    // Create the row directly in PostgreSQL scoped to auth tenant and membership
     const created = await db.leaveRequest.create({
       data: {
-        tenantId: membership.tenantId,
-        membershipId: membership.id,
+        tenantId: session.tenant.id,
+        membershipId: session.membership.id,
         type: normalizedType,
         startDate: start,
         endDate: end,
@@ -293,6 +383,24 @@ export async function POST(req: NextRequest) {
         clientCapturedAt: new Date(),
       },
     });
+
+    await recordAuditEvent(session, {
+      action: "leave.requested",
+      entityType: "leave_request",
+      entityId: created.id,
+      reason: finalReason,
+      after: { type: normalizedType, startDate, endDate, unpaidDays: daysCount },
+    });
+
+    const dates = formatDateRange(start, end, session.tenant.timezone);
+    await notify.leaveRequested(session, created.id, dates);
+    await raiseLeaveRequest(
+      session,
+      created.id,
+      session.membership.id,
+      session.user.displayName,
+      dates,
+    );
 
     const appliedStr = created.createdAt.toISOString().split("T")[0];
     const category = inferLeaveCategory({ type: normalizedType, reason: finalReason });
@@ -315,115 +423,156 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    console.error("POST /api/v1/leave error:", err);
-    const message = err instanceof Error ? err.message : "Failed to save leave request to database";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_LEAVE_POST]", err);
+    return NextResponse.json(
+      { ok: false, error: "The leave request could not be saved. Try again." },
+      { status: 500 }
+    );
   }
 }
 
 /**
  * PATCH /api/v1/leave
- * Allows an admin, HR, or manager to approve or reject an employee's leave request.
- * Strictly checks tenant scope and authority.
+ * Approve, reject or ask about a leave request — exactly the web's
+ * decideLeaveAction (lib/leave/actions.ts): leave.approve, nobody decides
+ * their own (Owner excepted), team scope, only open requests, first
+ * decision wins.
  */
 export async function PATCH(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, {
+      module: "LEAVE",
+      requiredPermission: "leave.approve",
+    });
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
-    const membership = auth.membership;
+    const session = auth.session;
     const body = await req.json().catch(() => ({}));
     const requestId = body.requestId || body.id;
-    const decision = body.decision || body.status;
-    const { paid, reason } = body;
+    const decision = String(body.decision || body.status || "").toUpperCase() as Decision;
 
-    if (!requestId || !decision) {
+    if (!isUuid(requestId) || !(DECISIONS as readonly string[]).includes(decision)) {
       return NextResponse.json(
-        { ok: false, error: "requestId (or id) and decision/status (APPROVED | REJECTED) are required." },
+        { ok: false, error: "requestId (or id) and decision (APPROVED | REJECTED | DETAILS_REQUESTED) are required." },
         { status: 400 }
       );
     }
 
-    if (decision === "REJECTED" && !reason?.trim()) {
-      return NextResponse.json(
-        { ok: false, error: "A rejection reason is required." },
-        { status: 400 }
-      );
+    const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) || undefined : undefined;
+    if (decision === "REJECTED" && !reason) {
+      return NextResponse.json({ ok: false, error: "Rejecting needs a reason." }, { status: 400 });
+    }
+    if (decision === "DETAILS_REQUESTED" && !reason) {
+      return NextResponse.json({ ok: false, error: QUESTION_NEEDED }, { status: 400 });
     }
 
-    // Verify leave request belongs to the caller's authorized tenant
-    const leave = await db.leaveRequest.findFirst({
-      where: {
-        id: requestId,
-        tenantId: membership.tenantId,
-      },
-      include: {
-        membership: {
-          include: { user: true },
-        },
-      },
+    const request = await db.leaveRequest.findFirst({
+      where: { id: requestId, tenantId: session.tenant.id },
+      include: { membership: { include: { user: true } } },
     });
-
-    if (!leave) {
+    if (!request) {
       return NextResponse.json(
-        { ok: false, error: "Leave request not found in this company workspace." },
+        { ok: false, error: "That request is no longer available." },
         { status: 404 }
       );
     }
 
-    // Privilege check: must be Owner, Admin, HR, hold leave.approve, or be the employee's reporting manager
-    const isPrivileged =
-      auth.isOwner ||
-      auth.membership.permissions.has("leave.approve") ||
-      ["ADMIN", "SUPER_ADMIN", "HR"].includes(auth.role.key) ||
-      leave.membership.reportingToId === membership.id;
+    const own = selfDecisionRefusal({
+      actor: { membershipId: session.membership.id, roleKey: session.membership.roleKey },
+      subjectMembershipId: request.membershipId,
+      kind: "leave",
+    });
+    if (own) return NextResponse.json({ ok: false, error: own }, { status: 403 });
 
-    if (!isPrivileged) {
-      return NextResponse.json(
-        { ok: false, error: "Access denied. Only company managers or administrators can review leave requests." },
-        { status: 403 }
-      );
+    const outside = decisionScopeRefusal(
+      await loadRecordScope(session),
+      session.membership.id,
+      request.membershipId,
+    );
+    if (outside) return NextResponse.json({ ok: false, error: outside }, { status: 403 });
+
+    if (!isDecidable(request.status)) {
+      return NextResponse.json({ ok: false, error: ALREADY_DECIDED }, { status: 409 });
     }
 
-    const isPaid = decision === "APPROVED" ? (paid !== undefined ? Boolean(paid) : true) : null;
+    // Paid or unpaid is an explicit choice — no silent default.
+    const paid = decision === "APPROVED" ? body.paid === true : null;
+    const before = { status: request.status, unpaidDays: request.unpaidDays };
 
-    const updated = await db.leaveRequest.update({
-      where: { id: requestId },
+    // Conditional on the request still being open: of two approvers pressing
+    // at once, exactly one write lands.
+    const written = await db.leaveRequest.updateMany({
+      where: {
+        id: request.id,
+        tenantId: session.tenant.id,
+        status: { in: [...DECIDABLE_STATUSES] },
+      },
       data: {
         status: decision,
-        paid: isPaid,
-        unpaidDays: isPaid ? 0 : leave.unpaidDays,
-        decidedById: membership.id,
+        paid,
+        unpaidDays: paid ? 0 : request.unpaidDays,
+        decidedById: session.membership.id,
         decidedAt: new Date(),
-        decisionReason: reason?.trim() || (decision === "APPROVED" ? "Approved by Manager" : null),
+        decisionReason: reason ?? null,
       },
     });
+    if (written.count === 0) {
+      return NextResponse.json({ ok: false, error: ALREADY_DECIDED }, { status: 409 });
+    }
 
-    // Write audit event inside tenant context
-    await db.auditEvent.create({
-      data: {
-        tenantId: membership.tenantId,
-        actorUserId: auth.user.id,
-        actorType: "USER",
-        action: `leave.${decision.toLowerCase()}`,
-        entityType: "leave_request",
-        entityId: requestId,
-        reason: reason?.trim() || `Leave ${decision.toLowerCase()} by ${auth.user.displayName}`,
-      },
-    }).catch(() => null);
-
-    return NextResponse.json({
-      ok: true,
-      message: `Leave request ${decision === "APPROVED" ? "approved" : "rejected"} successfully.`,
-      request: updated,
+    await recordAuditEvent(session, {
+      action: `leave.${decision.toLowerCase()}`,
+      entityType: "leave_request",
+      entityId: request.id,
+      reason,
+      before,
+      after: { status: decision, paid, unpaidDays: paid ? 0 : request.unpaidDays },
     });
+
+    await clearActionRequest(session, SUBJECT.leave, request.id, decision);
+
+    if (decision === "APPROVED") {
+      await awardForLeaveApproval({
+        session,
+        membershipId: request.membershipId,
+        leaveRequestId: request.id,
+        requestedAt: request.createdAt,
+        startDate: request.startDate,
+      });
+    }
+
+    await notify.leaveDecision(
+      session,
+      request.membership.userId,
+      decision,
+      formatDateRange(request.startDate, request.endDate, session.tenant.timezone),
+      reason,
+    );
+
+    const updated = await db.leaveRequest.findFirst({
+      where: { id: request.id, tenantId: session.tenant.id },
+    });
+
+    const name = request.membership.user.displayName;
+    const month = payrollMonthLabel(request.startDate, session.tenant.timezone);
+    const message =
+      decision === "APPROVED"
+        ? paid
+          ? `Approved as paid. No deduction for ${name}.`
+          : `Approved. ${request.unpaidDays} unpaid days applied to ${month} payroll for ${name}.`
+        : decision === "REJECTED"
+          ? `Rejected. ${name} has been told why.`
+          : `Details requested from ${name}.`;
+
+    return NextResponse.json({ ok: true, message, request: updated });
   } catch (err: unknown) {
-    console.error("PATCH /api/v1/leave error:", err);
-    const message = err instanceof Error ? err.message : "Failed to update leave request";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_LEAVE_PATCH]", err);
+    return NextResponse.json(
+      { ok: false, error: "The decision could not be saved. Try again." },
+      { status: 500 }
+    );
   }
 }
-

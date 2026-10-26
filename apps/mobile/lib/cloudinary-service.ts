@@ -26,75 +26,6 @@ export interface CloudinaryUploadResult {
   error?: string;
 }
 
-const DEFAULT_CLOUD_NAME = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME || 'cui7fbag';
-const DEFAULT_API_KEY = process.env.EXPO_PUBLIC_CLOUDINARY_API_KEY || '898134516848951';
-const DEFAULT_API_SECRET = process.env.EXPO_PUBLIC_CLOUDINARY_API_SECRET || 'R3lN7J21odPk7F0-lm5DkU__Xks';
-
-/**
- * Pure JavaScript SHA-1 implementation matching Cloudinary's standard signature algorithm.
- */
-function sha1(msg: string): string {
-  function rotl(n: number, s: number) {
-    return (n << s) | (n >>> (32 - s));
-  }
-  function toHex(n: number) {
-    let s = '';
-    for (let i = 7; i >= 0; i--) s += ((n >>> (i * 4)) & 0xf).toString(16);
-    return s;
-  }
-  const str = unescape(encodeURIComponent(msg));
-  const words: number[] = [];
-  for (let i = 0; i < str.length; i++) {
-    words[i >> 2] = (words[i >> 2] || 0) | ((str.charCodeAt(i) & 0xff) << (24 - (i % 4) * 8));
-  }
-  words[str.length >> 2] = (words[str.length >> 2] || 0) | (0x80 << (24 - (str.length % 4) * 8));
-  words[(((str.length + 8) >> 6) << 4) + 15] = str.length * 8;
-
-  let h0 = 0x67452301,
-    h1 = 0xefcdab89,
-    h2 = 0x98badcfe,
-    h3 = 0x10325476,
-    h4 = 0xc3d2e1f0;
-  const w = new Array(80);
-
-  for (let i = 0; i < words.length; i += 16) {
-    for (let t = 0; t < 16; t++) w[t] = words[i + t] || 0;
-    for (let t = 16; t < 80; t++) w[t] = rotl(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
-    let a = h0,
-      b = h1,
-      c = h2,
-      d = h3,
-      e = h4;
-    for (let t = 0; t < 80; t++) {
-      let f: number, k: number;
-      if (t < 20) {
-        f = (b & c) | (~b & d);
-        k = 0x5a827999;
-      } else if (t < 40) {
-        f = b ^ c ^ d;
-        k = 0x6ed9eba1;
-      } else if (t < 60) {
-        f = (b & c) | (b & d) | (c & d);
-        k = 0x8f1bbcdc;
-      } else {
-        f = b ^ c ^ d;
-        k = 0xca62c1d6;
-      }
-      const temp = (rotl(a, 5) + f + e + k + w[t]) | 0;
-      e = d;
-      d = c;
-      c = rotl(b, 30);
-      b = a;
-      a = temp;
-    }
-    h0 = (h0 + a) | 0;
-    h1 = (h1 + b) | 0;
-    h2 = (h2 + c) | 0;
-    h3 = (h3 + d) | 0;
-    h4 = (h4 + e) | 0;
-  }
-  return (toHex(h0) + toHex(h1) + toHex(h2) + toHex(h3) + toHex(h4)).toLowerCase();
-}
 
 /**
  * Upload a local file directly to Cloudinary.
@@ -120,47 +51,43 @@ export async function uploadToCloudinary(
 
   let signature = '';
   let timestamp = 0;
-  let apiKey = DEFAULT_API_KEY;
-  let cloudName = DEFAULT_CLOUD_NAME;
-  let folder = subFolder
-    ? `flowhrms/${folderCategory}/${subFolder}`
-    : `flowhrms/${folderCategory}`;
+  let apiKey = '';
+  let cloudName = '';
+  let folder = '';
+  let deliveryType = '';
 
-  // 1. Direct device-side signature using local credentials
-  if (DEFAULT_API_SECRET && apiKey && cloudName) {
-    timestamp = Math.floor(Date.now() / 1000);
-    const strToSign = `folder=${folder}&timestamp=${timestamp}${DEFAULT_API_SECRET}`;
-    signature = sha1(strToSign);
-  } else {
-    // Fallback: Query backend if secret is omitted on client
-    try {
-      const signRes = await apiClient<{
-        ok: boolean;
-        data?: {
-          signature: string;
-          timestamp: number;
-          apiKey: string;
-          cloudName: string;
-          folder: string;
-        };
-      }>('/cloudinary/sign', {
-        method: 'POST',
-        body: JSON.stringify({ folderCategory, subFolder, resourceType }),
-      });
+  // 1. The server signs every upload: the Cloudinary secret never leaves it.
+  // It also picks the company folder and makes the file private
+  // ("authenticated"), so it can only be opened through a link it signs.
+  try {
+    const signRes = await apiClient<{
+      ok: boolean;
+      data?: {
+        signature: string;
+        timestamp: number;
+        apiKey: string;
+        cloudName: string;
+        folder: string;
+        type: string;
+      };
+    }>('/cloudinary/sign', {
+      method: 'POST',
+      body: JSON.stringify({ folderCategory, subFolder, resourceType }),
+    });
 
-      if (signRes.data?.ok && signRes.data.data) {
-        signature = signRes.data.data.signature;
-        timestamp = signRes.data.data.timestamp;
-        apiKey = signRes.data.data.apiKey;
-        cloudName = signRes.data.data.cloudName;
-        folder = signRes.data.data.folder;
-      }
-    } catch {
-      // Ignored
+    if (signRes.data?.ok && signRes.data.data) {
+      signature = signRes.data.data.signature;
+      timestamp = signRes.data.data.timestamp;
+      apiKey = signRes.data.data.apiKey;
+      cloudName = signRes.data.data.cloudName;
+      folder = signRes.data.data.folder;
+      deliveryType = signRes.data.data.type;
     }
+  } catch {
+    // Reported below as "could not generate credentials".
   }
 
-  if (!signature || !cloudName || !apiKey) {
+  if (!signature || !cloudName || !apiKey || !deliveryType) {
     return {
       ok: false,
       error: 'Could not generate Cloudinary upload credentials.',
@@ -209,6 +136,7 @@ export async function uploadToCloudinary(
               timestamp,
               signature,
               folder,
+              type: deliveryType,
             }),
           });
 
@@ -236,6 +164,7 @@ export async function uploadToCloudinary(
             timestamp: String(timestamp),
             signature,
             folder,
+            type: deliveryType,
           },
           headers: {
             Accept: 'application/json',
@@ -271,6 +200,7 @@ export async function uploadToCloudinary(
             timestamp,
             signature,
             folder,
+            type: deliveryType,
           }),
         });
         responseJson = await uploadResponse.json();
@@ -283,6 +213,7 @@ export async function uploadToCloudinary(
         formData.append('timestamp', String(timestamp));
         formData.append('signature', signature);
         formData.append('folder', folder);
+        formData.append('type', deliveryType);
 
         const uploadResponse = await fetch(uploadEndpoint, {
           method: 'POST',

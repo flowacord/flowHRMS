@@ -8,8 +8,12 @@ import { normalisePhone } from "@/lib/platform/demo-requests";
 import { trialEndsAt } from "@/lib/signup/validate";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { createClient } from "@supabase/supabase-js";
+import type { AuthError, UserResponse } from "@supabase/supabase-js";
 import { resolveApiAuth } from "@/lib/auth/api-auth";
 import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
+import { publishedNotice, requestMeta } from "@/lib/consent/record";
+import { appendOwnerConsents, ownerConsentChoicesFromBody } from "@/lib/consent/owner";
+import { sendOwnerVerification } from "@/lib/signup/owner-verification";
 
 export const dynamic = "force-dynamic";
 
@@ -80,12 +84,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!dpdpConsent) {
+    // DPDP Act s.6: the same two notices the web sign-up (/start) records.
+    const consentChoices = ownerConsentChoicesFromBody({ consents: body.consents, dpdpConsent });
+    if (!consentChoices.ok) {
       return NextResponse.json(
         { ok: false, error: "DPDP Act 2023 consent agreement is required." },
         { status: 400 }
       );
     }
+    const meta = await requestMeta();
 
     const normEmail = normaliseEmail(email);
     const rawMobile = mobileNumber ? String(mobileNumber).trim() : "";
@@ -95,7 +102,13 @@ export async function POST(req: NextRequest) {
     // Check if the caller has a valid, verified authentication token
     let authenticatedUser: { id: string; email: string | null } | null = null;
     try {
-      const auth = await resolveApiAuth(req, { requireTenant: false });
+      // Who is asking, whatever state their current company is in: an owner
+      // whose trial ended may still add a new company.
+      const auth = await resolveApiAuth(req, {
+        requireTenant: false,
+        allowPaused: true,
+        allowConsentPending: true,
+      });
       if (auth.ok) {
         authenticatedUser = auth.user;
       }
@@ -134,14 +147,28 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // The notices must be published before anything is created: otherwise the
+    // company's consent write fails AFTER the sign-in account exists, and
+    // every retry would then be refused as "already registered".
+    try {
+      await publishedNotice("account_holder");
+      await publishedNotice("customer_terms");
+    } catch (noticeErr) {
+      console.error("[MOBILE_SIGN_UP] Notices not ready:", noticeErr);
+      return NextResponse.json(
+        { ok: false, error: "Sign-up is briefly unavailable. Please try again in a few minutes." },
+        { status: 503 }
+      );
+    }
+
     // Check Supabase Auth for existing email if user is not already authenticated
     const supabaseAdmin = getSupabaseAdmin();
     let supaAuthUserId: string | null = null;
 
     if (!existingUser && supabaseAdmin) {
       try {
-        let supaUser: any = null;
-        let supaErr: any = null;
+        let supaUser: UserResponse["data"] | null = null;
+        let supaErr: AuthError | null = null;
 
         for (let attempt = 0; attempt < 3; attempt++) {
           const res = await supabaseAdmin.auth.admin.createUser({
@@ -176,13 +203,18 @@ export async function POST(req: NextRequest) {
               { status: 409 }
             );
           }
-          return NextResponse.json({ ok: false, error: supaErr.message }, { status: 400 });
+          console.error("[MOBILE_SIGN_UP] Auth account creation failed:", supaErr.message);
+          return NextResponse.json(
+            { ok: false, error: "We couldn't create your sign-in. Please try again." },
+            { status: 400 }
+          );
         }
 
         supaAuthUserId = supaUser?.user?.id ?? null;
-      } catch (err: any) {
+      } catch (err: unknown) {
+        console.error("[MOBILE_SIGN_UP] Auth account creation threw:", err);
         return NextResponse.json(
-          { ok: false, error: err?.message || "Failed to create authentication credentials." },
+          { ok: false, error: "We couldn't create your sign-in. Please try again." },
           { status: 500 }
         );
       }
@@ -217,23 +249,36 @@ export async function POST(req: NextRequest) {
             signupHeardFrom: null,
           },
         },
+        // Consent is written inside the company's own transaction: no company
+        // exists without its registrant's recorded consent (as on the web).
+        onCreated: (tx, created) =>
+          appendOwnerConsents(tx, {
+            choices: consentChoices,
+            userId: created.userId,
+            email: normEmail,
+            tenantId: created.tenantId,
+            tenantName: companyName.trim(),
+            method: "checkbox+submit:/api/v1/auth/sign-up",
+            ...meta,
+          }),
       });
-    } catch (provisionErr: any) {
+    } catch (provisionErr: unknown) {
       // Invariant: No API request handler should delete a Supabase Auth identity as compensation
       // for a failed database transaction. Unlinked Auth identities have no tenant access.
-      console.warn(
-        `[SIGNUP_PROVISIONING_FAILED] Tenant provisioning threw an error for supaAuthUserId: ${supaAuthUserId || "unknown"}, email: ${email}. ` +
-        `Preserving Auth identity; flagging for reconciliation audit.`
+      console.error(
+        `[SIGNUP_PROVISIONING_FAILED] Tenant provisioning threw for supaAuthUserId: ${supaAuthUserId || "unknown"}. ` +
+        `Preserving Auth identity; flagging for reconciliation audit.`,
+        provisionErr,
       );
       return NextResponse.json(
-        { ok: false, error: provisionErr?.message || "Tenant provisioning failed." },
+        { ok: false, error: "We couldn't set up your company just now. Nothing was saved — please try again in a minute." },
         { status: 500 }
       );
     }
 
     if (!provisionResult.ok) {
       console.warn(
-        `[SIGNUP_PROVISIONING_FAILED] Tenant provisioning returned error for supaAuthUserId: ${supaAuthUserId || "unknown"}, email: ${email}: ${provisionResult.error}. ` +
+        `[SIGNUP_PROVISIONING_FAILED] Tenant provisioning refused for supaAuthUserId: ${supaAuthUserId || "unknown"}: ${provisionResult.error}. ` +
         `Preserving Auth identity; flagging for reconciliation audit.`
       );
       return NextResponse.json({ ok: false, error: provisionResult.error }, { status: 400 });
@@ -269,22 +314,20 @@ export async function POST(req: NextRequest) {
       data: { status: "ACTIVE" },
     });
 
-    // Record DPDP compliance consent audit event inside tenant context
-    await db.auditEvent.create({
-      data: {
-        tenantId: provisionResult.tenantId,
-        actorUserId: provisionResult.ownerUserId,
-        actorType: "USER",
-        action: "consent.recorded",
-        entityType: "dpdp_consent",
-        entityId: provisionResult.ownerUserId,
-        reason: "Owner affirmed DPDP 2023 privacy and terms of service during workspace registration",
-      },
-    }).catch(() => null);
+    // Prove the email address, as the web sign-up does: until the owner opens
+    // the link, the company can't invite staff.
+    await sendOwnerVerification({
+      tenantId: provisionResult.tenantId,
+      userId: provisionResult.ownerUserId,
+      email: normEmail,
+      name: fullName.trim(),
+      companyName: companyName.trim(),
+      trialEndsAt: endsAt,
+    }).catch((err) => console.error("[MOBILE_SIGN_UP] Verification email failed:", err));
 
-    // Obtain authentic session token for mobile client
-    let sessionToken = "session-" + provisionResult.tenantId;
-    let expiresAt = Date.now() + 86400000 * 30;
+    // A real session token, or none: the app then asks the person to sign in.
+    let sessionToken: string | null = null;
+    let expiresAt: number | null = null;
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -300,7 +343,7 @@ export async function POST(req: NextRequest) {
         });
         if (signInData?.session?.access_token) {
           sessionToken = signInData.session.access_token;
-          expiresAt = (signInData.session.expires_at || 0) * 1000 || expiresAt;
+          expiresAt = (signInData.session.expires_at || 0) * 1000 || null;
         }
       } catch {}
     }
@@ -329,7 +372,10 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Registration failed";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[MOBILE_SIGN_UP]", err);
+    return NextResponse.json(
+      { ok: false, error: "Registration failed. Please try again." },
+      { status: 500 }
+    );
   }
 }

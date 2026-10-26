@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { cloudinaryDeliveryUrl, parseOurCloudinaryUrl } from "@/lib/cloudinary/server";
 import { MEDIA_BUCKET } from "./bucket";
 
 /**
@@ -18,7 +19,9 @@ export async function mediaUrls(paths: Array<string | null | undefined>): Promis
   const missing: string[] = [];
   for (const p of new Set(paths.filter((x): x is string => Boolean(x)))) {
     if (p.startsWith("http://") || p.startsWith("https://")) {
-      out.set(p, p);
+      // Our Cloudinary files get a short-lived link; any other URL is dropped.
+      const url = cloudinaryDeliveryUrl(p, TTL_SECONDS);
+      if (url) out.set(p, url);
       continue;
     }
     const hit = cache.get(p);
@@ -46,7 +49,9 @@ export async function mediaUrl(path: string | null | undefined): Promise<string 
 
 /** True when the browser really uploaded this file (it came back as a path). */
 export async function mediaExists(path: string): Promise<boolean> {
-  if (path.startsWith("http://") || path.startsWith("https://")) return true;
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    return parseOurCloudinaryUrl(path) !== null;
+  }
   const admin = getSupabaseAdmin();
   if (!admin) return false;
   const slash = path.lastIndexOf("/");

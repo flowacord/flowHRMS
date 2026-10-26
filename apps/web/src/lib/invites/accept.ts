@@ -12,7 +12,12 @@ import { hashInviteToken } from "./token";
 import { isInviteRedeemable, normaliseEmail } from "./policy";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
 import { choicesFor, requiredNoticeKeys, type PurposeChoice } from "@/lib/consent/chain";
-import { consentStandings, recordConsents, requestMeta } from "@/lib/consent/record";
+import {
+  appendConsents,
+  consentStandings,
+  NoticeNotPublished,
+  requestMeta,
+} from "@/lib/consent/record";
 
 /**
  * Accepting an invitation.
@@ -69,6 +74,41 @@ async function outstandingFor(
 
 const DEAD_LINK =
   "This link doesn't work. It may have expired or already been used. Ask your admin to send a new one.";
+
+const SIGN_IN_SETUP_FAILED =
+  "Your sign-in couldn't be set up. Try again, or ask your admin to send the invitation again.";
+
+const EMAIL_NOT_VERIFIED =
+  "Your email address has not been verified yet. Please verify your email before accepting this invitation.";
+
+type SupabaseAdmin = NonNullable<ReturnType<typeof getSupabaseAdmin>>;
+
+function emailConfirmed(user: { email_confirmed_at?: string | null; confirmed_at?: string | null }) {
+  return Boolean(user.email_confirmed_at || user.confirmed_at);
+}
+
+/**
+ * Is this the sign-in account our own invitation created, still unused?
+ *
+ * Inviting someone (lib/invites/actions.ts) creates their Supabase account
+ * up front with a random password nobody ever sees, and the employee record
+ * stays INVITED until they accept. Such an account has never been signed in
+ * to, so nobody but the invitation link can be its rightful holder: setting
+ * the password through the link is how that person gets in. An account that
+ * HAS been used belongs to someone who knows its password, and is never
+ * changed here — they sign in with it instead.
+ */
+async function isUnusedInviteAccount(
+  admin: SupabaseAdmin,
+  authUserId: string,
+  targetEmail: string,
+  userStatus: string,
+): Promise<boolean> {
+  if (userStatus !== "INVITED") return false;
+  const { data, error } = await admin.auth.admin.getUserById(authUserId);
+  if (error || !data.user) return false;
+  return !data.user.last_sign_in_at && normaliseEmail(data.user.email ?? "") === targetEmail;
+}
 
 async function findInvite(token: string) {
   if (!token || token.length < 20) return null;
@@ -271,7 +311,47 @@ export async function acceptInviteAction(
     }
   };
 
-  // 3. Record Durable Provisioning Intent
+  const refuse = async (error: string): Promise<AcceptResult> => {
+    await rollbackInviteClaim();
+    return { ok: false, error };
+  };
+  const passwordOk = Boolean(parsed.data.password && parsed.data.password.length >= 8);
+
+  // 3. Identity resolution & existing-account protection. Decided before
+  // anything else is written, so a refusal leaves nothing behind.
+  const supabase = await createSupabaseServerClient();
+  const sessionUser = (await supabase?.auth.getUser().catch(() => null))?.data?.user;
+
+  let authUserId = invite.membership.user.authUserId;
+  let isNewlyCreatedAuthUser = false;
+  /** Set the invitee's password on the unused account their invitation created. */
+  let setInviteAccountPassword = false;
+
+  if (authUserId) {
+    if (sessionUser && sessionUser.id === authUserId) {
+      // Signed in as exactly this account: link it, password untouched.
+      if (!emailConfirmed(sessionUser)) return refuse(EMAIL_NOT_VERIFIED);
+    } else if (
+      await isUnusedInviteAccount(admin, authUserId, targetEmail, invite.membership.user.status)
+    ) {
+      if (!passwordOk) return refuse("Use at least 8 characters for your password.");
+      setInviteAccountPassword = true;
+    } else {
+      // A real, used account: NEVER change its password here.
+      return refuse(
+        "An account for this email already exists. Sign in with it, then open this link again.",
+      );
+    }
+  } else if (sessionUser && normaliseEmail(sessionUser.email ?? "") === targetEmail) {
+    // Unlinked employee record, and the caller is signed in with the invited
+    // email: link to that verified identity without touching its password.
+    if (!emailConfirmed(sessionUser)) return refuse(EMAIL_NOT_VERIFIED);
+    authUserId = sessionUser.id;
+  } else if (!passwordOk) {
+    return refuse("Use at least 8 characters for your password.");
+  }
+
+  // 4. Durable provisioning record — only once the request is going ahead.
   const operationId = randomUUID();
   try {
     await db.identityProvisioningOperation.create({
@@ -284,67 +364,22 @@ export async function acceptInviteAction(
       },
     });
   } catch {
-    await rollbackInviteClaim();
-    return { ok: false, error: "Could not initialize provisioning operation. Please try again." };
+    return refuse("Could not start setting up your account. Please try again.");
   }
 
-  // 4. Identity Resolution & Existing-Account Protection:
-  // Check if caller is authenticated with an existing Supabase session.
-  const supabase = await createSupabaseServerClient();
-  const sessionUser = (await supabase?.auth.getUser().catch(() => null))?.data?.user;
-
-  let authUserId = invite.membership.user.authUserId;
-  let isNewlyCreatedAuthUser = false;
-
   try {
-    if (authUserId) {
-      // SECURITY: If the employee already has an authUserId, DO NOT update or reset their password!
-      // Require the employee to be authenticated with that exact Supabase identity.
-      if (!sessionUser || sessionUser.id !== authUserId) {
-        await rollbackInviteClaim();
-        return {
-          ok: false,
-          error: "An account for this employee already exists. Please sign in to accept this workspace invitation.",
-        };
-      }
-      // Verify email confirmation on the existing session
-      const isEmailConfirmed = Boolean(
-        sessionUser.email_confirmed_at || (sessionUser as { confirmed_at?: string }).confirmed_at
-      );
-      if (!isEmailConfirmed) {
-        await rollbackInviteClaim();
-        return {
-          ok: false,
-          error: "Your email address has not been verified yet. Please verify your email before accepting this invitation.",
-        };
-      }
-      // User is verified and already authenticated; password remains untouched.
-    } else if (sessionUser && normaliseEmail(sessionUser.email ?? "") === targetEmail) {
-      // The employee record is unlinked, but caller has an active authenticated session
-      // matching the invited email. Explicitly verify email confirmation!
-      const isEmailConfirmed = Boolean(
-        sessionUser.email_confirmed_at || (sessionUser as { confirmed_at?: string }).confirmed_at
-      );
-      if (!isEmailConfirmed) {
-        await rollbackInviteClaim();
-        return {
-          ok: false,
-          error: "Your email address has not been verified yet. Please verify your email before accepting this invitation.",
-        };
-      }
-      // Link to this verified identity without modifying credentials.
-      authUserId = sessionUser.id;
-    } else {
-      // New account creation flow. A password must be provided.
-      if (!parsed.data.password || parsed.data.password.length < 8) {
-        await rollbackInviteClaim();
-        return { ok: false, error: "Use at least 8 characters for your password." };
-      }
-
+    if (setInviteAccountPassword) {
+      const updated = await admin.auth.admin.updateUserById(authUserId!, {
+        password: parsed.data.password!,
+        email_confirm: true,
+      });
+      if (updated.error) throw updated.error;
+    } else if (!authUserId) {
+      // New account creation flow.
       const created = await admin.auth.admin.createUser({
         email: targetEmail,
         email_confirm: true,
-        password: parsed.data.password,
+        password: parsed.data.password!,
       });
 
       if (created.error) {
@@ -374,12 +409,9 @@ export async function acceptInviteAction(
             ok: false,
             error: "An account with this email address already exists. Please sign in to link your workspace to your existing account.",
           };
-        } else {
-          return {
-            ok: false,
-            error: `Your sign-in couldn't be set up: ${created.error?.message ?? "unknown error"}. Ask your admin to send the invitation again.`,
-          };
         }
+        console.error(`[INVITE_AUTH_CREATE_FAILED] Operation ${operationId}: ${created.error.message}`);
+        return { ok: false, error: SIGN_IN_SETUP_FAILED };
       } else if (created.data.user) {
         authUserId = created.data.user.id;
         isNewlyCreatedAuthUser = true;
@@ -440,7 +472,8 @@ export async function acceptInviteAction(
         `[AUTH_SETUP_RECOVERY_PERSISTENCE_FAILED] Failed to record RECONCILIATION_REQUIRED for operation ${operationId}.`
       );
     }
-    return { ok: false, error: authErrMsg };
+    console.error(`[INVITE_AUTH_SETUP_FAILED] Operation ${operationId}: ${authErrMsg}`);
+    return { ok: false, error: SIGN_IN_SETUP_FAILED };
   }
 
   if (!authUserId) {
@@ -455,6 +488,23 @@ export async function acceptInviteAction(
   // 5. Interactive Transaction: Atomically verify lease ownership, revalidate membership
   // and user active eligibility, enforce identity-linking preconditions, activate user & membership,
   // update provisioning operation, and finalize invite.
+  // Consent (DPDP Act s.6) is written INSIDE the transaction below, so the
+  // membership never becomes active without its consent record.
+  const meta = await requestMeta();
+  const consentEntries = consentChoices.map(({ key, choices }) => ({
+    noticeKey: key,
+    subject: key === "employee" ? ("EMPLOYEE" as const) : ("ACCOUNT_HOLDER" as const),
+    action: "GRANTED" as const,
+    purposes: choices,
+    userId: invite.membership.userId,
+    email: targetEmail,
+    tenantId: invite.tenantId,
+    tenantName: invite.tenant.name,
+    method: "checkbox+submit:/invite",
+    withDocuments: key === "customer_terms" ? (["terms", "privacy"] as DocumentKey[]) : undefined,
+    ...meta,
+  }));
+
   let acceptedAt: Date = new Date();
   try {
     await db.$transaction(async (tx) => {
@@ -661,7 +711,11 @@ export async function acceptInviteAction(
         },
         data: { status: "RESOLVED", resolvedAt: txNow, resolution: "accepted" },
       });
-    });
+
+      if (consentEntries.length > 0) {
+        await appendConsents(tx, consentEntries);
+      }
+    }, { timeout: 15_000, maxWait: 10_000 });
   } catch (txErr: unknown) {
     // Compensating action: revert claim if we still hold the lease
     await rollbackInviteClaim();
@@ -689,6 +743,12 @@ export async function acceptInviteAction(
       console.warn(
         `[INVITE_PROVISIONING_FAILED] Operation ${operationId} (invite: ${invite.id}, authUserId: ${authUserId}) retained in RECONCILIATION_REQUIRED. Reason: ${message || "unknown"}`
       );
+    }
+    if (txErr instanceof NoticeNotPublished) {
+      return {
+        ok: false,
+        error: "We couldn't record your consent just now. Please try again in a few minutes.",
+      };
     }
     if (message.includes("LEASE_LOST") || message.includes("INVITE_EXPIRED")) {
       return { ok: false, error: DEAD_LINK };
@@ -734,26 +794,6 @@ export async function acceptInviteAction(
     return { ok: false, error: "Database error during activation. Please try again." };
   }
 
-  // 6. Record consent choices if any
-  if (consentChoices.length > 0) {
-    const meta = await requestMeta();
-    await recordConsents(
-      consentChoices.map(({ key, choices }) => ({
-        noticeKey: key,
-        subject: key === "employee" ? ("EMPLOYEE" as const) : ("ACCOUNT_HOLDER" as const),
-        action: "GRANTED" as const,
-        purposes: choices,
-        userId: invite.membership.userId,
-        email: targetEmail,
-        tenantId: invite.tenantId,
-        tenantName: invite.tenant.name,
-        method: "checkbox+submit:/invite",
-        withDocuments: key === "customer_terms" ? (["terms", "privacy"] as DocumentKey[]) : undefined,
-        ...meta,
-      })),
-    );
-  }
-
   await recordSystemAuditEvent(invite.tenantId, {
     action: "employee.invite_accepted",
     entityType: "membership",
@@ -765,6 +805,12 @@ export async function acceptInviteAction(
       acceptedAt: acceptedAt.toISOString(),
     },
   });
+
+  // Signed in as someone else while setting this account's password: send
+  // them to sign in as the account they just joined with.
+  if (sessionUser && sessionUser.id !== authUserId) {
+    return { ok: true, redirectTo: "/sign-in?joined=1" };
+  }
 
   // 7. Automatic sign-in if password was provided and not already signed in
   if (!sessionUser && parsed.data.password) {

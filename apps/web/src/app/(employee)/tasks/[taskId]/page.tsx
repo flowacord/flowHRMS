@@ -7,6 +7,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { ViewProofFile } from "@/components/tasks/ViewProofFile";
 import { PRIORITY, STATUS } from "@/lib/status";
+import { cloudinaryDeliveryUrl, cloudinaryRefForRecord } from "@/lib/cloudinary/server";
 import { TaskActions } from "./TaskActions";
 
 export const metadata: Metadata = { title: "Task" };
@@ -146,14 +147,19 @@ export default async function TaskDetailPage({
                   </p>
                 )}
                 {(() => {
+                  // Only a photo uploaded to this company's task-proof folder,
+                  // shown through a short-lived link. Never a URL typed into the
+                  // note, and never the stored link itself.
                   const filePath = proof.files?.[0]?.path;
-                  const isImage = filePath && (filePath.startsWith("http") || /\.(jpg|jpeg|png|webp|gif)/i.test(filePath));
-                  const noteMatch = proof.note?.match(/https?:\/\/[^\s\]]+\.(?:jpg|jpeg|png|webp|gif)/i);
-                  const imgUrl = isImage ? filePath : noteMatch ? noteMatch[0] : null;
+                  const imgUrl =
+                    filePath && cloudinaryRefForRecord(filePath, session.tenant.id, "task-proofs", task.id)
+                      ? cloudinaryDeliveryUrl(filePath, 10 * 60)
+                      : null;
                   if (!imgUrl) return null;
                   return (
                     <div className="mt-2 overflow-hidden rounded-lg border border-border-default bg-surface-sunken p-2">
                       <a href={imgUrl} target="_blank" rel="noopener noreferrer" className="group inline-block">
+                        {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed link */}
                         <img
                           src={imgUrl}
                           alt="Submitted proof"
