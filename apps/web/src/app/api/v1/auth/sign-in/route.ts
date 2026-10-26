@@ -196,8 +196,12 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({
             ok: true,
             user: realProfile,
+            // The app keeps this session itself and sends it as a Bearer
+            // token, so the refresh token lets it stay signed in past the
+            // access token's hour.
             session: {
               accessToken: data.session?.access_token,
+              refreshToken: data.session?.refresh_token,
               expiresAt: data.session?.expires_at,
             },
             tenant: realProfile.tenant,
