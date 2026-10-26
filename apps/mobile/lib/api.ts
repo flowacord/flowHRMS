@@ -32,6 +32,54 @@ interface RequestOptions extends RequestInit {
 }
 
 /**
+ * Who the server thinks we are comes ONLY from the Bearer token sent here.
+ * The sign-in route also sets a cookie, which the phone keeps and replays;
+ * without a token the server would fall back to it and answer as whoever
+ * signed in on this phone last, whatever account the app shows. So a request
+ * that needs a session and has none is never sent.
+ */
+const STORAGE_KEY_TOKEN = "flowhrms_auth_token";
+const NO_SESSION_ENDPOINTS = ["/auth/sign-in", "/auth/sign-up"];
+
+async function storedToken(): Promise<string | null> {
+  try {
+    if (Platform.OS === "web") {
+      return typeof localStorage !== "undefined" ? localStorage.getItem(STORAGE_KEY_TOKEN) : null;
+    }
+    return await SecureStore.getItemAsync(STORAGE_KEY_TOKEN);
+  } catch {
+    return null;
+  }
+}
+
+/** The app's own session: the refreshing Supabase one, else the token sign-in gave us. */
+async function sessionToken(): Promise<string | null> {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) return session.access_token;
+  } catch {}
+  return storedToken();
+}
+
+/** Set by the auth context: forget the signed-in person and go to sign-in. */
+let sessionExpiredHandler: (() => void) | null = null;
+export function onSessionExpired(handler: (() => void) | null) {
+  sessionExpiredHandler = handler;
+}
+
+let lastExpiredRedirect = 0;
+function routeSignedOut() {
+  if (Date.now() - lastExpiredRedirect < 3000) return;
+  lastExpiredRedirect = Date.now();
+  try {
+    sessionExpiredHandler?.();
+    router.replace("/login" as never);
+  } catch {
+    // Navigation not ready yet: the auth gate sends a signed-out user to /login.
+  }
+}
+
+/**
  * Refusals the server makes for the whole account rather than one screen
  * (apps/web/src/lib/auth/api-auth.ts). Every call gets them until they're
  * dealt with, so they're routed once here instead of each screen showing
@@ -55,9 +103,14 @@ export async function apiClient<T = unknown>(
   options: RequestOptions = {}
 ): Promise<{ data: T | null; error: string | null; status?: number; code?: string }> {
   const apiBase = getApiBaseUrl();
+  const path = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  const needsSession = !NO_SESSION_ENDPOINTS.includes(path.split("?")[0]);
   try {
-    const { data: { session } } = await supabase.auth.getSession();
-    const token = session?.access_token;
+    const token = await sessionToken();
+    if (needsSession && !token) {
+      routeSignedOut();
+      return { data: null, error: "Please sign in again.", status: 401, code: "SESSION_MISSING" };
+    }
 
     let url = `${apiBase}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
 
@@ -116,6 +169,9 @@ export async function apiClient<T = unknown>(
       console.warn(`📱 [Mobile App] Error from ${url}:`, json || response.statusText);
       const code = typeof json?.code === "string" ? json.code : undefined;
       if (response.status === 403) routeAccountGate(code);
+      // The session is gone or no longer valid: sign in again rather than
+      // leave every screen failing (sign-in's own wrong-password 401 aside).
+      if (response.status === 401 && needsSession) routeSignedOut();
       return {
         data: null,
         error: json?.error || `Request failed with status ${response.status} from ${url}`,

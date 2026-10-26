@@ -327,6 +327,7 @@ export async function POST(req: NextRequest) {
 
     // A real session token, or none: the app then asks the person to sign in.
     let sessionToken: string | null = null;
+    let refreshToken: string | null = null;
     let expiresAt: number | null = null;
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -343,6 +344,7 @@ export async function POST(req: NextRequest) {
         });
         if (signInData?.session?.access_token) {
           sessionToken = signInData.session.access_token;
+          refreshToken = signInData.session.refresh_token ?? null;
           expiresAt = (signInData.session.expires_at || 0) * 1000 || null;
         }
       } catch {}
@@ -368,6 +370,7 @@ export async function POST(req: NextRequest) {
       },
       session: {
         accessToken: sessionToken,
+        refreshToken,
         expiresAt,
       },
     });

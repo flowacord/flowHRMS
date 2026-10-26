@@ -216,7 +216,11 @@ export default function LoginScreen() {
       });
       setLoading(false);
 
-      if (res.ok) {
+      if (res.ok && res.needsSignIn) {
+        toast.success('Company workspace created! Please sign in with your new email and password.');
+        setEmail(workEmail.trim());
+        setMode('sign-in');
+      } else if (res.ok) {
         toast.success('Company workspace created! Welcome to FlowHRMS.');
         router.replace('/(tabs)');
       } else {

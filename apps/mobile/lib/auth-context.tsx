@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabase';
+import { onSessionExpired } from './api';
 import { authService, settingsService, featureService, workspaceService, WorkspaceItem } from './api-service';
 
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
@@ -32,7 +33,7 @@ interface AuthContextType {
   checkAuthSession: () => Promise<{ isAuthenticated: boolean; role?: UserRole }>;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string }>;
   signInDemo: (roleType: 'admin' | 'employee') => Promise<{ ok: boolean; role: UserRole }>;
-  signUp: (payload: any) => Promise<{ ok: boolean; error?: string }>;
+  signUp: (payload: any) => Promise<{ ok: boolean; error?: string; needsSignIn?: boolean }>;
   signOut: () => Promise<void>;
   switchRole: (role: 'admin' | 'employee') => void;
   updateTenantName: (name: string) => void;
@@ -76,6 +77,30 @@ const storage = {
     } catch {}
   },
 };
+
+/**
+ * Make the server's session this app's session: the Supabase client keeps
+ * and refreshes it, and lib/api.ts sends it as the Bearer token. The access
+ * token is also stored as a fallback for when the client can't take it.
+ */
+async function adoptSession(session?: { accessToken?: string | null; refreshToken?: string | null }) {
+  const accessToken = session?.accessToken;
+  if (!accessToken) return false;
+  await storage.setItem(STORAGE_KEY_TOKEN, accessToken);
+  if (session?.refreshToken) {
+    await supabase.auth
+      .setSession({ access_token: accessToken, refresh_token: session.refreshToken })
+      .catch(() => null);
+  }
+  return true;
+}
+
+/** Forget whoever was signed in on this phone (this device only). */
+async function clearSession() {
+  await storage.removeItem(STORAGE_KEY_USER);
+  await storage.removeItem(STORAGE_KEY_TOKEN);
+  await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+}
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -221,13 +246,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const storedToken = await storage.getItem(STORAGE_KEY_TOKEN);
       const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
 
-      if (storedUserJson) {
+      // A saved profile is only a session if a token came with it.
+      const { data: current } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+      const liveToken = current?.session?.access_token || storedToken;
+      if (storedUserJson && !liveToken) {
+        await clearSession();
+        setIsLoading(false);
+        return { isAuthenticated: false };
+      }
+
+      if (storedUserJson && liveToken) {
         const parsedUser: UserProfile = JSON.parse(storedUserJson);
         if (!parsedUser.photoUrl && cachedAvatar) {
           parsedUser.photoUrl = cachedAvatar;
         }
         setUser(parsedUser);
-        setSessionToken(storedToken || 'token-restored');
+        setSessionToken(liveToken);
         setIsLoading(false);
 
         // Fetch live account profile in background to sync photoUrl & tenant details
@@ -286,14 +320,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     checkAuthSession();
   }, [checkAuthSession]);
 
+  // The server refused the session (lib/api.ts): sign this person out here too.
+  useEffect(() => {
+    onSessionExpired(() => {
+      clearSession().catch(() => {});
+      setUser(null);
+      setSessionToken(null);
+    });
+    return () => onSessionExpired(null);
+  }, []);
+
   /**
    * 2. Sign In (with Role Resolution)
    */
   const signIn = async (email: string, password: string): Promise<{ ok: boolean; role?: UserRole; error?: string }> => {
     try {
       setIsLoading(true);
+      // Never carry the previous person's session into this one.
+      await clearSession();
 
       const res = await authService.signIn(email.trim(), password);
+      if (res.ok && res.data && !res.data.session?.accessToken) {
+        setIsLoading(false);
+        return { ok: false, error: 'Sign-in did not complete. Please try again.' };
+      }
       if (res.ok && res.data) {
         const apiUser = res.data.user || {};
         const isOwnerAccount = email.toLowerCase().includes('admin');
@@ -310,14 +360,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           tenant: res.data.tenant,
         };
 
-        const token = res.data.session?.accessToken || 'jwt-session-token';
+        await adoptSession(res.data.session);
         setUser(userProfile);
-        setSessionToken(token);
+        setSessionToken(res.data.session.accessToken);
         if (userProfile.photoUrl) {
           await storage.setItem('flowhrms_cached_avatar', userProfile.photoUrl);
         }
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
-        await storage.setItem(STORAGE_KEY_TOKEN, token);
         fetchWorkspaces().catch(() => {});
         setIsLoading(false);
         return { ok: true, role };
@@ -359,9 +408,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Sign Up
    */
-  const signUp = async (payload: any): Promise<{ ok: boolean; error?: string }> => {
+  const signUp = async (payload: any): Promise<{ ok: boolean; error?: string; needsSignIn?: boolean }> => {
     try {
       setIsLoading(true);
+      // The new company's owner is a new person: start from a clean phone.
+      await clearSession();
+      setUser(null);
+      setSessionToken(null);
       const res = await authService.signUp(payload);
       if (res.ok && res.data) {
         const apiUser = res.data.user || {};
@@ -381,12 +434,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           cluster: apiTenant.cluster || "Headquarters",
           tenant: apiTenant,
         };
-        const token = res.data.session?.accessToken;
-        setUser(userProfile);
-        if (token) {
-          setSessionToken(token);
-          await storage.setItem(STORAGE_KEY_TOKEN, token);
+        // No session back: the company exists, but this person must sign in
+        // before anything else (without a token every request would fail).
+        if (!(await adoptSession(res.data.session))) {
+          setIsLoading(false);
+          return { ok: true, needsSignIn: true };
         }
+        setUser(userProfile);
+        setSessionToken(res.data.session.accessToken);
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
         setIsLoading(false);
         return { ok: true };
@@ -404,9 +459,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const signOut = async (): Promise<void> => {
     try {
-      await storage.removeItem(STORAGE_KEY_USER);
-      await storage.removeItem(STORAGE_KEY_TOKEN);
-      await supabase.auth.signOut().catch(() => {});
+      await clearSession();
     } finally {
       setUser(null);
       setSessionToken(null);
