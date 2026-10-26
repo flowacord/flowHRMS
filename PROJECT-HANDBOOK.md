@@ -187,6 +187,22 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
   - 5 older integration test files still delete audit rows (rule 18).
 - Details, with files and lines, are in the private notes on the office PC (`C:\dev\notes\security-findings-2026-10-14.md`).
 
+**Mobile session fix merged 26-10-2026 (owner's OK) — main `8bc3e1b` on both remotes**
+- Bug: the app stored the sign-in token but never sent it. The server fell back to the sign-in cookie the phone kept, so after a sign-up or sign-out the app acted as the previous account. Seen as "no active membership in this tenant" when adding an employee to a company just created.
+- Fix (`06e3962`):
+  - the app sends its own Bearer token on every request, and sends no request that needs a session when it has none;
+  - a 401 opens Sign in;
+  - sign-in and sign-up adopt the server's session, which now includes the refresh token;
+  - sign-out clears this phone only.
+- After the update, everyone signs in once more. Not yet tested on a phone.
+- Mobile fixes still to do (Rishabh's area, owner OK needed):
+  - "Forgot password" in the app is fake (shows "sent", sends nothing);
+  - "Share company invite link" shows a made-up link;
+  - after "Add employee" the app shows "invitation generated" even when it is held;
+  - no "confirm your email" banner or resend in the app (only on the web);
+  - app sign-ups get a made-up New Delhi address;
+  - Expo SDK 57 → 58 (current Expo Go refuses SDK 57).
+
 **History: the open security issues as recorded 16-10-2026 (fixed by the merge above unless listed as still open)**
 - **How the code got there.** All of it reached `ankit` main by direct pushes from Rishabh, without the owner's OK, and went live:
   - 12-10-2026: `feature/Mobile_App` (28 commits, 08–12 Oct) as a fast-forward to `7f0feba`;
@@ -296,6 +312,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 26-10-2026: PowerShell `Set-Content` garbles emoji in source files. Edit with the editor, or with a Node script.
 - 26-10-2026: Lint the web app from `apps/web` (`npx eslint .`). From another folder ESLint can't find `eslint.config.mjs`.
 - 26-10-2026: Rishabh's `9414fb0` was on `feature/Mobile_App` but NOT on main until the 26-10 merge. Check with `git log ankit/main..<branch>` before assuming a commit is live.
+- 26-10-2026: Mobile identity comes ONLY from the Bearer token. Without one, `resolveApiAuth` falls back to the Supabase cookie, which the phone keeps from `/api/v1/auth/sign-in` and replays, i.e. "whoever signed in on this phone last". Builds older than `06e3962` work only through that cookie, which `proxy.ts` keeps fresh. So do NOT add `/api/v1` to `MARKETING_PATHS` (Antigravity suggested it on Rishabh's PC, 26-10) until those builds are retired, or their users are signed out after about an hour.
+- 26-10-2026: In Expo Go development mode the app ignores `EXPO_PUBLIC_API_URL` and calls the computer running Expo on port 3000 (`apps/mobile/lib/api.ts`, `getApiBaseUrl`). A 404 from `/api/v1/...` there means that computer's dev server is stale or not FlowHRMS. Restart it after a pull or branch switch (delete `apps/web/.next/dev`).
+- 26-10-2026: Remote names differ per machine. On Rishabh's PC `origin` = ankitkedia24/FLOWHRMS (public, live) and FLOWACORD1 isn't set up; on the office PC that repo is `ankit` and `origin` = FLOWACORD1. Name the repo, not the remote, in instructions.
+- 26-10-2026: Current Expo Go only opens SDK 58 projects; the app is on SDK 57 ("Project is incompatible with this version of Expo Go"). Use an older Expo Go (Android), a development build, or upgrade the project.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
 ## 8. Domain knowledge (read before redoing research)
@@ -327,7 +347,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 26-10-2026 · FlowHRMS · (this) · Handbook only: record the 26-10 security fix and merge, the owner's to-do list (rotate the Cloudinary secret, migration + RLS, mobile update), what is still open, and new gotchas (Office PC)
+- 26-10-2026 · FlowHRMS · (this) · Handbook only: record the mobile session fix, the remote names on Rishabh's PC, the Expo dev URL and SDK gotchas, and the mobile fixes still to do (Office PC)
+- 26-10-2026 · FlowHRMS · 8bc3e1b · Merge: mobile app uses its own session, never a leftover cookie (Office PC)
+- 26-10-2026 · FlowHRMS · 06e3962 · Stop the mobile app acting as whoever signed in on the phone last (Office PC)
+- 26-10-2026 · FlowHRMS · 84da1b4 · Handbook only: record the 26-10 security fix and merge, the owner's to-do list (rotate the Cloudinary secret, migration + RLS, mobile update), what is still open, and new gotchas (Office PC)
 - 26-10-2026 · FlowHRMS · 1a402f3 · Merge: security/mobile-hardening into main, live on push; brings Rishabh's 9414fb0 too (Office PC)
 - 26-10-2026 · FlowHRMS · 319781b · Make the mobile API follow the web's access rules, keep Cloudinary files private, record consent on every company creation, fix invites, harden the rate limiter, delete risky scripts, repair the live-DB tests (Office PC)
 - 16-10-2026 · FlowHRMS · 038ea05 · Handbook only: record Rishabh's 14–15 Oct pushes (main `3c78282`), what they fixed in `/api/v1` and what is still open, the Cloudinary credential to rotate, and the correction that the remaining extra platform admin is Rishabh's and intended (Office PC)
@@ -370,7 +393,8 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
 - Not done yet: no real backup exists (passphrase not set; Drive folder not created). No uptime monitor.
 
 ### Rishabh's computer
-- (no entries yet — Rishabh adds his machine, OS, Node version and quirks here)
+- (Rishabh adds his machine, OS, Node version and quirks here)
+- 26-10-2026 (told by the owner): the repo lives in his OneDrive Documents folder. Its only remote is `origin` = https://github.com/ankitkedia24/FLOWHRMS, so `git push origin main` there is a live deploy. Expo runs there, so phones in Expo Go call its dev server on port 3000. Antigravity (an AI tool) also works on this machine.
 
 ### Office PC (Claude Code desktop; from 14-10-2026)
 - Set up 14-10-2026: cloned `ankit` into `C:\dev\FlowHRMS`, renamed the remote to `ankit`, added `origin` = FLOWACORD1. Local `main` tracks `ankit/main`; the owner said leave it that way. `npm install` gave 1223 packages and 49 audit warnings. Owner: do NOT run `npm audit fix`.
