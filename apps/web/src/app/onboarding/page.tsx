@@ -12,10 +12,16 @@ export const metadata: Metadata = {
   description: "Create or join your FlowHRMS company workspace.",
 };
 
-export default async function OnboardingPage() {
-  // If user already has an active workspace membership, send them directly to the app
+export default async function OnboardingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ new?: string }>;
+}) {
+  // Someone who already works somewhere goes straight to the app — unless
+  // they asked to add another company ("Create workspace" in the switcher).
   const session = await getAppSession();
-  if (session) {
+  const addingCompany = (await searchParams).new === "1";
+  if (session && !addingCompany) {
     redirect("/");
   }
 
@@ -34,13 +40,8 @@ export default async function OnboardingPage() {
   }
 
   const db = getDb();
-  let dbUser = await db.user.findFirst({
-    where: {
-      OR: [
-        { authUserId: authUser.id },
-        ...(authUser.email ? [{ email: { equals: authUser.email, mode: "insensitive" as const } }] : []),
-      ],
-    },
+  const dbUser = await db.user.findUnique({
+    where: { authUserId: authUser.id },
   });
 
   const displayName = dbUser?.displayName || authUser.user_metadata?.name || authUser.email?.split("@")[0] || "User";

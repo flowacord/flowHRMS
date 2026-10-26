@@ -57,8 +57,6 @@ export function WorkspaceSelector({
     });
   }
 
-  const hasMultiple = workspaces && workspaces.length > 1;
-
   return (
     <div className="relative" ref={dropdownRef}>
       <button
@@ -171,7 +169,7 @@ export function WorkspaceSelector({
 
           <div className="mt-1 border-t border-border-default pt-1.5">
             <Link
-              href="/onboarding"
+              href="/onboarding?new=1"
               onClick={() => setIsOpen(false)}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-text-secondary hover:bg-surface-sunken hover:text-text-primary transition-colors"
             >

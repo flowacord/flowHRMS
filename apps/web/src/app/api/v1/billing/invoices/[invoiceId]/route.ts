@@ -1,60 +1,94 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
-import { resolveApiAuth, isUuid } from "@/lib/auth/api-auth";
+import { resolveApiAuth } from "@/lib/auth/api-auth";
 import type { InvoiceDoc } from "@/lib/billing/invoice";
+import { canManageBilling } from "@/lib/billing/policy";
 
 export const dynamic = "force-dynamic";
+
+/** Every value put into the page goes through this — invoice data includes buyer-entered text. */
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function rupees(paise: number): string {
+  return (paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ invoiceId: string }> }
 ) {
   try {
-    const auth = await resolveApiAuth(req);
+    // The web's invoice page rule (app/subscription/invoice/[id]/page.tsx):
+    // the company's own invoice, for those who manage billing. Paused
+    // companies still reach their invoices.
+    const auth = await resolveApiAuth(req, { allowPaused: true });
     if (!auth.ok) {
       return new NextResponse(auth.error, { status: auth.status });
     }
 
-    const isPrivileged =
-      auth.isOwner ||
-      auth.membership.permissions.has("settings.manage") ||
-      ["ADMIN", "SUPER_ADMIN"].includes(auth.role.key);
-
-    if (!isPrivileged) {
+    if (!canManageBilling(auth.session)) {
       return new NextResponse(
-        "Access denied. Only company administrators can view tax invoices.",
+        "Access denied. Only the company owner and admins can view tax invoices.",
         { status: 403 }
       );
     }
 
     const { invoiceId } = await params;
     const cleanId = invoiceId.replace(/\.pdf$/i, "");
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(cleanId)) {
+      return new NextResponse("Tax invoice not found or access denied.", { status: 404 });
+    }
 
     const db = auth.db;
-    let payment = await db.billingPayment.findFirst({
+    const payment = await db.billingPayment.findFirst({
       where: {
-        tenantId: auth.membership.tenantId,
+        tenantId: auth.session.tenant.id,
         OR: [
-          { id: cleanId },
+          ...(/^[0-9a-f-]{36}$/i.test(cleanId) ? [{ id: cleanId }] : []),
           { razorpayPaymentId: cleanId },
           { razorpayOrderId: cleanId },
         ],
       },
-    }).catch(() => null);
+    });
 
-    if (!payment) {
+    // Only an issued invoice — the snapshot frozen when the payment
+    // succeeded — is ever rendered; nothing is made up to fill gaps.
+    if (!payment || payment.status !== "PAID" || !payment.invoice) {
       return new NextResponse("Tax invoice not found or access denied.", { status: 404 });
     }
 
-    const invoiceNumber = cleanId.toUpperCase();
-    const inv = (payment?.invoice as unknown as InvoiceDoc) || null;
+    const inv = payment.invoice as unknown as InvoiceDoc;
+    const seller = inv.seller;
+    const invoiceNumber = inv.number || cleanId.toUpperCase();
+    const taxPaise = (inv.cgstPaise ?? 0) + (inv.sgstPaise ?? 0) + (inv.igstPaise ?? 0);
+    const buyerAddress = [inv.buyer?.address, inv.buyer?.city, inv.buyer?.state, inv.buyer?.pincode]
+      .filter(Boolean)
+      .join(", ");
+
+    const lineRows = (inv.lines ?? [])
+      .map(
+        (line) => `
+          <tr>
+            <td><strong>${escapeHtml(line.description)}</strong></td>
+            <td>${escapeHtml(line.sac)}</td>
+            <td>${escapeHtml(line.quantity)}</td>
+            <td>₹${escapeHtml(rupees(line.amountPaise))}</td>
+          </tr>`
+      )
+      .join("");
 
     const html = `
     <!DOCTYPE html>
     <html>
     <head>
       <meta charset="utf-8" />
-      <title>Tax Invoice - ${invoiceNumber}</title>
+      <title>Tax Invoice - ${escapeHtml(invoiceNumber)}</title>
       <style>
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 40px; color: #1E293B; background: #FFFFFF; }
         .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0284C7; padding-bottom: 20px; margin-bottom: 24px; }
@@ -79,30 +113,31 @@ export async function GET(
     <body>
       <div class="header">
         <div>
-          <h1 class="title">FLOWHRMS TECHNOLOGIES</h1>
-          <p class="sub">GSTIN: 27AACCF1234F1Z5 • State: Maharashtra (27)</p>
-          <p class="sub">FlowHRMS Cloud Workforce SaaS Platform</p>
+          <h1 class="title">${escapeHtml(seller?.legalName || seller?.tradeName || "FlowHRMS")}</h1>
+          ${seller?.tradeName && seller.tradeName !== seller.legalName ? `<p class="sub">Trading as ${escapeHtml(seller.tradeName)}</p>` : ""}
+          ${seller?.gstin ? `<p class="sub">GSTIN: ${escapeHtml(seller.gstin)}${seller.state ? ` • State: ${escapeHtml(seller.state)}` : ""}</p>` : ""}
+          ${seller?.address ? `<p class="sub">${escapeHtml([seller.address, seller.city, seller.pincode].filter(Boolean).join(", "))}</p>` : ""}
         </div>
         <div class="inv-badge">
           <h2>TAX INVOICE</h2>
-          <p class="sub">#${inv?.number || invoiceNumber}</p>
-          <p class="sub">Date: ${inv?.issuedAt ? new Date(inv.issuedAt).toLocaleDateString("en-IN") : "01 Oct 2026"}</p>
+          <p class="sub">#${escapeHtml(invoiceNumber)}</p>
+          <p class="sub">Date: ${escapeHtml(inv.issuedAt ? new Date(inv.issuedAt).toLocaleDateString("en-IN") : "")}</p>
         </div>
       </div>
 
       <div class="grid">
         <div class="box">
           <div class="box-title">Billed To (Recipient)</div>
-          <strong>${inv?.buyer?.name || "FlowHRMS Client"}</strong><br/>
-          GSTIN: ${inv?.buyer?.gstin || "Unregistered (B2C)"}<br/>
-          Address: ${inv?.buyer?.address || "India"}<br/>
-          State: ${inv?.placeOfSupply?.state || "Maharashtra"}
+          <strong>${escapeHtml(inv.buyer?.name)}</strong><br/>
+          GSTIN: ${escapeHtml(inv.buyer?.gstin || "Unregistered (B2C)")}<br/>
+          Address: ${escapeHtml(buyerAddress)}<br/>
+          Place of supply: ${escapeHtml(inv.placeOfSupply?.state)}${inv.placeOfSupply?.code ? ` (${escapeHtml(inv.placeOfSupply.code)})` : ""}
         </div>
         <div class="box">
           <div class="box-title">Invoice & Payment Summary</div>
           <strong>Status:</strong> PAID<br/>
-          <strong>Payment Gateway:</strong> ${inv?.payment?.gateway || "Razorpay"}<br/>
-          <strong>Payment ID:</strong> ${inv?.payment?.paymentId || "pay_mock_verified"}<br/>
+          <strong>Payment Gateway:</strong> ${escapeHtml(inv.payment?.gateway || "Razorpay")}<br/>
+          <strong>Payment ID:</strong> ${escapeHtml(inv.payment?.paymentId)}<br/>
           <strong>Reverse Charge:</strong> No
         </div>
       </div>
@@ -111,53 +146,48 @@ export async function GET(
         <thead>
           <tr>
             <th>Description of Services</th>
-            <th>HSN/SAC</th>
+            <th>SAC</th>
             <th>Qty</th>
             <th style="text-align: right;">Amount (INR)</th>
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <td>
-              <strong>${inv?.lines?.[0]?.description || "FlowHRMS Growth Edition Subscription"}</strong><br/>
-              <span style="font-size: 11px; color: #64748B;">Multi-branch attendance, payroll calculation, DPDP consent vault</span>
-            </td>
-            <td>998313</td>
-            <td>1</td>
-            <td>₹${inv ? (inv.subtotalPaise / 100).toLocaleString("en-IN") : "2,499.00"}</td>
-          </tr>
+          ${lineRows}
           <tr>
             <td>Goods & Services Tax (GST 18.00%)</td>
             <td>-</td>
             <td>18%</td>
-            <td>₹${inv ? ((inv.cgstPaise + inv.sgstPaise + inv.igstPaise) / 100).toLocaleString("en-IN") : "449.82"}</td>
+            <td>₹${escapeHtml(rupees(taxPaise))}</td>
           </tr>
         </tbody>
       </table>
 
       <div class="totals">
-        <div class="totals-row"><span>Taxable Value:</span><span>₹${inv ? (inv.subtotalPaise / 100).toLocaleString("en-IN") : "2,499.00"}</span></div>
-        <div class="totals-row"><span>Total Tax (18%):</span><span>₹${inv ? ((inv.cgstPaise + inv.sgstPaise + inv.igstPaise) / 100).toLocaleString("en-IN") : "449.82"}</span></div>
-        <div class="totals-row grand"><span>Total Paid:</span><span>₹${inv ? (inv.totalPaise / 100).toLocaleString("en-IN") : "2,948.82"}</span></div>
+        <div class="totals-row"><span>Taxable Value:</span><span>₹${escapeHtml(rupees(inv.subtotalPaise ?? 0))}</span></div>
+        <div class="totals-row"><span>Total Tax (18%):</span><span>₹${escapeHtml(rupees(taxPaise))}</span></div>
+        <div class="totals-row grand"><span>Total Paid:</span><span>₹${escapeHtml(rupees(inv.totalPaise ?? 0))}</span></div>
       </div>
 
       <div class="legal">
-        This is a digitally issued and verified GST Tax Invoice under CGST Rules r.46.<br/>
+        ${inv.amountInWords ? `${escapeHtml(inv.amountInWords)}<br/>` : ""}
+        This is a digitally issued GST Tax Invoice under CGST Rules r.46.<br/>
         No signature required. Computer-generated on FlowHRMS.
       </div>
     </body>
     </html>
     `;
 
+    const safeName = invoiceNumber.replace(/[^A-Za-z0-9_-]/g, "_");
     return new NextResponse(html, {
       status: 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
-        "Content-Disposition": `inline; filename="Invoice_${invoiceNumber}.html"`,
+        "Content-Disposition": `inline; filename="Invoice_${safeName}.html"`,
+        "X-Content-Type-Options": "nosniff",
       },
     });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Invoice fetch error";
-    return new NextResponse(msg, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/billing/invoices]", err);
+    return new NextResponse("Couldn't load this invoice. Try again.", { status: 500 });
   }
 }

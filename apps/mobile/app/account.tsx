@@ -83,6 +83,7 @@ export default function AccountScreen() {
   // Create Workspace Form State
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newCompanyName, setNewCompanyName] = useState('');
+  const [newCompanyConsent, setNewCompanyConsent] = useState(false);
   const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
 
   const handleCreateWorkspace = async () => {
@@ -90,12 +91,20 @@ export default function AccountScreen() {
       toast.error('Company Name Required', 'Please enter a valid company name (at least 2 characters).');
       return;
     }
+    if (!newCompanyConsent) {
+      toast.error('Consent Required', 'Please agree to the DPDP Act 2023 notice and Terms of Service.');
+      return;
+    }
     setIsCreatingWorkspace(true);
     try {
-      const res = await workspaceService.createWorkspace({ companyName: newCompanyName.trim() });
+      const res = await workspaceService.createWorkspace({
+        companyName: newCompanyName.trim(),
+        dpdpConsent: newCompanyConsent,
+      });
       if (res.ok && res.tenant) {
         toast.success('Workspace Created!', `"${newCompanyName.trim()}" created successfully. You are the Owner.`);
         setNewCompanyName('');
+        setNewCompanyConsent(false);
         setShowCreateModal(false);
         await fetchWorkspaces();
         if (res.tenant.id) {
@@ -955,9 +964,36 @@ export default function AccountScreen() {
                 fontSize: 14,
                 color: t.colors.textPrimary,
                 backgroundColor: t.colors.surfaceSunken,
-                marginBottom: 20,
+                marginBottom: 16,
               }}
             />
+
+            {/* DPDP consent for the new company, as at sign-up */}
+            <TouchableOpacity
+              onPress={() => setNewCompanyConsent(!newCompanyConsent)}
+              disabled={isCreatingWorkspace}
+              activeOpacity={0.8}
+              style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginBottom: 20 }}
+            >
+              <View
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 5,
+                  borderWidth: 1.5,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderColor: newCompanyConsent ? t.colors.brandPrimary : t.colors.borderDefault,
+                  backgroundColor: newCompanyConsent ? t.colors.brandPrimary : 'transparent',
+                }}
+              >
+                {newCompanyConsent && <CheckCircle2 size={13} color="#FFFFFF" />}
+              </View>
+              <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: t.colors.textSecondary }}>
+                I agree to the processing of personal data under the DPDP Act 2023 and to the
+                Terms of Service for this company.
+              </Text>
+            </TouchableOpacity>
 
             <View style={{ flexDirection: 'row', gap: 10, justifyContent: 'flex-end' }}>
               <TouchableOpacity

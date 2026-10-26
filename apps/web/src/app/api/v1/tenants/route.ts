@@ -5,6 +5,8 @@ import { provisionTenant } from "@/lib/platform/provision";
 import { loadTrialSettings } from "@/lib/platform/settings";
 import { slugify } from "@/lib/platform/slug";
 import { trialEndsAt } from "@/lib/signup/validate";
+import { requestMeta } from "@/lib/consent/record";
+import { appendOwnerConsents, ownerConsentChoicesFromBody } from "@/lib/consent/owner";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +33,12 @@ async function uniqueSlug(name: string): Promise<string> {
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requireTenant: false });
+    // Listing one's own companies must work whatever state the current one is in.
+    const auth = await resolveApiAuth(req, {
+      requireTenant: false,
+      allowPaused: true,
+      allowConsentPending: true,
+    });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
@@ -62,7 +69,7 @@ export async function GET(req: NextRequest) {
         key: m.role.key,
         name: m.role.name,
       },
-      isOwner: m.role.key === "OWNER" || m.role.key === "SUPER_ADMIN",
+      isOwner: m.role.key === "OWNER",
       isActive: activeTenantId ? m.tenantId === activeTenantId : m.tenantId === memberships[0]?.tenantId,
     }));
 
@@ -71,8 +78,11 @@ export async function GET(req: NextRequest) {
       tenants,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to fetch workspaces";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/tenants GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "Couldn't load your companies. Please try again." },
+      { status: 500 }
+    );
   }
 }
 
@@ -84,7 +94,13 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requireTenant: false });
+    // Creating a NEW company doesn't depend on the state of the current one;
+    // the new company's own consent is recorded below.
+    const auth = await resolveApiAuth(req, {
+      requireTenant: false,
+      allowPaused: true,
+      allowConsentPending: true,
+    });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
@@ -107,6 +123,19 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    // DPDP Act s.6: the owner's consent for this company, as on /start.
+    const consentChoices = ownerConsentChoicesFromBody({
+      consents: body.consents,
+      dpdpConsent: body.dpdpConsent,
+    });
+    if (!consentChoices.ok) {
+      return NextResponse.json(
+        { ok: false, error: "DPDP Act 2023 consent agreement is required." },
+        { status: 400 }
+      );
+    }
+    const meta = await requestMeta();
 
     const settings = await loadTrialSettings();
     const endsAt = trialEndsAt(new Date(), settings.days || 30);
@@ -134,6 +163,18 @@ export async function POST(req: NextRequest) {
           signupHeardFrom: null,
         },
       },
+      // Consent inside the company's own transaction (provisionTenant also
+      // records the creation in the activity log).
+      onCreated: (tx, created) =>
+        appendOwnerConsents(tx, {
+          choices: consentChoices,
+          userId: created.userId,
+          email: userEmail,
+          tenantId: created.tenantId,
+          tenantName: companyName.trim(),
+          method: "checkbox+submit:/api/v1/tenants",
+          ...meta,
+        }),
     });
 
     if (!provisionResult.ok) {
@@ -146,23 +187,6 @@ export async function POST(req: NextRequest) {
       data: { status: "ACTIVE" },
     });
 
-    // Record DPDP / creation audit event
-    await db.auditEvent.create({
-      data: {
-        tenantId: provisionResult.tenantId,
-        actorUserId: userId,
-        actorType: "USER",
-        action: "tenant.created",
-        entityType: "tenant",
-        entityId: provisionResult.tenantId,
-        reason: "User created additional company workspace via API",
-        metadata: {
-          companyName: companyName.trim(),
-          slug: provisionResult.slug,
-        },
-      },
-    }).catch(() => null);
-
     return NextResponse.json({
       ok: true,
       message: `Workspace "${companyName.trim()}" successfully created.`,
@@ -174,7 +198,10 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to create workspace";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/tenants POST]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't set up the company just now. Nothing was saved — please try again in a minute." },
+      { status: 500 }
+    );
   }
 }

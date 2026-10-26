@@ -16,7 +16,7 @@ import { STATUS, type Status } from "@/lib/status";
  *    first is yours to know (Product Constitution §2).
  */
 
-export type InviteRowStatus = "PENDING" | "ACCEPTED" | "EXPIRED" | "REVOKED";
+export type InviteRowStatus = "PENDING" | "PROCESSING" | "ACCEPTED" | "EXPIRED" | "REVOKED";
 
 export interface InviteSnapshot {
   status: InviteRowStatus;
@@ -60,6 +60,7 @@ export function computeInviteStatus(
       return STATUS.inviteRevoked;
     case "EXPIRED":
       return STATUS.inviteExpired;
+    case "PROCESSING":
     case "PENDING":
       return invite.expiresAt.getTime() <= now.getTime()
         ? STATUS.inviteExpired

@@ -7,6 +7,7 @@ import { canSee, OUTSIDE_TEAM } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { proofPathOk } from "@/lib/storage/paths";
 import { signPrivateFile } from "@/lib/storage/sign";
+import { cloudinaryDeliveryUrl, cloudinaryRefForRecord } from "@/lib/cloudinary/server";
 import { PROOF_BUCKET } from "./bucket";
 
 /**
@@ -55,15 +56,22 @@ export async function getProofFileUrl(fileId: string): Promise<ProofUrlResult> {
     return { ok: false, error: OUTSIDE_TEAM };
   }
 
-  // Direct Cloudinary or HTTP hosted evidence URL
+  // A photo on our Cloudinary account: only from this company's task-proof
+  // folder, and only as a short-lived link — never the stored URL itself.
   if (file.path.startsWith("http://") || file.path.startsWith("https://")) {
+    const url = cloudinaryRefForRecord(file.path, session.tenant.id, "task-proofs", file.proof.taskId)
+      ? cloudinaryDeliveryUrl(file.path, SIGNED_URL_TTL_SECONDS)
+      : null;
+    if (!url) {
+      return { ok: false, error: "That file can't be opened. Ask for it to be uploaded again." };
+    }
     await recordAuditEvent(session, {
       action: "task.proof_file_viewed",
       entityType: "proof_file",
       entityId: file.id,
       metadata: { name: file.name, taskId: file.proof.taskId },
     });
-    return { ok: true, url: file.path };
+    return { ok: true, url };
   }
 
   // Defence in depth: never sign a stored path outside this task's

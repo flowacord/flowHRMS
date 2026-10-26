@@ -1,15 +1,18 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createCompanyAction } from "@/lib/auth/workspace-actions";
+import { ConsentChecklist, allRequiredGranted } from "@/components/consent/ConsentChecklist";
+import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
 
 interface OnboardingFormProps {
   userEmail: string;
   userName: string;
 }
 
-export function OnboardingForm({ userEmail, userName }: OnboardingFormProps) {
+export function OnboardingForm({ userEmail }: OnboardingFormProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"create" | "join">("create");
 
@@ -21,6 +24,12 @@ export function OnboardingForm({ userEmail, userName }: OnboardingFormProps) {
   const [state, setState] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  // The same two notices the trial sign-up (/start) asks for (DPDP Act s.6).
+  const [accountConsent, setAccountConsent] = useState<string[]>([]);
+  const [companyConsent, setCompanyConsent] = useState<string[]>([]);
+  const consentReady =
+    allRequiredGranted(CURRENT_DOCUMENTS.account_holder, accountConsent) &&
+    allRequiredGranted(CURRENT_DOCUMENTS.customer_terms, companyConsent);
 
   // Join Workspace Form State
   const [inviteToken, setInviteToken] = useState("");
@@ -34,6 +43,10 @@ export function OnboardingForm({ userEmail, userName }: OnboardingFormProps) {
       setCreateError("Please enter your company or business name.");
       return;
     }
+    if (!consentReady) {
+      setCreateError("Tick every box marked Required to continue.");
+      return;
+    }
 
     setIsCreating(true);
     try {
@@ -43,6 +56,7 @@ export function OnboardingForm({ userEmail, userName }: OnboardingFormProps) {
         teamSize,
         city: city.trim() || undefined,
         state: state.trim() || undefined,
+        consents: { account_holder: accountConsent, customer_terms: companyConsent },
       });
 
       if (!res.ok) {
@@ -188,6 +202,34 @@ export function OnboardingForm({ userEmail, userName }: OnboardingFormProps) {
             </div>
           </div>
 
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600">
+              Please read how your personal data is used and tick each box you agree to. Boxes
+              marked Required are needed to run your account; the rest are your choice.
+            </p>
+            <ConsentChecklist
+              doc={CURRENT_DOCUMENTS.account_holder}
+              granted={accountConsent}
+              onChange={setAccountConsent}
+            />
+            <ConsentChecklist
+              doc={CURRENT_DOCUMENTS.customer_terms}
+              granted={companyConsent}
+              onChange={setCompanyConsent}
+            />
+            <p className="text-xs text-slate-500">
+              Read the{" "}
+              <Link href="/terms" target="_blank" className="text-indigo-600 hover:underline">
+                Terms of Service
+              </Link>{" "}
+              and the{" "}
+              <Link href="/privacy" target="_blank" className="text-indigo-600 hover:underline">
+                Privacy Policy
+              </Link>
+              .
+            </p>
+          </div>
+
           {createError && (
             <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs font-medium text-red-700">
               {createError}
@@ -197,7 +239,7 @@ export function OnboardingForm({ userEmail, userName }: OnboardingFormProps) {
           <div className="pt-2">
             <button
               type="submit"
-              disabled={isCreating}
+              disabled={isCreating || !consentReady}
               className="flex w-full items-center justify-center rounded-xl bg-indigo-600 py-3.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/25 transition-all hover:bg-indigo-700 disabled:opacity-50"
             >
               {isCreating ? (

@@ -1,5 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { privilegeRank } from "@/lib/catalog";
+import { recordAuditEvent } from "@/lib/audit";
+import { loadRecordScope } from "@/lib/authz/record-scope";
+import { visibleIds } from "@/lib/authz/scope";
+import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
+import { deliverInvite, type InviteDelivery } from "@/lib/invites/deliver";
 
 export const dynamic = "force-dynamic";
 
@@ -8,19 +14,36 @@ export const dynamic = "force-dynamic";
  * Connected to live PostgreSQL database.
  */
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import {
+  INVITE_HELD_REASON,
+  describeClash,
+  invitationsHeld,
+  normaliseEmail,
+  normaliseMobile,
+} from "@/lib/invites/policy";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "EMPLOYEES" });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
     const includeLeft = req.nextUrl.searchParams.get("includeLeft") === "true";
+
+    // Same line as the web directory (admin/employees/page.tsx): employees.view
+    // plus record scope. Without it a person sees only themselves.
+    let scopeWhere: { id?: string | { in: string[] } } = { id: session.membership.id };
+    if (session.permissions.has("employees.view")) {
+      const visible = visibleIds(await loadRecordScope(session), session.membership.id);
+      scopeWhere = visible ? { id: { in: visible } } : {};
+    }
 
     const memberships = await db.tenantMembership.findMany({
       where: {
         tenantId,
+        ...scopeWhere,
         ...(includeLeft
           ? { status: { in: ["ACTIVE", "INVITED", "DEACTIVATED", "SUSPENDED"] } }
           : { status: { in: ["ACTIVE", "INVITED"] } }),
@@ -45,6 +68,7 @@ export async function GET(req: NextRequest) {
     const attendanceRecords = await db.attendanceRecord.findMany({
       where: {
         tenantId,
+        membershipId: { in: memberships.map((m) => m.id) },
         workDate: { gte: todayStart, lte: todayEnd },
       },
     }).catch(() => []);
@@ -116,131 +140,226 @@ export async function GET(req: NextRequest) {
       data: employees,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Database error";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/employees GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't load your team. Try again." },
+      { status: 500 }
+    );
   }
 }
 
+/**
+ * Add a person — the web's invitation flow (lib/invites/actions.ts
+ * inviteEmployeeAction): they start INVITED, get a fresh sign-in account
+ * and an emailed invitation, and become ACTIVE only by accepting it.
+ */
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    const auth = await resolveApiAuth(req, {
+      module: "EMPLOYEES",
+      requiredPermission: "employees.manage",
+    });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
     const body = await req.json().catch(() => ({}));
-    const { name, email, mobile, department, designation, role } = body;
 
-    if (!name || !email) {
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const rawEmail = typeof body.email === "string" ? body.email : "";
+    if (!name || !rawEmail.trim()) {
       return NextResponse.json(
         { ok: false, error: "Employee name and email are required." },
         { status: 400 }
       );
     }
-
-    // 1. Find or create user
-    let user = await db.user.findFirst({
-      where: { email: { equals: email, mode: "insensitive" } },
-    });
-
-    if (!user) {
-      user = await db.user.create({
-        data: {
-          email: email.trim().toLowerCase(),
-          displayName: name.trim(),
-          phone: mobile || null,
-        },
-      });
+    if (name.length > 120) {
+      return NextResponse.json({ ok: false, error: "That name is too long." }, { status: 400 });
+    }
+    const email = normaliseEmail(rawEmail);
+    if (email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return NextResponse.json(
+        { ok: false, error: "That email address doesn't look right." },
+        { status: 400 }
+      );
+    }
+    let phone: string | null = null;
+    if (typeof body.mobile === "string" && body.mobile.trim()) {
+      const mobile = normaliseMobile(body.mobile);
+      if (!mobile.ok) return NextResponse.json({ ok: false, error: mobile.error }, { status: 400 });
+      phone = mobile.value;
     }
 
-    // Check if person already has membership in this workspace
-    const existingMembership = await db.tenantMembership.findUnique({
-      where: {
-        tenantId_userId: {
-          tenantId,
-          userId: user.id,
-        },
-      },
-    });
-
-    if (existingMembership) {
+    // The access level: as on the web, a designation decides it. Without a
+    // matching designation the role is picked by its key, never by name.
+    const designationName =
+      typeof body.designation === "string" ? body.designation.trim().slice(0, 120) : "";
+    const designation = designationName
+      ? await db.designation.findFirst({
+          where: { tenantId, isActive: true, name: { equals: designationName, mode: "insensitive" } },
+          include: { role: true },
+        })
+      : null;
+    const roleKey =
+      typeof body.role === "string" && body.role.trim()
+        ? body.role.trim().toUpperCase().replace(/[\s-]+/g, "_")
+        : "EMPLOYEE";
+    const role = designation?.role ?? (await db.role.findFirst({ where: { tenantId, key: roleKey } }));
+    if (!role) {
       return NextResponse.json(
-        { ok: false, error: "This person is already a member of this workspace." },
-        { status: 409 }
+        { ok: false, error: "That access level isn't available in this company." },
+        { status: 400 }
+      );
+    }
+    // Nobody may add a person with more access than they have themselves.
+    if (privilegeRank(role.key) > privilegeRank(session.membership.roleKey)) {
+      return NextResponse.json(
+        { ok: false, error: `You can't add someone with more access than your own. ${role.name} is above you.` },
+        { status: 403 }
       );
     }
 
-    // 2. Resolve Role in caller's tenant
-    let roleRecord = await db.role.findFirst({
-      where: {
-        tenantId,
-        OR: [
-          { name: { equals: role, mode: "insensitive" } },
-          { key: role?.toUpperCase() === "ADMIN" ? "ADMIN" : "EMPLOYEE" },
-        ],
-      },
-    });
-
-    if (!roleRecord) {
-      roleRecord = await db.role.findFirst({ where: { tenantId, key: "EMPLOYEE" } });
-    }
-
-    if (!roleRecord) {
-      return NextResponse.json(
-        { ok: false, error: "System role configuration missing for this workspace." },
-        { status: 500 }
-      );
-    }
-
-    // 3. Resolve Department (optional)
     let departmentId: string | null = null;
-    if (department) {
+    if (typeof body.department === "string" && body.department.trim()) {
       const dept = await db.department.findFirst({
         where: {
           tenantId,
-          name: { equals: department, mode: "insensitive" },
+          name: { equals: body.department.trim(), mode: "insensitive" },
         },
       });
       departmentId = dept?.id ?? null;
     }
 
-    const employeeCode = `EMP-0${Math.floor(100 + Math.random() * 900)}`;
+    // Duplicates: an existing account is never attached here. In this
+    // company we may name the colleague; elsewhere we may not say anything.
+    for (const [field, value] of [
+      ["email", email],
+      ["mobile", phone],
+    ] as const) {
+      if (!value) continue;
+      const holder = await db.user.findFirst({
+        where: field === "email" ? { email: value } : { phone: value },
+        include: { memberships: { where: { tenantId } } },
+      });
+      if (!holder) continue;
+      const here = holder.memberships[0];
+      const message = describeClash({
+        inThisTenant: Boolean(here),
+        heldElsewhere: true,
+        field,
+        holderName: here ? holder.displayName : undefined,
+      });
+      if (message) return NextResponse.json({ ok: false, error: message }, { status: 409 });
+    }
 
-    // 4. Create TenantMembership in PostgreSQL
-    const membership = await db.tenantMembership.create({
-      data: {
-        tenantId,
-        userId: user.id,
-        roleId: roleRecord.id,
-        departmentId,
-        employeeCode,
-        designation: designation || "Field Specialist",
-        status: "ACTIVE",
-      },
-      include: {
-        user: true,
-        role: true,
-        department: true,
-        branch: true,
-      },
+    const admin = getSupabaseAdmin();
+    if (!admin) {
+      return NextResponse.json({ ok: false, error: ADMIN_KEY_MISSING }, { status: 503 });
+    }
+    const created = await admin.auth.admin.createUser({
+      email,
+      email_confirm: true,
+      // Unguessable and never shown. Replaced when they accept.
+      password: randomBytes(24).toString("base64url"),
+      user_metadata: { invited_by: session.user.displayName, tenant: session.tenant.name },
+    });
+    if (created.error) {
+      if (/already|registered|exists/i.test(created.error.message ?? "")) {
+        return NextResponse.json(
+          { ok: false, error: "This email address can't be used here. Use a different one for this person." },
+          { status: 409 }
+        );
+      }
+      console.error("[api/v1/employees POST] auth account", created.error);
+      return NextResponse.json(
+        { ok: false, error: "The sign-in account couldn't be created. Try again." },
+        { status: 500 }
+      );
+    }
+    const authUserId = created.data.user?.id ?? null;
+
+    const membership = await db.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: { authUserId, email, phone, displayName: name, status: "INVITED" },
+      });
+      return tx.tenantMembership.create({
+        data: {
+          tenantId,
+          userId: user.id,
+          roleId: role.id,
+          status: "INVITED",
+          departmentId,
+          designation: designation?.name ?? (designationName || null),
+          designationId: designation?.id ?? null,
+        },
+        include: { user: true, role: true, department: true },
+      });
     });
 
+    await recordAuditEvent(session, {
+      action: "employee.invited",
+      entityType: "membership",
+      entityId: membership.id,
+      after: {
+        name,
+        role: role.name,
+        designation: membership.designation,
+        employeeCode: null,
+        hasEmail: true,
+      },
+      metadata: { channel: "EMAIL", authAccount: Boolean(authUserId), via: "mobile" },
+    });
+
+    // issueInvite (lib/invites/actions.ts): held until a self-serve owner
+    // confirms their email, otherwise sent now.
+    let delivery: InviteDelivery;
+    try {
+      const tenant = await db.tenant.findUnique({
+        where: { id: tenantId },
+        select: { selfSignup: true, ownerEmailVerifiedAt: true },
+      });
+      delivery =
+        tenant && invitationsHeld(tenant)
+          ? { sent: false, link: null, reason: INVITE_HELD_REASON }
+          : await deliverInvite(
+              {
+                tenantId,
+                companyName: session.tenant.name,
+                timeZone: session.tenant.timezone,
+                invitedByUserId: session.user.id,
+                invitedByName: session.user.displayName,
+              },
+              { membershipId: membership.id, employeeName: name, email, isResend: false }
+            );
+    } catch (err) {
+      console.error("[api/v1/employees POST] invite delivery", err);
+      delivery = {
+        sent: false,
+        link: null,
+        reason: "The invitation email couldn't be sent. Send it again from their profile.",
+      };
+    }
+
+    const code = membership.employeeCode || `EMP-${membership.id.substring(0, 4).toUpperCase()}`;
     return NextResponse.json({
       ok: true,
-      message: `Invitation generated for ${name} (${employeeCode}). Onboarding instructions dispatched via SMS/WhatsApp.`,
+      message: delivery.sent
+        ? `${name} is on your team. An invitation is on its way to ${email}.`
+        : `${name} is on your team. ${delivery.reason ?? "The invitation hasn't been sent yet."}`,
       employee: {
         id: membership.id,
-        code: employeeCode,
-        name: user.displayName || name,
-        email: user.email,
-        phone: user.phone || mobile || "+91 98000 00000",
-        department: membership.department?.name || department || "Operations",
-        designation: membership.designation || designation || "Field Specialist",
+        code,
+        name,
+        email,
+        phone: phone ?? "",
+        department: membership.department?.name || "Operations",
+        designation: membership.designation || "Field Specialist",
         role: membership.role?.name || "Employee",
-        status: "active",
-        location: "Jaipur Hub",
+        status: "inactive",
+        location: "Assigned Branch",
         attendanceStatus: "not_recorded",
-        initials: (user.displayName || name)
+        initials: name
           .split(" ")
           .filter(Boolean)
           .map((n: string) => n[0])
@@ -250,7 +369,10 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to invite employee";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/employees POST]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't add this person. Try again." },
+      { status: 500 }
+    );
   }
 }

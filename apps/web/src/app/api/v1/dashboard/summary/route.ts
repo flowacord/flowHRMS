@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
 
 import { describeAction } from "@/lib/activity-labels";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import { evaluateAccess } from "@/lib/authz/flags";
+import { loadRecordScope } from "@/lib/authz/record-scope";
+import { visibleIds } from "@/lib/authz/scope";
+import { workDateInTimezone } from "@/lib/attendance/policy";
 
 export const dynamic = "force-dynamic";
-
-function isUuid(val?: string | null): boolean {
-  return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
-}
 
 function formatClockTime(date?: Date | null): string | null {
   if (!date) return null;
@@ -72,12 +72,33 @@ export async function GET(req: NextRequest) {
     }
 
     const db = auth.db;
+    const session = auth.session;
     const membership = auth.membership;
-    const tenantId = membership.tenantId;
+    const tenantId = session.tenant.id;
     const now = new Date();
-    const todayIso = now.toISOString().split("T")[0];
-    const workDate = new Date(`${todayIso}T00:00:00.000Z`);
+    const workDate = workDateInTimezone(now, session.tenant.timezone);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    // The same rules as the web dashboard (app/(admin)/admin/page.tsx): only
+    // enabled modules, and only the people this person may see — an
+    // Employee themselves, a Manager their team, company-wide roles everyone
+    // (lib/authz/scope.ts).
+    const entitlements = await loadEntitlements(tenantId, session.user.id);
+    const on = (module: "ATTENDANCE" | "LEAVE" | "TASKS" | "PAYROLL") =>
+      evaluateAccess({ session, entitlements, module }).allowed;
+    const attendanceOn = on("ATTENDANCE");
+    const leaveOn = on("LEAVE");
+    const tasksOn = on("TASKS");
+    const payrollOn = on("PAYROLL") && session.permissions.has("payroll.view");
+    const activityOn = evaluateAccess({
+      session,
+      entitlements,
+      module: "EMPLOYEES",
+      permission: "audit.view",
+    }).allowed;
+
+    const visible = visibleIds(await loadRecordScope(session), session.membership.id);
+    const inView = visible ? { membershipId: { in: visible } } : {};
 
     // Run parallel live queries across PostgreSQL tables
     const [
@@ -89,37 +110,58 @@ export async function GET(req: NextRequest) {
       recentAudits,
     ] = await Promise.all([
       db.tenantMembership.findMany({
-        where: { tenantId, status: "ACTIVE" },
+        where: { tenantId, status: "ACTIVE", ...(visible ? { id: { in: visible } } : {}) },
         include: { user: true, role: true, branch: true },
       }),
-      db.attendanceRecord.findMany({
-        where: { tenantId, workDate },
-        include: { punches: { orderBy: { sequence: "asc" } }, branch: true },
-      }),
-      db.leaveRequest.findMany({
-        where: { tenantId, status: "PENDING" },
-        include: { membership: { include: { user: true } } },
-        orderBy: { createdAt: "desc" },
-      }),
-      db.task.findMany({
-        where: { tenantId },
-        include: { assignee: { include: { user: true } } },
-        orderBy: { createdAt: "desc" },
-        take: 20,
-      }),
-      db.attendanceRecord.findMany({
-        where: {
-          tenantId,
-          membershipId: membership.id,
-          workDate: { gte: monthStart },
-        },
-      }),
-      db.auditEvent.findMany({
-        where: { tenantId },
-        include: { actor: true },
-        orderBy: { createdAt: "desc" },
-        take: 10,
-      }).catch(() => []),
+      attendanceOn
+        ? db.attendanceRecord.findMany({
+            where: { tenantId, workDate, ...inView },
+            include: { punches: { orderBy: { sequence: "asc" } }, branch: true },
+          })
+        : [],
+      leaveOn
+        ? db.leaveRequest.findMany({
+            where: { tenantId, status: "PENDING", ...inView },
+            include: { membership: { include: { user: true } } },
+            orderBy: { createdAt: "desc" },
+          })
+        : [],
+      tasksOn
+        ? db.task.findMany({
+            where: {
+              tenantId,
+              ...(visible
+                ? { OR: [{ assigneeId: { in: visible } }, { createdById: session.membership.id }] }
+                : {}),
+            },
+            include: { assignee: { include: { user: true } } },
+            orderBy: { createdAt: "desc" },
+            take: 20,
+          })
+        : [],
+      attendanceOn
+        ? db.attendanceRecord.findMany({
+            where: {
+              tenantId,
+              membershipId: membership.id,
+              workDate: { gte: monthStart },
+            },
+          })
+        : [],
+      // The activity log needs audit.view, as on the web dashboard.
+      activityOn
+        ? db.auditEvent
+            .findMany({
+              where: {
+                tenantId,
+                ...(visible ? { actor: { memberships: { some: { id: { in: visible } } } } } : {}),
+              },
+              include: { actor: true },
+              orderBy: { createdAt: "desc" },
+              take: 10,
+            })
+            .catch(() => [])
+        : [],
     ]);
 
     // Active Employees & Today's Attendance Metrics
@@ -301,12 +343,20 @@ export async function GET(req: NextRequest) {
               ? "All shift check-ins and locations are clear across hubs."
               : `${exceptionsToday.length} check-in exception(s) require review.`,
         },
-        payrollPreview: {
-          period: periodStr,
-          status: "READY",
-          payableEmployees: totalEmployees,
-          description: `${totalEmployees} employees payable. Compliant with wage act & attendance rules.`,
-        },
+        // Payroll figures only for those who may see payroll (payroll.view).
+        payrollPreview: payrollOn
+          ? {
+              period: periodStr,
+              status: "READY",
+              payableEmployees: totalEmployees,
+              description: `${totalEmployees} employees payable. Compliant with wage act & attendance rules.`,
+            }
+          : {
+              period: periodStr,
+              status: "UNAVAILABLE",
+              payableEmployees: 0,
+              description: "",
+            },
         clusterPeers,
         recentActivity: recentActivity.slice(0, 10),
         mySummary: {
@@ -323,9 +373,11 @@ export async function GET(req: NextRequest) {
         },
       },
     });
-  } catch (err: unknown) {
-    console.error("GET /api/v1/dashboard/summary error:", err);
-    const message = err instanceof Error ? err.message : "Failed to load dashboard summary";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/dashboard/summary]", err);
+    return NextResponse.json(
+      { ok: false, error: "Couldn't load the dashboard. Try again." },
+      { status: 500 }
+    );
   }
 }

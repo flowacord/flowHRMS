@@ -3,6 +3,8 @@
  * employee photos and field visit photos. Private (scripts/setup-storage.ts);
  * shown through short-lived signed URLs (src/lib/media/urls.ts).
  */
+import { cloudinaryRefInTenant } from "@/lib/cloudinary/ref";
+
 export const MEDIA_BUCKET = "company-media";
 export const MEDIA_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -21,7 +23,8 @@ export const SPLASH_MAX_BYTES = 5 * 1024 * 1024;
 export function mediaPathOk(path: unknown, tenantId: string, kind: MediaKind): path is string {
   if (typeof path !== "string" || path.length > 500) return false;
   if (path.startsWith("http://") || path.startsWith("https://")) {
-    return path.includes("cloudinary.com") || path.includes(tenantId);
+    // Only a file on our own Cloudinary account, in this company's folder.
+    return cloudinaryRefInTenant(path, tenantId);
   }
   const prefix = `${tenantId}/${kind}/`;
   return path.startsWith(prefix) && /^[A-Za-z0-9._-]+$/.test(path.slice(prefix.length));

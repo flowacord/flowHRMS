@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
 import {
   generateUploadSignature,
   isCloudinaryConfigured,
+  isCloudinaryFolder,
   getCloudinaryPublicConfig,
-  type CloudinaryFolder,
 } from "@/lib/cloudinary/server";
-import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -46,9 +45,37 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const folderCategory: CloudinaryFolder = body.folderCategory || "vault-documents";
-    const subFolder: string = body.subFolder || membership.id;
-    const resourceType: "image" | "raw" | "auto" = body.resourceType || "auto";
+    const folderCategory = body.folderCategory ?? "vault-documents";
+    if (!isCloudinaryFolder(folderCategory)) {
+      return NextResponse.json({ ok: false, error: "Unknown upload folder." }, { status: 400 });
+    }
+    // The server picks the folder, so a file can only be filed under the
+    // caller (or a task they're doing) in their own company — and a link
+    // can't later be claimed for someone else's record.
+    let subFolder: string = membership.id;
+    if (folderCategory === "task-proofs") {
+      const task =
+        isUuid(body.subFolder)
+          ? await auth.db.task.findFirst({
+              where: { id: body.subFolder, tenantId: membership.tenantId, assigneeId: membership.id },
+              select: { id: true },
+            })
+          : null;
+      if (!task) {
+        return NextResponse.json({ ok: false, error: "That task isn't yours." }, { status: 403 });
+      }
+      subFolder = task.id;
+    } else if (folderCategory === "branding") {
+      if (!auth.isOwner && !auth.session.permissions.has("settings.manage")) {
+        return NextResponse.json(
+          { ok: false, error: "You don't have permission to do this." },
+          { status: 403 }
+        );
+      }
+      subFolder = "company";
+    }
+    const resourceType: "image" | "raw" | "auto" =
+      body.resourceType === "image" || body.resourceType === "raw" ? body.resourceType : "auto";
 
     const signatureData = generateUploadSignature({
       tenantId: membership.tenantId,
@@ -59,7 +86,7 @@ export async function POST(req: NextRequest) {
 
     if (!signatureData.ok) {
       return NextResponse.json(
-        { ok: false, error: signatureData.error || "Failed to generate signature" },
+        { ok: false, error: signatureData.error || "Upload couldn't be prepared. Try again." },
         { status: 500 }
       );
     }
@@ -72,11 +99,13 @@ export async function POST(req: NextRequest) {
         apiKey: signatureData.apiKey,
         cloudName: signatureData.cloudName,
         folder: signatureData.folder,
+        // The client must send this with the upload: it is part of the signature.
+        type: signatureData.type,
         resourceType,
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to sign upload";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[CLOUDINARY_SIGN_ROUTE]", err);
+    return NextResponse.json({ ok: false, error: "Upload couldn't be prepared. Try again." }, { status: 500 });
   }
 }

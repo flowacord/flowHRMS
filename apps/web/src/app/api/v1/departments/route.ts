@@ -1,21 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
+import { recordAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Mobile Departments API (GET, POST, DELETE /api/v1/departments)
  * Connected directly to live PostgreSQL database (departments & tenant_memberships).
+ *
+ * Same guard as the web's Departments screen and actions
+ * (admin/settings/departments/page.tsx, lib/departments/actions.ts):
+ * EMPLOYEES module + settings.manage.
  */
 import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 
+const GUARD = { module: "EMPLOYEES", requiredPermission: "settings.manage" } as const;
+
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, GUARD);
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const tenantId = auth.session.tenant.id;
 
     // 1. Fetch live active departments
     const departments = await db.department.findMany({
@@ -34,7 +40,7 @@ export async function GET(req: NextRequest) {
       orderBy: { name: "asc" },
     });
 
-    // 2. Fetch active candidate heads in this tenant
+    // 2. Active people who could head one — names only, as on the web.
     const activeMembers = await db.tenantMembership.findMany({
       where: { tenantId, status: "ACTIVE" },
       include: {
@@ -42,12 +48,12 @@ export async function GET(req: NextRequest) {
         role: true,
       },
       orderBy: { createdAt: "asc" },
+      take: 200,
     });
 
     const candidates = activeMembers.map((m) => ({
       id: m.id,
       name: m.user.displayName,
-      email: m.user.email,
       role: m.role.name,
       designation: m.designation ?? m.role.name,
       label: `${m.user.displayName} (${m.role.name})`,
@@ -59,7 +65,6 @@ export async function GET(req: NextRequest) {
       headId: d.headId,
       head: d.head?.user.displayName ?? "Unassigned",
       headRole: d.head?.role?.name ?? d.head?.designation ?? "Unassigned",
-      headEmail: d.head?.user.email ?? null,
       employeeCount: d._count.members,
       isActive: d.isActive,
       createdAt: d.createdAt.toISOString(),
@@ -71,33 +76,46 @@ export async function GET(req: NextRequest) {
       candidates,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load departments";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/departments GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't load departments. Try again." },
+      { status: 500 }
+    );
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    const auth = await resolveApiAuth(req, GUARD);
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
 
     const body = await req.json().catch(() => ({}));
     const { name, headId, lead } = body;
 
     const trimmedName = typeof name === "string" ? name.trim() : "";
-    if (!trimmedName) {
+    if (!trimmedName || trimmedName.length > 80) {
       return NextResponse.json(
         { ok: false, error: "Department name is required." },
         { status: 400 }
       );
     }
 
-    // Resolve headId if candidate name was provided
-    let resolvedHeadId: string | null = isUuid(headId) ? headId : null;
-    if (!resolvedHeadId && lead && typeof lead === "string" && lead !== "Unassigned") {
+    // The head must be an active person in this company.
+    let resolvedHeadId: string | null = null;
+    if (isUuid(headId)) {
+      const head = await db.tenantMembership.findFirst({
+        where: { id: headId, tenantId, status: "ACTIVE" },
+        select: { id: true },
+      });
+      if (!head) {
+        return NextResponse.json({ ok: false, error: "That person is no longer available." }, { status: 400 });
+      }
+      resolvedHeadId = head.id;
+    } else if (lead && typeof lead === "string" && lead !== "Unassigned") {
       const cleanLead = lead.split("(")[0].trim().toLowerCase();
       const match = await db.tenantMembership.findFirst({
         where: {
@@ -154,6 +172,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    await recordAuditEvent(session, {
+      action: existing ? "department.updated" : "department.created",
+      entityType: "department",
+      entityId: savedDept.id,
+      before: existing ? { name: existing.name, headId: existing.headId, isActive: existing.isActive } : undefined,
+      after: { name: savedDept.name, headId: savedDept.headId, isActive: savedDept.isActive },
+    });
+
     return NextResponse.json({
       ok: true,
       message: `Department "${savedDept.name}" created successfully.`,
@@ -169,21 +195,29 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to create department";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/departments POST]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't save that department. Try again." },
+      { status: 500 }
+    );
   }
 }
 
+/**
+ * Deactivate, not delete (lib/departments/actions.ts): people point at
+ * departments, and past records keep saying which one someone was in.
+ */
 export async function DELETE(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    const auth = await resolveApiAuth(req, GUARD);
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
     const id = req.nextUrl.searchParams.get("id");
 
-    if (!id) {
+    if (!id || !isUuid(id)) {
       return NextResponse.json({ ok: false, error: "Department ID is required." }, { status: 400 });
     }
 
@@ -196,29 +230,30 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Department not found." }, { status: 404 });
     }
 
-    // If members are attached, deactivate so history is preserved
-    if (dept._count.members > 0) {
-      await db.department.update({
-        where: { id: dept.id },
-        data: { isActive: false },
-      });
-      return NextResponse.json({
-        ok: true,
-        message: `Department "${dept.name}" deactivated (${dept._count.members} assigned members preserved).`,
-      });
-    }
-
-    // If no members, completely remove
-    await db.department.delete({
+    await db.department.update({
       where: { id: dept.id },
+      data: { isActive: false },
+    });
+
+    await recordAuditEvent(session, {
+      action: "department.deactivated",
+      entityType: "department",
+      entityId: dept.id,
+      metadata: { membersAffected: dept._count.members },
     });
 
     return NextResponse.json({
       ok: true,
-      message: `Department "${dept.name}" deleted successfully.`,
+      message:
+        dept._count.members > 0
+          ? `Department "${dept.name}" deactivated (${dept._count.members} assigned members preserved).`
+          : `Department "${dept.name}" switched off.`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to delete department";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/departments DELETE]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't remove that department. Try again." },
+      { status: 500 }
+    );
   }
 }

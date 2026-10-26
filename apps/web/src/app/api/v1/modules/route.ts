@@ -1,6 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
-import { MODULES, FEATURES, MODULE_DEPENDENCIES, isModuleBuilt, type ModuleKey } from "@/lib/catalog";
+import {
+  MODULES,
+  FEATURES,
+  isFeatureBuilt,
+  isModuleBuilt,
+  type ModuleKey,
+} from "@/lib/catalog";
+import { recordAuditEvent } from "@/lib/audit";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import {
+  dependentModules,
+  disableImpact,
+  missingRequirements,
+  type EnabledMap,
+} from "@/lib/modules/impact";
 
 export const dynamic = "force-dynamic";
 
@@ -9,17 +22,24 @@ export const dynamic = "force-dynamic";
  */
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
+/** Same guard as the web's Module Management (admin/modules/page.tsx, lib/modules/actions.ts). */
+const GUARD = { module: "EMPLOYEES", requiredPermission: "modules.manage" } as const;
+
+function isModuleKey(v: unknown): v is ModuleKey {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(MODULES, v);
+}
+
 /**
  * Mobile Module Management API (GET /api/v1/modules)
  * Returns live database-backed module entitlements and granular feature toggles.
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, GUARD);
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const tenantId = auth.session.tenant.id;
 
     // Fetch tenant module settings & feature settings in parallel
     const [dbModules, tenantModuleSettings, tenantFeatureSettings] = await Promise.all([
@@ -35,52 +55,35 @@ export async function GET(req: NextRequest) {
       }),
       db.tenantFeatureSetting.findMany({
         where: { tenantId },
-        include: { feature: true },
       }),
     ]);
 
-    const moduleSettingMap = new Map<string, boolean>();
-    tenantModuleSettings.forEach((s) => {
-      moduleSettingMap.set(s.module.key.toUpperCase(), s.enabled);
-    });
+    const moduleSettingMap = new Map(
+      tenantModuleSettings.map((s) => [s.module.key.toUpperCase(), s])
+    );
+    const featureSettingMap = new Map(tenantFeatureSettings.map((f) => [f.featureId, f.enabled]));
 
-    const featureSettingMap = new Map<string, boolean>();
-    tenantFeatureSettings.forEach((f) => {
-      featureSettingMap.set(`${f.feature.moduleId}_${f.feature.key.toLowerCase()}`, f.enabled);
-      featureSettingMap.set(f.feature.key.toLowerCase(), f.enabled);
-    });
-
-    // Build comprehensive list based on database modules (and ensure catalog standard modules)
     const modulesList = dbModules
       .filter((m) => isModuleBuilt(m.key))
       .map((m) => {
         const key = m.key.toUpperCase();
         const catalogDef = MODULES[key as ModuleKey];
         const isCore = m.category === "CORE" || key === "EMPLOYEES";
+        const setting = moduleSettingMap.get(key);
 
-        // Enabled state: CORE is always true, otherwise check tenantModuleSetting, fallback to standard default
-        const isExplicitlySet = moduleSettingMap.has(key);
-        const enabled = isCore
-          ? true
-          : isExplicitlySet
-            ? Boolean(moduleSettingMap.get(key))
-            : m.category === "STANDARD";
+        // As evaluateAccess reads it (lib/authz/flags.ts): CORE always on,
+        // anything else only when the company's setting says so.
+        const enabled = isCore || setting?.enabled === true;
 
-        // Map sub-features for this module
-        const featureControls = m.features.map((f) => {
-          const fKey = f.key.toLowerCase();
-          const isFExplicitlySet = featureSettingMap.has(`${m.id}_${fKey}`) || featureSettingMap.has(fKey);
-          const fEnabled = isFExplicitlySet
-            ? Boolean(featureSettingMap.get(`${m.id}_${fKey}`) ?? featureSettingMap.get(fKey))
-            : f.defaultEnabled;
-
-          return {
+        // Only switches something reads (catalog `built`).
+        const featureControls = m.features
+          .filter((f) => isFeatureBuilt(key, f.key))
+          .map((f) => ({
             id: f.id,
             key: f.key,
             label: f.name,
-            enabled: fEnabled,
-          };
-        });
+            enabled: featureSettingMap.get(f.id) ?? f.defaultEnabled,
+          }));
 
         return {
           id: key.toLowerCase(),
@@ -92,6 +95,7 @@ export async function GET(req: NextRequest) {
           enabled,
           isCore,
           locked: isCore,
+          allowedByPlatform: setting ? setting.allowedByPlatform : true,
           sortOrder: m.sortOrder,
           featureControls,
         };
@@ -102,39 +106,79 @@ export async function GET(req: NextRequest) {
       data: modulesList,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load modules";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/modules GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't load modules. Try again." },
+      { status: 500 }
+    );
   }
 }
 
 /**
  * Mobile Module Management API (PATCH /api/v1/modules)
- * Supports toggling both full modules and granular feature switches.
+ * Supports toggling both full modules and granular feature switches, with
+ * the checks of setModuleEnabledAction / setFeatureEnabledAction.
  */
 export async function PATCH(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN"] });
+    const auth = await resolveApiAuth(req, GUARD);
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
-    const actorUserId = auth.user.id;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
     const body = await req.json().catch(() => ({}));
-    const { key, featureKey, enabled, reason } = body;
+    const { key, featureKey, moduleKey, reason } = body;
+    if (typeof body.enabled !== "boolean") {
+      return NextResponse.json({ ok: false, error: "Say whether to turn it on or off." }, { status: 400 });
+    }
+    const enabled: boolean = body.enabled;
 
     // 1. Feature Switch Toggle
     if (featureKey) {
-      const feature = await db.feature.findFirst({
-        where: { key: { equals: featureKey, mode: "insensitive" } },
-        include: { module: true },
-      });
-
-      if (!feature) {
+      const wantedModule = typeof moduleKey === "string" ? moduleKey.toUpperCase() : null;
+      const def = FEATURES.find(
+        (f) => f.key === featureKey && (!wantedModule || f.module === wantedModule)
+      );
+      // A switch no code reads is refused, as on the web.
+      if (!def || !isFeatureBuilt(def.module, def.key)) {
         return NextResponse.json(
-          { ok: false, error: `Feature control "${featureKey}" not found.` },
+          { ok: false, error: "That feature isn't built yet, so there is nothing to switch." },
           { status: 404 }
         );
       }
+
+      const moduleRecord = await db.module.findUnique({ where: { key: def.module } });
+      if (!moduleRecord) {
+        return NextResponse.json({ ok: false, error: "That module is not available." }, { status: 404 });
+      }
+      const feature = await db.feature.findUnique({
+        where: { moduleId_key: { moduleId: moduleRecord.id, key: def.key } },
+      });
+      if (!feature) {
+        return NextResponse.json({ ok: false, error: "That feature is not available." }, { status: 404 });
+      }
+
+      // The leaderboard's publish gate (lib/modules/actions.ts).
+      if (def.module === "PERFORMANCE" && def.key === "leaderboard" && enabled) {
+        const { getPolicy } = await import("@/lib/policies");
+        const scoring = await getPolicy(tenantId, "performance");
+        if (scoring == null) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                "Publish the scoring rules first (Settings → Performance scoring). A leaderboard needs published rules everyone can read.",
+            },
+            { status: 409 }
+          );
+        }
+      }
+
+      const existing = await db.tenantFeatureSetting.findUnique({
+        where: { tenantId_featureId: { tenantId, featureId: feature.id } },
+      });
+      const before = existing ? existing.enabled : feature.defaultEnabled;
 
       await db.tenantFeatureSetting.upsert({
         where: {
@@ -144,126 +188,117 @@ export async function PATCH(req: NextRequest) {
           },
         },
         update: {
-          enabled: Boolean(enabled),
-          updatedById: actorUserId,
+          enabled,
+          updatedById: session.user.id,
         },
         create: {
           tenantId,
           featureId: feature.id,
-          enabled: Boolean(enabled),
-          updatedById: actorUserId,
+          enabled,
+          updatedById: session.user.id,
         },
+      });
+
+      await recordAuditEvent(session, {
+        action: enabled ? "feature.enabled" : "feature.disabled",
+        entityType: "feature",
+        entityId: feature.id,
+        before: { enabled: before },
+        after: { enabled },
+        metadata: { moduleKey: def.module, featureKey: def.key },
       });
 
       return NextResponse.json({
         ok: true,
         message: `Feature "${feature.name}" ${enabled ? "enabled" : "disabled"}.`,
-        feature: { key: featureKey, enabled: Boolean(enabled) },
+        feature: { key: def.key, enabled },
       });
     }
 
     // 2. Module Toggle
-    if (!key) {
+    const upperKey = typeof key === "string" ? key.toUpperCase() : "";
+    if (!isModuleKey(upperKey)) {
       return NextResponse.json(
         { ok: false, error: "Module key is required." },
         { status: 400 }
       );
     }
-
-    const upperKey = key.toUpperCase();
+    const moduleDef = MODULES[upperKey];
 
     // Core immutability protection
-    if (upperKey === "EMPLOYEES") {
+    if (upperKey === "EMPLOYEES" || moduleDef.category === "CORE") {
       return NextResponse.json(
-        {
-          ok: false,
-          error: "Core Employee Management cannot be disabled. Required for workforce identity and access control.",
-        },
+        { ok: false, error: `${moduleDef.name} is a core capability and is always on.` },
         { status: 422 }
       );
     }
+    if (enabled && !isModuleBuilt(upperKey)) {
+      return NextResponse.json(
+        { ok: false, error: `${moduleDef.name} isn't built yet, so there is nothing to switch on.` },
+        { status: 422 }
+      );
+    }
+    if (enabled && moduleDef.category === "OPTIONAL") {
+      return NextResponse.json(
+        { ok: false, error: "Optional modules are enabled by your FlowHRMS contact once their rules are approved." },
+        { status: 403 }
+      );
+    }
 
-    // Check Module in DB
-    const moduleRecord = await db.module.findUnique({
-      where: { key: upperKey },
-    });
-
+    const moduleRecord = await db.module.findUnique({ where: { key: upperKey } });
     if (!moduleRecord) {
       return NextResponse.json(
-        { ok: false, error: `Module "${key}" not found in system catalog.` },
+        { ok: false, error: "That module is not available." },
         { status: 404 }
       );
     }
 
-    if (moduleRecord.category === "CORE") {
-      return NextResponse.json(
-        { ok: false, error: `Core module "${moduleRecord.name}" is always active.` },
-        { status: 422 }
-      );
-    }
+    const entitlements = await loadEntitlements(tenantId, session.user.id);
+    const enabledMap = entitlements.modules as EnabledMap;
 
-    // Dependency verification
     if (enabled) {
-      // Check required modules
-      const deps = MODULE_DEPENDENCIES.filter((d) => d.module === upperKey);
-      if (deps.length > 0) {
-        const requiredKeys = deps.map((d) => d.requires);
-        const requiredSettings = await db.tenantModuleSetting.findMany({
-          where: {
-            tenantId,
-            module: { key: { in: requiredKeys } },
-            enabled: true,
-          },
-          include: { module: true },
-        });
-
-        const activeRequiredKeys = new Set(
-          requiredSettings.map((s) => s.module.key.toUpperCase())
+      // Flowacord decides what is in a company's plan; the company switches only within it.
+      const setting = await db.tenantModuleSetting.findFirst({
+        where: { tenantId, moduleId: moduleRecord.id },
+        select: { allowedByPlatform: true },
+      });
+      if (setting && !setting.allowedByPlatform) {
+        return NextResponse.json(
+          { ok: false, error: `${moduleDef.name} isn't included in your plan. Write to help@flowacord.com to add it.` },
+          { status: 403 }
         );
-        // EMPLOYEES is always on
-        activeRequiredKeys.add("EMPLOYEES");
-
-        for (const dep of deps) {
-          if (!activeRequiredKeys.has(dep.requires)) {
-            const reqName = MODULES[dep.requires]?.name || dep.requires;
-            return NextResponse.json(
-              {
-                ok: false,
-                error: `${moduleRecord.name} requires ${reqName} to be active first.`,
-              },
-              { status: 422 }
-            );
-          }
-        }
+      }
+      const missing = missingRequirements(enabledMap, upperKey);
+      if (missing.length > 0) {
+        const names = missing.map((m) => MODULES[m].name).join(" or ");
+        return NextResponse.json(
+          { ok: false, error: `${moduleDef.name} needs ${names} to be on.` },
+          { status: 422 }
+        );
       }
     } else {
-      // Disabling: check if other active modules require this module
-      const dependents = MODULE_DEPENDENCIES.filter((d) => d.requires === upperKey);
+      // Turning off: never under an active module that depends on it.
+      const dependents = dependentModules(enabledMap, upperKey);
       if (dependents.length > 0) {
-        const depKeys = dependents.map((d) => d.module);
-        const activeDependents = await db.tenantModuleSetting.findMany({
-          where: {
-            tenantId,
-            module: { key: { in: depKeys } },
-            enabled: true,
-          },
-          include: { module: true },
-        });
-
-        if (activeDependents.length > 0) {
-          const names = activeDependents.map((s) => s.module.name).join(", ");
-          return NextResponse.json(
-            {
-              ok: false,
-              error: `Cannot disable ${moduleRecord.name}. The active module(s) [${names}] depend on it. Please disable them first.`,
-            },
-            { status: 422 }
-          );
-        }
+        const names = dependents.map((d) => MODULES[d].name).join(", ");
+        return NextResponse.json(
+          { ok: false, error: `${moduleDef.name} can't be turned off while ${names} depend on it. Turn those off first.` },
+          { status: 422 }
+        );
       }
     }
 
-    // Persist to tenantModuleSetting
+    const before = enabledMap[upperKey] === true;
+    if (before === enabled) {
+      return NextResponse.json({
+        ok: true,
+        message: `${moduleDef.name} is already ${enabled ? "enabled" : "disabled"}.`,
+        module: { key: upperKey, enabled },
+      });
+    }
+
+    const counts = await db.tenantMembership.count({ where: { tenantId, status: "ACTIVE" } });
+
     await db.tenantModuleSetting.upsert({
       where: {
         tenantId_moduleId: {
@@ -272,45 +307,51 @@ export async function PATCH(req: NextRequest) {
         },
       },
       update: {
-        enabled: Boolean(enabled),
-        updatedById: actorUserId,
+        enabled,
+        updatedById: session.user.id,
       },
       create: {
         tenantId,
         moduleId: moduleRecord.id,
-        enabled: Boolean(enabled),
-        updatedById: actorUserId,
+        enabled,
+        updatedById: session.user.id,
       },
     });
 
-    // Record audit event in PostgreSQL
-    if (actorUserId) {
-      await db.auditEvent.create({
-        data: {
-          tenantId,
-          actorUserId,
-          actorType: "USER",
-          action: enabled ? "module.enabled" : "module.disabled",
-          entityType: "module",
-          entityId: moduleRecord.id,
-          reason: reason?.trim() || `Toggled via Mobile Module Management`,
-          metadata: {
-            moduleKey: upperKey,
-            moduleName: moduleRecord.name,
-            timestamp: new Date().toISOString(),
-          },
-        },
-      }).catch(() => null);
-    }
+    const reasonText =
+      typeof reason === "string" && reason.trim()
+        ? reason.trim().slice(0, 500)
+        : enabled
+          ? undefined
+          : "Turned off from the mobile app";
+
+    await recordAuditEvent(session, {
+      action: enabled ? "module.enabled" : "module.disabled",
+      entityType: "module",
+      entityId: moduleRecord.id,
+      reason: reasonText,
+      before: { enabled: before },
+      after: { enabled },
+      metadata: {
+        moduleKey: upperKey,
+        affectedEmployees: counts,
+        impact: enabled
+          ? undefined
+          : disableImpact(enabledMap, upperKey, { employees: counts, adminUsers: 0 }).sentence,
+        via: "mobile",
+      },
+    });
 
     return NextResponse.json({
       ok: true,
-      message: `Module "${moduleRecord.name}" is now ${enabled ? "enabled" : "disabled"}.`,
-      module: { key: upperKey, enabled: Boolean(enabled) },
+      message: enabled ? `${moduleDef.name} is on.` : `${moduleDef.name} is off. No data was deleted.`,
+      module: { key: upperKey, enabled },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to toggle module";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/modules PATCH]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't change that module. Try again." },
+      { status: 500 }
+    );
   }
 }
-

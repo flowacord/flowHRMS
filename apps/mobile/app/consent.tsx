@@ -19,13 +19,15 @@ export default function ConsentScreen() {
   const [standing, setStanding] = useState<{
     accepted: boolean;
     consent: any;
+    notices: Array<{ key: string; purposes: Array<{ key: string; required: boolean }> }>;
   }>({
-    accepted: true,
+    accepted: false,
     consent: null,
+    notices: [],
   });
 
   /**
-   * Fetch live DPDP consent status from PostgreSQL backend
+   * Fetch live DPDP consent status from the server
    */
   const loadConsentStanding = useCallback(async () => {
     try {
@@ -34,25 +36,17 @@ export default function ConsentScreen() {
       setStanding({
         accepted: Boolean(res.accepted),
         consent: res.consent,
+        notices: res.notices,
       });
     } catch (err: any) {
+      // Never assume consent is on record when it can't be checked.
       console.warn('Failed to load consent standing:', err);
-      // Fallback: If logged in as active member, default to true
-      setStanding({
-        accepted: true,
-        consent: {
-          status: 'CURRENT',
-          version: '1.0 (DPDP Act, 2023)',
-          acceptedAt: 'Active on Record',
-          acceptedBy: user?.name || 'Workspace Owner',
-          tenantName: user?.tenant?.name || 'FlowHRMS Workspace',
-          role: user?.role || 'Owner',
-        },
-      });
+      setStanding({ accepted: false, consent: null, notices: [] });
+      toast.error('Consent Unavailable', 'Could not load your consent status. Please try again.');
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [toast]);
 
   useEffect(() => {
     loadConsentStanding();
@@ -61,31 +55,28 @@ export default function ConsentScreen() {
   /**
    * Record new consent if not already on record
    */
-  const handleAgree = async (marketingConsent = false) => {
+  const handleAgree = async () => {
     if (standing.accepted) {
       router.back();
       return;
     }
+    if (standing.notices.length === 0) {
+      toast.error('Consent Unavailable', 'Could not load the notice to accept. Please try again.');
+      return;
+    }
 
     try {
-      const res = await featureService.recordConsent({
-        marketingConsent: typeof marketingConsent === 'boolean' ? marketingConsent : false,
-      });
+      // "Agree" grants the purposes each notice REQUIRES. Optional purposes
+      // are only ever granted by ticking them, so none are sent here.
+      const choices: Record<string, string[]> = {};
+      for (const notice of standing.notices) {
+        choices[notice.key] = notice.purposes.filter((p) => p.required).map((p) => p.key);
+      }
+      const res = await featureService.recordConsent({ choices });
 
       if (res.ok || res.success) {
         toast.success('Consent On Record', 'Your DPDP affirmations are securely stored in the audit registry.');
-        // Immediately flip standing so UI renders the green verified state
-        setStanding({
-          accepted: true,
-          consent: res.consent || {
-            status: 'CURRENT',
-            version: '1.0 (DPDP Act, 2023)',
-            acceptedAt: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
-            acceptedBy: user?.name || 'Workspace Owner',
-            tenantName: user?.tenant?.name || 'FlowHRMS Workspace',
-            role: user?.role || 'Owner',
-          },
-        });
+        setStanding({ accepted: true, consent: res.consent, notices: [] });
         setTimeout(() => {
           router.back();
         }, 500);
@@ -123,7 +114,7 @@ export default function ConsentScreen() {
       userName={user?.name || standing.consent?.acceptedBy || 'User'}
       alreadyAccepted={standing.accepted}
       consentDetails={standing.consent}
-      onAgree={() => handleAgree(false)}
+      onAgree={handleAgree}
       onDecline={handleDecline}
       onClose={() => router.back()}
     />

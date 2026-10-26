@@ -171,13 +171,10 @@ export default async function AdminTasksPage({
               note: task.proofs[0]?.note ?? null,
               files:
                 task.proofs[0]?.files.map((f) => ({ id: f.id, name: f.name })) ?? [],
-              photoUrl: (() => {
-                const filePath = task.proofs[0]?.files?.[0]?.path;
-                if (filePath && (filePath.startsWith("http://") || filePath.startsWith("https://"))) return filePath;
-                const noteText = task.proofs[0]?.note || "";
-                const match = noteText.match(/https?:\/\/[^\s\]]+\.(?:jpg|jpeg|png|webp|gif)/i);
-                return match ? match[0] : null;
-              })(),
+              // No inline preview: a reviewer opens proof through the file
+              // buttons (lib/tasks/proof-access.ts), which sign a short-lived
+              // link and record the view. Never a URL typed into the note.
+              photoUrl: null,
               submittedAt: task.proofs[0]
                 ? new Intl.DateTimeFormat("en-GB", {
                     day: "numeric",

@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import * as SecureStore from "expo-secure-store";
+import { router } from "expo-router";
 import { supabase } from "./supabase";
 
 function getApiBaseUrl(): string {
@@ -30,10 +31,29 @@ interface RequestOptions extends RequestInit {
   params?: Record<string, string | number | boolean | undefined>;
 }
 
+/**
+ * Refusals the server makes for the whole account rather than one screen
+ * (apps/web/src/lib/auth/api-auth.ts). Every call gets them until they're
+ * dealt with, so they're routed once here instead of each screen showing
+ * nothing: outstanding DPDP consent → the consent screen; a paused company →
+ * the subscription screen. Throttled so a screenful of calls navigates once.
+ */
+let lastGateRedirect = 0;
+function routeAccountGate(code: string | undefined) {
+  const target = code === "CONSENT_REQUIRED" ? "/consent" : code === "WORKSPACE_PAUSED" ? "/subscription" : null;
+  if (!target || Date.now() - lastGateRedirect < 3000) return;
+  lastGateRedirect = Date.now();
+  try {
+    router.push(target as never);
+  } catch {
+    // Navigation not ready (e.g. during start-up): the next call retries.
+  }
+}
+
 export async function apiClient<T = unknown>(
   endpoint: string,
   options: RequestOptions = {}
-): Promise<{ data: T | null; error: string | null }> {
+): Promise<{ data: T | null; error: string | null; status?: number; code?: string }> {
   const apiBase = getApiBaseUrl();
   try {
     const { data: { session } } = await supabase.auth.getSession();
@@ -94,13 +114,17 @@ export async function apiClient<T = unknown>(
 
     if (!response.ok) {
       console.warn(`📱 [Mobile App] Error from ${url}:`, json || response.statusText);
+      const code = typeof json?.code === "string" ? json.code : undefined;
+      if (response.status === 403) routeAccountGate(code);
       return {
         data: null,
         error: json?.error || `Request failed with status ${response.status} from ${url}`,
+        status: response.status,
+        code,
       };
     }
 
-    return { data: json as T, error: null };
+    return { data: json as T, error: null, status: response.status };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Network error";
     console.error(`📱 [Mobile App] Connection failed to ${apiBase}:`, message);

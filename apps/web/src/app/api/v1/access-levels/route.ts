@@ -1,22 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
-import { ROLE_PICKER_ORDER, privilegeRank } from "@/lib/catalog";
+import { ROLE_PICKER_ORDER, isPermissionBuilt, privilegeRank } from "@/lib/catalog";
+import { recordAuditEvent } from "@/lib/audit";
+import { matrixRequest, mergePermissions, roleEditRefusal } from "@/lib/roles/policy";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Mobile Access Levels & Permissions API (GET & PATCH /api/v1/access-levels)
  * Connected directly to live PostgreSQL database (roles, permissions, role_permissions).
+ *
+ * Same guard as the web's Roles screen and save action (admin/roles/page.tsx,
+ * lib/roles/actions.ts): EMPLOYEES module + roles.manage, and the rules in
+ * lib/roles/policy.ts for which level and which permissions may move.
  */
-import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "EMPLOYEES", requiredPermission: "roles.manage" });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const tenantId = auth.session.tenant.id;
 
     // 1. Fetch all roles with their permissions and member counts
     const roles = await db.role.findMany({
@@ -38,15 +43,17 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    // 2. Fetch all platform permissions
-    const allPermissions = await db.permission.findMany({
-      orderBy: { key: "asc" },
-    });
+    // 2. The permissions the matrix offers (catalog GRANTABLE_PERMISSIONS)
+    const allPermissions = (
+      await db.permission.findMany({
+        orderBy: { key: "asc" },
+      })
+    ).filter((p) => isPermissionBuilt(p.key));
 
     // Sort roles in standard order of hierarchy
     const sortedRoles = [...roles].sort((a, b) => {
-      const idxA = ROLE_PICKER_ORDER.indexOf(a.key as any);
-      const idxB = ROLE_PICKER_ORDER.indexOf(b.key as any);
+      const idxA = ROLE_PICKER_ORDER.indexOf(a.key);
+      const idxB = ROLE_PICKER_ORDER.indexOf(b.key);
       const posA = idxA === -1 ? 99 : idxA;
       const posB = idxB === -1 ? 99 : idxB;
       return posA - posB;
@@ -109,23 +116,25 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load access levels";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/access-levels GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't load access levels. Try again." },
+      { status: 500 }
+    );
   }
 }
 
+/** Switch one permission on or off for one access level. */
 export async function PATCH(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN"] });
+    const auth = await resolveApiAuth(req, { module: "EMPLOYEES", requiredPermission: "roles.manage" });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
     const body = await req.json().catch(() => ({}));
     const { roleId, permissionId, permissionKey, enable } = body;
-
-    const isUuid = (val?: string | null) =>
-      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
     if (!roleId || !isUuid(roleId)) {
       return NextResponse.json({ ok: false, error: "Valid role ID is required." }, { status: 400 });
@@ -133,59 +142,91 @@ export async function PATCH(req: NextRequest) {
 
     const role = await db.role.findFirst({
       where: { id: roleId, tenantId },
+      include: { permissions: { include: { permission: true } } },
     });
 
     if (!role) {
       return NextResponse.json({ ok: false, error: "Role not found." }, { status: 404 });
     }
 
-    if (role.key === "OWNER") {
-      return NextResponse.json(
-        { ok: false, error: "The Owner role holds all permissions and cannot be modified." },
-        { status: 403 }
-      );
+    // Owner role never; not your own level; nothing at or above you.
+    const refusal = roleEditRefusal({
+      actorRoleKey: session.membership.roleKey,
+      actorRoleId: auth.membership.roleId,
+      role: { id: role.id, key: role.key, name: role.name },
+    });
+    if (refusal) {
+      return NextResponse.json({ ok: false, error: refusal }, { status: 403 });
     }
 
-    // Resolve permission
-    let permId = isUuid(permissionId) ? permissionId : null;
-    if (!permId && permissionKey) {
-      const p = await db.permission.findUnique({ where: { key: permissionKey } });
-      if (p) permId = p.id;
+    // Resolve the permission key (the catalog is global, not per tenant).
+    let key: string | null = typeof permissionKey === "string" ? permissionKey : null;
+    if (!key && isUuid(permissionId)) {
+      const p = await db.permission.findUnique({ where: { id: permissionId } });
+      key = p?.key ?? null;
     }
-
-    if (!permId) {
+    if (!key || !isPermissionBuilt(key)) {
       return NextResponse.json({ ok: false, error: "Valid permission is required." }, { status: 400 });
     }
 
-    if (enable) {
-      await db.rolePermission.upsert({
-        where: {
-          roleId_permissionId: {
-            roleId,
-            permissionId: permId,
-          },
+    const before = role.permissions.map((rp) => rp.permission.key).sort();
+    const wanted = enable ? [...before, key] : before.filter((k) => k !== key);
+    // As on the web: only matrix permissions, and only ones you hold yourself.
+    const merged = mergePermissions({
+      current: before,
+      requested: matrixRequest({ current: before, requested: wanted }),
+      mine: session.permissions as ReadonlySet<string>,
+    });
+
+    const permissions = await db.permission.findMany({ where: { key: { in: merged } } });
+    const after = permissions.map((p) => p.key).sort();
+    if (after.join() === before.join()) {
+      const held = session.permissions.has(key as never);
+      return NextResponse.json(
+        {
+          ok: false,
+          error: held ? "Nothing changed." : "You can only give or remove permissions you hold yourself.",
         },
-        create: {
-          roleId,
-          permissionId: permId,
-        },
-        update: {},
-      });
-    } else {
-      await db.rolePermission.deleteMany({
-        where: {
-          roleId,
-          permissionId: permId,
-        },
-      });
+        { status: held ? 400 : 403 }
+      );
     }
+
+    const affected = await db.tenantMembership.count({
+      where: { tenantId, roleId: role.id, status: "ACTIVE" },
+    });
+
+    await db.$transaction([
+      db.rolePermission.deleteMany({ where: { roleId: role.id } }),
+      db.rolePermission.createMany({
+        data: permissions.map((permission) => ({
+          roleId: role.id,
+          permissionId: permission.id,
+        })),
+      }),
+    ]);
+
+    await recordAuditEvent(session, {
+      action: "role.permissions_changed",
+      entityType: "role",
+      entityId: role.id,
+      before: { permissions: before },
+      after: {
+        permissions: after,
+        added: after.filter((k) => !before.includes(k)),
+        removed: before.filter((k) => !after.includes(k)),
+        affectedUsers: affected,
+      },
+    });
 
     return NextResponse.json({
       ok: true,
       message: `Role permissions for "${role.name}" updated.`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to update role permissions";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/access-levels PATCH]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't update that access level. Try again." },
+      { status: 500 }
+    );
   }
 }

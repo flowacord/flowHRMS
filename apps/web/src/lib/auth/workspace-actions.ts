@@ -11,6 +11,9 @@ import { slugify } from "@/lib/platform/slug";
 import { trialEndsAt } from "@/lib/signup/validate";
 import { ACTIVE_TENANT_COOKIE } from "@/lib/auth/session";
 import type { AvailableWorkspace } from "@/lib/auth/types";
+import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
+import { choicesFor } from "@/lib/consent/chain";
+import { appendConsents, requestMeta } from "@/lib/consent/record";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -41,21 +44,9 @@ async function resolveCallerUser() {
   if (!authUser) return null;
 
   const db = getDb();
-  let dbUser = await db.user.findUnique({
+  const dbUser = await db.user.findUnique({
     where: { authUserId: authUser.id },
   });
-
-  if (!dbUser && authUser.email) {
-    dbUser = await db.user.findFirst({
-      where: { email: { equals: authUser.email, mode: "insensitive" } },
-    });
-    if (dbUser && !dbUser.authUserId) {
-      dbUser = await db.user.update({
-        where: { id: dbUser.id },
-        data: { authUserId: authUser.id },
-      });
-    }
-  }
 
   if (!dbUser || dbUser.status !== "ACTIVE") return null;
   return { dbUser, authUser };
@@ -108,8 +99,8 @@ export async function switchWorkspaceAction(
     revalidatePath("/", "layout");
     return { ok: true, tenantId: targetTenantId };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to switch workspace";
-    return { ok: false, error: message };
+    console.error("[switchWorkspaceAction]", err);
+    return { ok: false, error: "Couldn't switch company. Please try again." };
   }
 }
 
@@ -122,6 +113,11 @@ const createCompanySchema = z.object({
   teamSize: z.string().optional(),
   city: z.string().optional(),
   state: z.string().optional(),
+  /** Purpose keys ticked per notice, as on /start. */
+  consents: z.object({
+    account_holder: z.array(z.string()).max(20),
+    customer_terms: z.array(z.string()).max(20),
+  }),
 });
 
 /**
@@ -144,12 +140,20 @@ export async function createCompanyAction(
       return { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid company details." };
     }
 
+    // DPDP Act s.6: the same notices /start records, every required box ticked.
+    const account = choicesFor(CURRENT_DOCUMENTS.account_holder, parsed.data.consents.account_holder);
+    const company = choicesFor(CURRENT_DOCUMENTS.customer_terms, parsed.data.consents.customer_terms);
+    if (!account.ok || !company.ok) {
+      return { ok: false, error: "Tick every box marked Required to continue." };
+    }
+
     const caller = await resolveCallerUser();
     if (!caller) {
       return { ok: false, error: "Authentication required to create a company workspace." };
     }
 
     const db = getDb();
+    const meta = await requestMeta();
     const userEmail = caller.dbUser.email;
     if (!userEmail) {
       return { ok: false, error: "Your user account does not have an associated email address." };
@@ -186,34 +190,41 @@ export async function createCompanyAction(
           signupHeardFrom: null,
         },
       },
+      // Consent inside the company's own transaction, as on /start: no
+      // company exists without its owner's recorded consent.
+      onCreated: async (tx, created) => {
+        const base = {
+          subject: "ACCOUNT_HOLDER" as const,
+          action: "GRANTED" as const,
+          userId: created.userId,
+          email: userEmail,
+          tenantId: created.tenantId,
+          tenantName: parsed.data.companyName.trim(),
+          method: "checkbox+submit:/onboarding",
+          ...meta,
+        };
+        await appendConsents(tx, [
+          { ...base, noticeKey: "account_holder", purposes: account.choices },
+          {
+            ...base,
+            noticeKey: "customer_terms",
+            purposes: company.choices,
+            withDocuments: ["terms", "privacy"],
+          },
+        ]);
+      },
     });
 
     if (!provisionResult.ok) {
       return { ok: false, error: provisionResult.error };
     }
 
-    // Ensure the owner's membership in the new workspace is ACTIVE
+    // Ensure the owner's membership in the new workspace is ACTIVE.
+    // (provisionTenant already records the tenant.created audit event.)
     await db.tenantMembership.updateMany({
       where: { tenantId: provisionResult.tenantId, userId: caller.dbUser.id },
       data: { status: "ACTIVE" },
     });
-
-    // Record audit event
-    await db.auditEvent.create({
-      data: {
-        tenantId: provisionResult.tenantId,
-        actorUserId: caller.dbUser.id,
-        actorType: "USER",
-        action: "tenant.created",
-        entityType: "tenant",
-        entityId: provisionResult.tenantId,
-        reason: "User created new company workspace from account portal",
-        metadata: {
-          companyName: parsed.data.companyName.trim(),
-          slug,
-        },
-      },
-    }).catch(() => null);
 
     // Set the new company as the active workspace cookie
     const cookieStore = await cookies();
@@ -233,8 +244,11 @@ export async function createCompanyAction(
       redirectTo: "/admin",
     };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to create company workspace";
-    return { ok: false, error: message };
+    console.error("[createCompanyAction]", err);
+    return {
+      ok: false,
+      error: "We couldn't set up your company just now. Nothing was saved — please try again in a minute.",
+    };
   }
 }
 
@@ -281,7 +295,7 @@ export async function listWorkspacesAction(): Promise<{
 
     return { ok: true, workspaces };
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load workspaces";
-    return { ok: false, workspaces: [], error: message };
+    console.error("[listWorkspacesAction]", err);
+    return { ok: false, workspaces: [], error: "Couldn't load your companies. Please try again." };
   }
 }

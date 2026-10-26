@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
 import { getPolicy, setPolicy, getPolicyVersion } from "@/lib/policies";
-import { normaliseWorkCalendar } from "@/lib/attendance/calendar";
+import { isDateKey, MAX_HOLIDAYS, normaliseWorkCalendar } from "@/lib/attendance/calendar";
+import { recordAuditEvent } from "@/lib/audit";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import { evaluateAccess } from "@/lib/authz/flags";
 
 export const dynamic = "force-dynamic";
 
@@ -45,34 +47,22 @@ function minutesToTimeString(minutes: number): string {
   return `${String(displayH).padStart(2, "0")}:${String(m).padStart(2, "0")} ${ampm}`;
 }
 
-function parseTimeStringToMinutes(timeStr: string): number {
-  if (!timeStr) return 570;
-  const clean = timeStr.trim().toUpperCase();
-  const match = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/);
-  if (!match) return 570;
-  let h = parseInt(match[1], 10);
-  const m = parseInt(match[2], 10);
-  const ampm = match[3];
-  if (ampm === "PM" && h < 12) h += 12;
-  if (ampm === "AM" && h === 12) h = 0;
-  return h * 60 + m;
-}
-
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
 /**
  * Attendance & Shift Rules API (GET & PUT /api/v1/attendance/rules)
- * Connected directly to live PostgreSQL database (shifts, branches, tenant_policies).
+ * The web's settings page (admin/settings/attendance) needs policy.edit to
+ * open, so reading the rules — branch coordinates included — does too.
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await resolveApiAuth(req, { module: "ATTENDANCE", requiredPermission: "policy.edit" });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const tenantId = auth.session.tenant.id;
 
     // 1. Fetch live shifts
     const shifts = await db.shift.findMany({
@@ -148,19 +138,56 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load attendance rules";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_ATTENDANCE_RULES_GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "The rules could not be loaded. Try again." },
+      { status: 500 }
+    );
   }
 }
 
+
+/** Minutes past midnight from a number or "09:30 AM" / "18:30"; null when unreadable. */
+function readMinutes(value: unknown): number | null {
+  if (typeof value === "number") return Number.isInteger(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const match = value.trim().toUpperCase().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/);
+  if (!match) return null;
+  let h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  if (m > 59 || h > 23 || (match[3] && (h < 1 || h > 12))) return null;
+  if (match[3] === "PM" && h < 12) h += 12;
+  if (match[3] === "AM" && h === 12) h = 0;
+  return h * 60 + m;
+}
+
+/** An integer from a number or numeric string within [min, max]; null otherwise. */
+function readInt(value: unknown, min: number, max: number): number | null {
+  const n = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  return Number.isInteger(n) && n >= min && n <= max ? n : null;
+}
+
+function bad(error: string) {
+  return NextResponse.json({ ok: false, error }, { status: 400 });
+}
+
+/**
+ * PUT /api/v1/attendance/rules
+ * Saves the default shift, attendance policy, weekly offs (and holidays only
+ * when the request sends them) and the late rule — each with the same
+ * permission, limits and audit as its web action in lib/policies/actions.ts
+ * (saveShiftAction, saveAttendancePolicyAction, saveWorkCalendarAction,
+ * savePayrollPolicyAction).
+ */
 export async function PUT(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req, { requiredRole: ["OWNER", "ADMIN", "SUPER_ADMIN", "HR"] });
+    const auth = await resolveApiAuth(req, { module: "ATTENDANCE", requiredPermission: "policy.edit" });
     if (!auth.ok) return apiAuthError(auth);
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
-    const userId = auth.user.id;
+    const session = auth.session;
+    const tenantId = session.tenant.id;
+    const userId = session.user.id;
 
     const body = await req.json().catch(() => ({}));
     const {
@@ -172,101 +199,164 @@ export async function PUT(req: NextRequest) {
       latePenaltyDays,
       geofenceRadiusMeters,
       shiftName,
+      holidays,
     } = body;
 
-    const startMinutes =
-      typeof shiftStart === "number"
-        ? shiftStart
-        : parseTimeStringToMinutes(shiftStart);
+    const [currentAttendance, currentCalendar, currentPayroll, existingDefaultShift] = await Promise.all([
+      getPolicy<AttendancePolicy>(tenantId, "attendance"),
+      getPolicy<WorkCalendarPolicy>(tenantId, "work_calendar"),
+      getPolicy<LatePayrollPolicy>(tenantId, "payroll"),
+      db.shift.findFirst({ where: { tenantId, isDefault: true } }),
+    ]);
 
-    const endMinutes =
-      typeof shiftEnd === "number"
-        ? shiftEnd
-        : parseTimeStringToMinutes(shiftEnd);
-
+    // ---- Validate everything before writing anything ----------------------
+    const startMinutes = readMinutes(shiftStart);
+    const endMinutes = readMinutes(shiftEnd);
+    if (startMinutes == null || startMinutes > 1439 || endMinutes == null || endMinutes > 1439) {
+      return bad("Use shift times like 09:30 AM.");
+    }
     const grace =
-      typeof gracePeriodMinutes === "number"
-        ? gracePeriodMinutes
-        : parseInt(String(gracePeriodMinutes || "10"), 10) || 10;
-
+      gracePeriodMinutes === undefined || gracePeriodMinutes === null || gracePeriodMinutes === ""
+        ? existingDefaultShift?.graceMinutes ?? currentAttendance?.graceMinutes ?? DEFAULT_ATTENDANCE.graceMinutes
+        : readInt(gracePeriodMinutes, 0, 120);
+    if (grace == null) return bad("Grace minutes must be between 0 and 120.");
     const radius =
-      typeof geofenceRadiusMeters === "number"
-        ? geofenceRadiusMeters
-        : parseInt(String(geofenceRadiusMeters || "300"), 10) || 300;
-
+      geofenceRadiusMeters === undefined || geofenceRadiusMeters === null || geofenceRadiusMeters === ""
+        ? currentAttendance?.radiusM ?? DEFAULT_ATTENDANCE.radiusM
+        : readInt(geofenceRadiusMeters, 50, 5000);
+    if (radius == null) return bad("The permitted area must be between 50 and 5000 metres.");
     const lateDays =
-      typeof latePenaltyDays === "number"
-        ? latePenaltyDays
-        : parseInt(String(latePenaltyDays || "3"), 10) || 3;
+      latePenaltyDays === undefined || latePenaltyDays === null || latePenaltyDays === ""
+        ? currentPayroll?.latesPerDeductedDay ?? DEFAULT_PAYROLL.latesPerDeductedDay
+        : readInt(latePenaltyDays, 0, 31);
+    if (lateDays == null) return bad("Lates per deducted day must be between 0 and 31.");
+    const name =
+      typeof shiftName === "string" && shiftName.trim()
+        ? shiftName.trim()
+        : existingDefaultShift?.name ?? "General shift";
+    if (name.length > 80) return bad("Keep the shift name under 80 characters.");
 
-    // Convert weekly off day strings to numbers
-    let offDays: number[] = [0];
+    let offDays: number[] = currentCalendar?.weeklyOffDays ?? DEFAULT_CALENDAR.weeklyOffDays;
     if (Array.isArray(incomingOffDays)) {
-      offDays = incomingOffDays.filter((n) => typeof n === "number" && n >= 0 && n <= 6);
+      if (!incomingOffDays.every((n) => Number.isInteger(n) && n >= 0 && n <= 6)) {
+        return bad("Weekly offs must be days of the week.");
+      }
+      offDays = incomingOffDays;
     } else if (Array.isArray(weeklyOff)) {
-      offDays = weeklyOff.map((dayName: string) => {
-        const idx = DAY_NAMES.findIndex((d) => d.toLowerCase() === String(dayName).toLowerCase());
-        return idx !== -1 ? idx : 0;
-      });
+      const mapped = weeklyOff.map((dayName: unknown) =>
+        DAY_NAMES.findIndex((d) => d.toLowerCase() === String(dayName).toLowerCase()),
+      );
+      if (mapped.some((i: number) => i === -1)) return bad("Weekly offs must be days of the week.");
+      offDays = mapped;
+    }
+    if (new Set(offDays).size > 6) return bad("Leave at least one working day in the week.");
+
+    // Holidays are replaced only when the request sends a list — the same
+    // rules as saveWorkCalendarAction. Otherwise the current ones are kept.
+    let holidayList = normaliseWorkCalendar(currentCalendar ?? DEFAULT_CALENDAR).holidays;
+    if (holidays !== undefined) {
+      if (!Array.isArray(holidays)) return bad("Holidays must be a list.");
+      if (holidays.length > MAX_HOLIDAYS) return bad(`Up to ${MAX_HOLIDAYS} holidays can be listed.`);
+      for (const h of holidays) {
+        if (!h || typeof h.date !== "string" || !isDateKey(h.date)) {
+          return bad("One of the holiday dates isn't a real date.");
+        }
+        const hName = typeof h.name === "string" ? h.name.trim() : "";
+        if (!hName) return bad("Name every holiday.");
+        if (hName.length > 80) return bad("Keep holiday names under 80 characters.");
+      }
+      holidayList = holidays.map((h: { date: string; name: string }) => ({ date: h.date, name: h.name.trim() }));
+    }
+    const calendarUpdate = normaliseWorkCalendar({ weeklyOffDays: offDays, holidays: holidayList });
+    if (calendarUpdate.holidays.length !== holidayList.length) {
+      return bad("Two holidays share a date. Keep one.");
     }
 
-    // 1. Update/Upsert default shift in database
-    const existingDefaultShift = await db.shift.findFirst({
-      where: { tenantId, isDefault: true },
+    // The late rule is a payroll policy: on the web it needs the Payroll
+    // module as well. Only asked for when it actually changes.
+    const previousLateDays = currentPayroll?.latesPerDeductedDay ?? DEFAULT_PAYROLL.latesPerDeductedDay;
+    const payrollChanging = lateDays !== previousLateDays;
+    if (payrollChanging) {
+      const entitlements = await loadEntitlements(tenantId, userId);
+      const payrollAccess = evaluateAccess({
+        session,
+        entitlements,
+        module: "PAYROLL",
+        permission: "policy.edit",
+      });
+      if (!payrollAccess.allowed) {
+        return NextResponse.json(
+          { ok: false, error: payrollAccess.message ?? "You can't change the late rule." },
+          { status: 403 }
+        );
+      }
+    }
+
+    // ---- Write, each change audited as on the web ------------------------
+    const shift = existingDefaultShift
+      ? await db.shift.update({
+          where: { id: existingDefaultShift.id },
+          data: { name, startMinutes, endMinutes, graceMinutes: grace },
+        })
+      : await db.shift.create({
+          data: { tenantId, name, startMinutes, endMinutes, graceMinutes: grace, isDefault: true },
+        });
+    await recordAuditEvent(session, {
+      action: "policy.shift_saved",
+      entityType: "shift",
+      entityId: shift.id,
+      after: { name: shift.name, start: shift.startMinutes, end: shift.endMinutes, grace: shift.graceMinutes },
     });
 
-    if (existingDefaultShift) {
-      await db.shift.update({
-        where: { id: existingDefaultShift.id },
-        data: {
-          startMinutes,
-          endMinutes,
-          graceMinutes: grace,
-          name: shiftName || existingDefaultShift.name,
-        },
-      });
-    } else {
-      await db.shift.create({
-        data: {
-          tenantId,
-          name: shiftName || "General shift",
-          startMinutes,
-          endMinutes,
-          graceMinutes: grace,
-          isDefault: true,
-        },
-      });
-    }
-
-    // 2. Update versioned attendance policy
     const attendanceUpdate: AttendancePolicy = {
       graceMinutes: grace,
       radiusM: radius,
-      requireReasonOutsideArea: true,
+      requireReasonOutsideArea:
+        currentAttendance?.requireReasonOutsideArea ?? DEFAULT_ATTENDANCE.requireReasonOutsideArea,
     };
-    const { version } = await setPolicy(tenantId, "attendance", attendanceUpdate, userId ?? undefined);
-
-    // 3. Update versioned work calendar
-    const calendarUpdate = normaliseWorkCalendar({
-      weeklyOffDays: offDays,
-      holidays: [],
+    const attendanceSaved = await setPolicy(tenantId, "attendance", attendanceUpdate, userId);
+    await recordAuditEvent(session, {
+      action: "policy.attendance_changed",
+      entityType: "tenant_policy",
+      entityId: tenantId,
+      before: attendanceSaved.previous ?? undefined,
+      after: { ...attendanceUpdate, version: attendanceSaved.version },
     });
-    await setPolicy(tenantId, "work_calendar", calendarUpdate, userId ?? undefined);
 
-    // 4. Update versioned payroll late policy
-    const payrollUpdate: LatePayrollPolicy = {
-      latesPerDeductedDay: lateDays,
-      deductAbsentDays: true,
-    };
-    await setPolicy(tenantId, "payroll", payrollUpdate, userId ?? undefined);
+    const calendarSaved = await setPolicy(tenantId, "work_calendar", calendarUpdate, userId);
+    await recordAuditEvent(session, {
+      action: "policy.work_calendar_changed",
+      entityType: "tenant_policy",
+      entityId: tenantId,
+      before: calendarSaved.previous ?? undefined,
+      after: { ...calendarUpdate, version: calendarSaved.version },
+    });
+
+    if (payrollChanging) {
+      const payrollUpdate: LatePayrollPolicy = {
+        latesPerDeductedDay: lateDays,
+        deductAbsentDays: currentPayroll?.deductAbsentDays ?? DEFAULT_PAYROLL.deductAbsentDays,
+      };
+      const payrollSaved = await setPolicy(tenantId, "payroll", payrollUpdate, userId);
+      await recordAuditEvent(session, {
+        action: "policy.payroll_changed",
+        entityType: "tenant_policy",
+        entityId: tenantId,
+        before: payrollSaved.previous ?? undefined,
+        after: { ...payrollUpdate, version: payrollSaved.version },
+      });
+    }
 
     return NextResponse.json({
       ok: true,
-      message: `Attendance & Shift rules updated (Version ${version} active).`,
-      version,
+      message: `Attendance & Shift rules updated (Version ${attendanceSaved.version} active).`,
+      version: attendanceSaved.version,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to save attendance rules";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[API_V1_ATTENDANCE_RULES_PUT]", err);
+    return NextResponse.json(
+      { ok: false, error: "The rules could not be saved. Try again." },
+      { status: 500 }
+    );
   }
 }

@@ -1,7 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { resolveApiAuth, apiAuthError, type ApiAuthResult } from "@/lib/auth/api-auth";
+import { canManageBilling } from "@/lib/billing/policy";
+import type { InvoiceDoc } from "@/lib/billing/invoice";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * Who may see the plan, prices and invoices, and pay: exactly the web's
+ * /subscription rule (lib/billing/policy.ts canManageBilling). Paused
+ * companies are let in — paying is how they unpause.
+ */
+async function billingAuth(req: NextRequest): Promise<ApiAuthResult> {
+  const auth = await resolveApiAuth(req, { allowPaused: true });
+  if (!auth.ok) return auth;
+  if (!canManageBilling(auth.session)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN",
+      error: "Only the company owner and admins can see billing.",
+    };
+  }
+  return auth;
+}
 
 /**
  * Mobile Subscription & Billing API (GET & POST /api/v1/billing)
@@ -9,13 +30,13 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await billingAuth(req);
     if (!auth.ok) {
       return apiAuthError(auth);
     }
 
     const db = auth.db;
-    const tenantId = auth.membership.tenantId;
+    const tenantId = auth.session.tenant.id;
 
     const [tenant, activeSeats, payments] = await Promise.all([
       db.tenant.findUnique({
@@ -49,14 +70,19 @@ export async function GET(req: NextRequest) {
     });
 
     const invoices = payments.map((p) => {
-      const inv = (p.invoice as any) || {};
+      const inv = (p.invoice as unknown as (Partial<InvoiceDoc> & { planName?: string }) | null) || {};
+      const totalPaise = Number(p.totalPaise || 0);
+      // Figures from the issued invoice when there is one; totalPaise
+      // already includes GST.
+      const taxPaise = Number(inv.cgstPaise ?? 0) + Number(inv.sgstPaise ?? 0) + Number(inv.igstPaise ?? 0);
+      const subtotalPaise = inv.subtotalPaise != null ? Number(inv.subtotalPaise) : totalPaise - taxPaise;
       return {
         id: p.id,
         date: p.createdAt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
         planName: inv.planName || tenant.billingPlan?.name || "Subscription",
-        amount: Number(p.totalPaise || (p as any).amount || 0) / 100,
-        gst: (Number(p.totalPaise || (p as any).amount || 0) * 0.18) / 100,
-        total: (Number(p.totalPaise || (p as any).amount || 0) * 1.18) / 100,
+        amount: subtotalPaise / 100,
+        gst: taxPaise / 100,
+        total: totalPaise / 100,
         status: p.status,
         downloadUrl: `/api/v1/billing/invoices/${p.id}.pdf`,
       };
@@ -70,7 +96,7 @@ export async function GET(req: NextRequest) {
         trialDaysLeft,
         endDateStr,
         activeSeats,
-        maxSeats: (tenant.billingPlan as any)?.seatLimit || 50,
+        maxSeats: (tenant.billingPlan as { seatLimit?: number } | null)?.seatLimit || 50,
         plans: [
           {
             key: "STARTER",
@@ -122,29 +148,17 @@ export async function GET(req: NextRequest) {
         ],
       },
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load billing details";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/billing GET]", err);
+    return NextResponse.json({ ok: false, error: "Couldn't load billing details. Try again." }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await resolveApiAuth(req);
+    const auth = await billingAuth(req);
     if (!auth.ok) {
       return apiAuthError(auth);
-    }
-
-    const isPrivileged =
-      auth.isOwner ||
-      auth.membership.permissions.has("settings.manage") ||
-      ["ADMIN", "SUPER_ADMIN"].includes(auth.role.key);
-
-    if (!isPrivileged) {
-      return NextResponse.json(
-        { ok: false, error: "Access denied. Only company administrators can manage subscriptions." },
-        { status: 403 }
-      );
     }
 
     const body = await req.json().catch(() => ({}));
@@ -158,8 +172,8 @@ export async function POST(req: NextRequest) {
       gstAmount: cadence === "yearly" ? 4498.2 : 449.82,
       currency: "INR",
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Checkout failed";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+  } catch (err) {
+    console.error("[api/v1/billing POST]", err);
+    return NextResponse.json({ ok: false, error: "Checkout failed. Try again." }, { status: 500 });
   }
 }

@@ -1,15 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { getDb, hasDatabaseConfig } from "@/lib/db";
+import { getDb } from "@/lib/db";
 import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
 import { mediaUrl } from "@/lib/media/urls";
 
 export const dynamic = "force-dynamic";
 
+/** The signed-in user's profile returned to the mobile app. */
+interface SignInProfile {
+  id: string;
+  email: string | undefined;
+  name: string;
+  role: string;
+  employeeCode: string;
+  photoUrl: string | null;
+  photoPath: string | null;
+  tenant: { id: string; name: string; code: string };
+}
+
 /**
  * Mobile Sign-In Route (POST /api/v1/auth/sign-in)
- * Validates credentials via Supabase Auth or returns seeded demo accounts
- * for local development and physical device testing.
+ * Validates credentials via Supabase Auth. There are no demo accounts.
  *
  * WHY THIS EXISTS (and why the web works differently):
  * The web app signs in CLIENT-SIDE — the browser calls Supabase Auth
@@ -20,7 +31,7 @@ export const dynamic = "force-dynamic";
  * flow. Instead it calls THIS server route, which tries Supabase Auth
  * server-side, then returns the session token for the app to store
  * in SecureStore. If Supabase Auth is unavailable (paused project,
- * placeholder keys, timeout), it falls through to demo credentials.
+ * placeholder keys, timeout), sign-in fails with 401.
  */
 export async function OPTIONS() {
   return new NextResponse(null, {
@@ -53,11 +64,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const { email, password } = body;
 
-    console.log(`📧 Email: ${email || "(missing)"}`);
-    console.log(`🔑 Password: ${password ? "••••••••" : "(missing)"}`);
-    console.log(`🌍 NODE_ENV: ${process.env.NODE_ENV}`);
-
-    if (!email || !password) {
+    if (!email || !password || typeof email !== "string") {
       console.log("❌ Missing email or password — returning 400");
       return NextResponse.json(
         { ok: false, error: "Email and password are required." },
@@ -65,12 +72,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Per account as well as per address: the address can be made up, the
+    // account being guessed at can't (lib/security/rate-limiter.ts).
+    const accountLimit = await checkRateLimit(req, {
+      action: "auth:sign-in:account",
+      identifier: email.trim(),
+      maxRequests: 10,
+      windowSeconds: 15 * 60,
+    });
+    if (!accountLimit.allowed) {
+      return rateLimitResponse(accountLimit);
+    }
+
     // Try Supabase Auth if credentials configured (with timeout to avoid 408s)
     console.log("\n🔌 Step 1: Attempting Supabase Auth...");
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    console.log(`   SUPABASE_URL: ${supabaseUrl ? supabaseUrl.substring(0, 30) + "..." : "❌ NOT SET"}`);
-    console.log(`   SUPABASE_KEY: ${supabaseKey ? supabaseKey.substring(0, 20) + "..." : "❌ NOT SET"}`);
 
     const supabase = await createSupabaseServerClient();
     console.log(`   Supabase client created: ${supabase ? "✅ yes" : "⚠️  null (keys missing)"}`);
@@ -97,19 +112,16 @@ export async function POST(req: NextRequest) {
             { status: 401 }
           );
         } else if (data.user) {
-          console.log(`   ✅ Supabase auth SUCCESS — user: ${data.user.email} (${data.user.id})`);
-          console.log(`   🎫 Session token: ${data.session?.access_token ? "present" : "missing"}`);
+          console.log("   ✅ Supabase auth SUCCESS");
 
-          let realProfile: any = null;
+          let realProfile: SignInProfile | null = null;
           try {
             const db = getDb();
-            const dbUser = await db.user.findFirst({
-              where: {
-                OR: [
-                  { email: { equals: email, mode: "insensitive" } },
-                  { authUserId: data.user.id },
-                ],
-              },
+            // Authoritative lookup: immutable Supabase Auth user ID only.
+            // Email matching does NOT prove entitlement to claim an HRMS account.
+            // Unlinked invited users must accept their single-use expiring invitation link.
+            const dbUser = await db.user.findUnique({
+              where: { authUserId: data.user.id },
               include: {
                 memberships: {
                   include: { tenant: true, role: true },
@@ -118,8 +130,23 @@ export async function POST(req: NextRequest) {
               },
             });
 
-            const activeMembership =
-              dbUser?.memberships?.find((m) => m.status === "ACTIVE") || dbUser?.memberships?.[0];
+            if (!dbUser || dbUser.status !== "ACTIVE") {
+              return NextResponse.json(
+                {
+                  ok: false,
+                  code: "ACCOUNT_NOT_PROVISIONED",
+                  error:
+                    "Account is not provisioned or active in any workspace. If you received an invitation, please accept your invitation link first.",
+                },
+                { status: 403 }
+              );
+            }
+
+            // Only a membership that can actually be used: never fall back to
+            // an invited, deactivated or suspended one, or a closed company.
+            const activeMembership = dbUser.memberships?.find(
+              (m) => m.status === "ACTIVE" && m.tenant?.status === "ACTIVE",
+            );
 
             if (!activeMembership?.tenant) {
               return NextResponse.json(
@@ -135,11 +162,8 @@ export async function POST(req: NextRequest) {
 
             let photoUrl: string | null = null;
             try {
-              if (activeMembership.photoPath) {
-                photoUrl = activeMembership.photoPath.startsWith("http")
-                  ? activeMembership.photoPath
-                  : await mediaUrl(activeMembership.photoPath);
-              }
+              // A short-lived link, never the stored path itself (lib/media/urls.ts).
+              photoUrl = await mediaUrl(activeMembership.photoPath);
             } catch (photoErr) {
               console.warn("Could not resolve photoUrl on sign in:", photoErr);
             }
@@ -194,10 +218,11 @@ export async function POST(req: NextRequest) {
       { status: 401 }
     );
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Authentication failed";
     const elapsed = Date.now() - startTime;
-    console.log(`   💥 UNCAUGHT ERROR (${elapsed}ms): ${message}`);
-    console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error(`[MOBILE_SIGN_IN] Uncaught error after ${elapsed}ms:`, err);
+    return NextResponse.json(
+      { ok: false, error: "Sign-in failed. Please try again." },
+      { status: 500 },
+    );
   }
 }

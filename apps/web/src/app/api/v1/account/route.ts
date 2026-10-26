@@ -1,22 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDb } from "@/lib/db";
 import { createClient } from "@supabase/supabase-js";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { emailConfigured, sendMail } from "@/lib/email/send";
 import { passwordChangedEmail } from "@/lib/email/templates";
-import { mediaUrl } from "@/lib/media/urls";
+import { mediaExists, mediaUrl, removeMedia } from "@/lib/media/urls";
+import { mediaPathOk } from "@/lib/media/bucket";
+import { cloudinaryRefForRecord } from "@/lib/cloudinary/ref";
+import { recordAuditEvent } from "@/lib/audit";
+import { notify } from "@/lib/notifications";
+import { describeClash, normaliseMobile } from "@/lib/invites/policy";
+import {
+  PasswordAttemptLimiter,
+  describeRetryWait,
+  validatePasswordChange,
+} from "@/lib/account/policy";
 
 export const dynamic = "force-dynamic";
+
+/** Wrong current-password guesses, counted per person (lib/account/actions.ts). */
+const limiter = new PasswordAttemptLimiter();
 
 /**
  * Helper to resolve the authenticated user and tenant
  */
-import { resolveApiAuth, apiAuthError, type ApiAuthFailure } from "@/lib/auth/api-auth";
+import { resolveApiAuth, apiAuthError, type ApiAuthFailure, type ApiAuthSuccess } from "@/lib/auth/api-auth";
 
 async function resolveUserContext(req: NextRequest) {
   const auth = await resolveApiAuth(req);
   if (!auth.ok) {
-    return { db: getDb(), dbUser: null, activeMembership: null, tenantId: null, authError: auth as ApiAuthFailure };
+    return { auth: null, db: null, dbUser: null, activeMembership: null, tenantId: null, authError: auth as ApiAuthFailure };
   }
   const fullUser = await auth.db.user.findUnique({
     where: { id: auth.user.id },
@@ -26,10 +38,11 @@ async function resolveUserContext(req: NextRequest) {
     include: { tenant: true, role: true, department: true, designationRef: true, branch: true },
   });
   return {
+    auth: auth as ApiAuthSuccess,
     db: auth.db,
     dbUser: fullUser,
     activeMembership: fullMembership,
-    tenantId: auth.membership.tenantId,
+    tenantId: auth.session.tenant.id,
     authError: null,
   };
 }
@@ -43,7 +56,7 @@ export async function GET(req: NextRequest) {
     const { db, dbUser, activeMembership, tenantId, authError } = await resolveUserContext(req);
     if (authError) return apiAuthError(authError);
 
-    if (!dbUser || !tenantId) {
+    if (!db || !dbUser || !tenantId) {
       return NextResponse.json(
         { ok: false, error: "User profile not found." },
         { status: 404 }
@@ -74,11 +87,10 @@ export async function GET(req: NextRequest) {
         })
       : "Not changed recently";
 
-    const photoUrl = activeMembership?.photoPath
-      ? activeMembership.photoPath.startsWith("http")
-        ? activeMembership.photoPath
-        : await mediaUrl(activeMembership.photoPath)
-      : null;
+    // Only a short-lived link, and only for a file in this company's folder.
+    const storedPhoto = activeMembership?.photoPath;
+    const photoUrl =
+      storedPhoto && mediaPathOk(storedPhoto, tenantId, "photos") ? await mediaUrl(storedPhoto) : null;
 
     // Resolve live location from database
     let resolvedBranchName = activeMembership?.branch?.name;
@@ -119,15 +131,17 @@ export async function GET(req: NextRequest) {
         tenantName: activeMembership?.tenant?.name || "FlowHRMS Workspace",
         tenantSlug: activeMembership?.tenant?.slug || "FLOW",
         photoUrl,
-        photoPath: activeMembership?.photoPath || null,
         mfaEnabled: false,
         lastPasswordChange: formattedLastChange,
         joinedAt: activeMembership?.joinedOn ? new Date(activeMembership.joinedOn).toISOString() : null,
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to load account details";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/account GET]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't load your account. Try again." },
+      { status: 500 }
+    );
   }
 }
 
@@ -138,138 +152,142 @@ export async function GET(req: NextRequest) {
  */
 export async function PUT(req: NextRequest) {
   try {
-    const { db, dbUser, activeMembership, tenantId } = await resolveUserContext(req);
-    const body = await req.json().catch(() => ({}));
-    const { action, currentPassword, newPassword, confirmPassword, photoPath } = body;
-
-    if (!dbUser) {
+    const { auth, db, dbUser, activeMembership, tenantId, authError } = await resolveUserContext(req);
+    if (authError) return apiAuthError(authError);
+    if (!auth || !db || !dbUser || !tenantId) {
       return NextResponse.json(
         { ok: false, error: "Authenticated user could not be resolved." },
         { status: 401 }
       );
     }
+    const session = auth.session;
+    const body = await req.json().catch(() => ({}));
+    const { action, currentPassword, newPassword, confirmPassword, photoPath } = body;
 
     if (action === "update-photo") {
       if (!activeMembership) {
         return NextResponse.json({ ok: false, error: "Membership not found." }, { status: 404 });
       }
+      const path: string | null = typeof photoPath === "string" && photoPath ? photoPath : null;
+      // The photo is later signed with the service-role key, so only a file
+      // in this company's photo folder is ever recorded (as on the web) — and
+      // a Cloudinary photo only from this person's own profile folder.
+      const ownFolder =
+        !path ||
+        !/^https?:\/\//.test(path) ||
+        cloudinaryRefForRecord(path, tenantId, "profiles", activeMembership.id);
+      if (path && (!ownFolder || !mediaPathOk(path, tenantId, "photos") || !(await mediaExists(path)))) {
+        return NextResponse.json(
+          { ok: false, error: "The photo didn't upload properly. Try again." },
+          { status: 400 }
+        );
+      }
       await db.tenantMembership.update({
         where: { id: activeMembership.id },
-        data: { photoPath: photoPath || null },
+        data: { photoPath: path },
+      });
+      if (activeMembership.photoPath && activeMembership.photoPath !== path) {
+        await removeMedia([activeMembership.photoPath]);
+      }
+      await recordAuditEvent(session, {
+        action: path ? "employee.photo_set" : "employee.photo_removed",
+        entityType: "tenant_membership",
+        entityId: activeMembership.id,
+        metadata: { employee: dbUser.displayName, own: true },
       });
       return NextResponse.json({
         ok: true,
-        message: "Profile avatar successfully updated.",
-        photoUrl: photoPath,
+        message: path ? "Profile avatar successfully updated." : "Profile photo removed.",
+        photoUrl: path ? await mediaUrl(path) : null,
       });
     }
 
     if (action === "change-password") {
-      if (!currentPassword?.trim()) {
+      const email = dbUser.email;
+      if (!email || !dbUser.authUserId) {
         return NextResponse.json(
-          { ok: false, error: "Please enter your current password to verify your identity." },
+          { ok: false, error: "This account has no email address, so its password can't be changed. Ask your admin to add one." },
           { status: 400 }
         );
       }
 
-      if (!newPassword?.trim()) {
-        return NextResponse.json(
-          { ok: false, error: "Please provide a new password." },
-          { status: 400 }
-        );
+      const current = typeof currentPassword === "string" ? currentPassword : "";
+      const next = typeof newPassword === "string" ? newPassword : "";
+      const problem = validatePasswordChange({
+        currentPassword: current,
+        newPassword: next,
+        // The app may not send a confirmation; the new password then confirms itself.
+        confirmPassword: typeof confirmPassword === "string" && confirmPassword ? confirmPassword : next,
+      });
+      if (problem) {
+        return NextResponse.json({ ok: false, error: problem.message, field: problem.field }, { status: 422 });
       }
 
-      if (newPassword.length < 8) {
-        return NextResponse.json(
-          { ok: false, error: "New password must be at least 8 characters long." },
-          { status: 422 }
-        );
+      const wait = limiter.retryAfterSeconds(dbUser.id);
+      if (wait > 0) {
+        return NextResponse.json({ ok: false, error: describeRetryWait(wait) }, { status: 429 });
       }
 
-      if (confirmPassword && newPassword !== confirmPassword) {
-        return NextResponse.json(
-          { ok: false, error: "New password and confirmation password do not match." },
-          { status: 422 }
-        );
-      }
-
-      if (currentPassword === newPassword) {
-        return NextResponse.json(
-          { ok: false, error: "New password must be different from your current password." },
-          { status: 422 }
-        );
-      }
-
-      // 1. Password verification check via Supabase Auth probe
-      let passwordVerified = false;
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const anonKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-        if (url && anonKey && dbUser.email) {
-          try {
-            const probe = createClient(url, anonKey, {
-              auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-            });
-
-            const check = await probe.auth.signInWithPassword({
-              email: dbUser.email,
-              password: currentPassword,
-            });
-
-            if (!check.error && check.data.user) {
-              passwordVerified = true;
-              await probe.auth.signOut({ scope: "local" }).catch(() => {});
-
-              // Update password via Supabase Admin Client
-              const admin = getSupabaseAdmin();
-              const authUid = dbUser.authUserId || check.data.user.id;
-              if (admin && authUid) {
-                await admin.auth.admin.updateUserById(authUid, {
-                  password: newPassword,
-                });
-              }
-            }
-          } catch (supaErr) {
-            console.warn("[account/change-password] Supabase probe warning:", supaErr);
-          }
-        }
-
-      if (!passwordVerified) {
+      const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+      const admin = getSupabaseAdmin();
+      if (!url || !key || !admin) {
         return NextResponse.json(
-          { ok: false, error: "The current password you entered is incorrect." },
+          { ok: false, error: "Sign-in isn't connected yet. Ask your admin." },
+          { status: 503 }
+        );
+      }
+
+      // Prove the current password with a client that keeps nothing.
+      const probe = createClient(url, key, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      const check = await probe.auth.signInWithPassword({ email, password: current });
+      if (check.error || check.data.user?.id !== dbUser.authUserId) {
+        limiter.recordFailure(dbUser.id);
+        const nowWait = limiter.retryAfterSeconds(dbUser.id);
+        return NextResponse.json(
+          {
+            ok: false,
+            field: "currentPassword",
+            error: nowWait > 0 ? describeRetryWait(nowWait) : "The current password you entered is incorrect.",
+          },
           { status: 401 }
         );
       }
+      await probe.auth.signOut({ scope: "local" }).catch(() => undefined);
+      limiter.clear(dbUser.id);
 
-      // 3. Record Audit Event in PostgreSQL
-      await db.auditEvent.create({
-        data: {
-          tenantId,
-          actorUserId: dbUser.id,
-          actorType: "USER",
-          action: "account.password_changed",
-          entityType: "user",
-          entityId: dbUser.id,
-          reason: "Password successfully changed from FlowHRMS Mobile",
-          metadata: {
-            email: dbUser.email,
-            timestamp: new Date().toISOString(),
-          },
-        },
-      }).catch(() => null);
+      const updated = await admin.auth.admin.updateUserById(dbUser.authUserId, { password: next });
+      if (updated.error) {
+        console.error("[api/v1/account PUT] password update", updated.error);
+        return NextResponse.json(
+          { ok: false, field: "newPassword", error: "The password couldn't be saved. Try again." },
+          { status: 500 }
+        );
+      }
 
-      // 4. Send Security Alert Email Notification (if SMTP is configured)
-      if (emailConfigured() && dbUser.email) {
+      const at = new Date();
+      await recordAuditEvent(session, {
+        action: "account.password_changed",
+        entityType: "user",
+        entityId: dbUser.id,
+        metadata: { signedOutOthers: false, via: "mobile" },
+      });
+      await notify.passwordChanged(session, at);
+
+      if (emailConfigured()) {
+        // Best effort: the password IS changed, and the audit row says so.
         try {
           const emailBody = passwordChangedEmail({
-            name: dbUser.displayName || dbUser.email.split("@")[0],
-            at: new Date(),
-            timeZone: activeMembership?.tenant?.timezone || "Asia/Kolkata",
+            name: dbUser.displayName || "there",
+            at,
+            timeZone: session.tenant.timezone,
             signedOutOthers: false,
           });
-          await sendMail({ to: dbUser.email, ...emailBody });
+          await sendMail({ to: email, ...emailBody });
         } catch (mailErr) {
-          console.warn("[account/change-password] Security notification mail skipped:", mailErr);
+          console.error("[api/v1/account PUT] password-changed mail", mailErr);
         }
       }
 
@@ -280,12 +298,38 @@ export async function PUT(req: NextRequest) {
     }
 
     // Handle personal info update (displayName, phone)
-    const updateData: { displayName?: string; phone?: string | null } = {};
+    const updateData: { displayName?: string; phone?: string | null; phoneVerifiedAt?: null } = {};
     if (body.name && typeof body.name === "string" && body.name.trim()) {
-      updateData.displayName = body.name.trim();
+      const nextName = body.name.trim();
+      if (nextName.length > 120) {
+        return NextResponse.json({ ok: false, error: "That name is too long." }, { status: 400 });
+      }
+      updateData.displayName = nextName;
     }
     if (body.phone !== undefined) {
-      updateData.phone = typeof body.phone === "string" && body.phone.trim() ? body.phone.trim() : null;
+      let nextPhone: string | null = null;
+      if (typeof body.phone === "string" && body.phone.trim()) {
+        const mobile = normaliseMobile(body.phone);
+        if (!mobile.ok) return NextResponse.json({ ok: false, error: mobile.error }, { status: 400 });
+        nextPhone = mobile.value;
+      }
+      if (nextPhone !== dbUser.phone) {
+        if (nextPhone) {
+          const holder = await db.user.findFirst({
+            where: { phone: nextPhone, id: { not: dbUser.id } },
+            select: { id: true },
+          });
+          if (holder) {
+            return NextResponse.json(
+              { ok: false, error: describeClash({ inThisTenant: false, heldElsewhere: true, field: "mobile" }) },
+              { status: 409 }
+            );
+          }
+        }
+        updateData.phone = nextPhone;
+        // A new number has not been proven by a code.
+        updateData.phoneVerifiedAt = null;
+      }
     }
 
     if (Object.keys(updateData).length > 0) {
@@ -294,22 +338,16 @@ export async function PUT(req: NextRequest) {
         data: updateData,
       });
 
-      // Record Audit Event in PostgreSQL
-      await db.auditEvent.create({
-        data: {
-          tenantId,
-          actorUserId: dbUser.id,
-          actorType: "USER",
-          action: "account.profile_updated",
-          entityType: "user",
-          entityId: dbUser.id,
-          reason: "User updated personal contact information from FlowHRMS Mobile",
-          metadata: {
-            changes: updateData,
-            timestamp: new Date().toISOString(),
-          },
+      await recordAuditEvent(session, {
+        action: "account.profile_updated",
+        entityType: "user",
+        entityId: dbUser.id,
+        metadata: {
+          nameChanged: updateData.displayName !== undefined,
+          phoneChanged: updateData.phone !== undefined,
+          via: "mobile",
         },
-      }).catch(() => null);
+      });
 
       return NextResponse.json({
         ok: true,
@@ -325,12 +363,13 @@ export async function PUT(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      message: "Account details updated.",
-      updated: body,
+      message: "Nothing to update.",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to update account";
-    return NextResponse.json({ ok: false, error: message }, { status: 500 });
+    console.error("[api/v1/account PUT]", err);
+    return NextResponse.json(
+      { ok: false, error: "We couldn't update your account. Try again." },
+      { status: 500 }
+    );
   }
 }
-
