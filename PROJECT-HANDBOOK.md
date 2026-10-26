@@ -32,8 +32,8 @@ admin area), and their **employees** (a phone-first area). Formerly "Sudarshan T
  Postgres 17 + Auth   (invites, codes, Routes API          /api/razorpay/webhook
  + Storage (4 private crash alerts)    (field visits)      (keys not set yet)
  buckets)
- Expo app (apps/mobile) ──► /api/v1/* — LIVE since 12-10; own sign-in check (lib/auth/api-auth.ts) since 15-10, NOT the web guards (§5)
- Expo app + web ──uploads──► Cloudinary (photos, task proof, documents) — added 14-10 by Rishabh (§5)
+ Expo app (apps/mobile) ──► /api/v1/* — LIVE since 12-10; since 26-10 resolveApiAuth applies the web's rules (§5, §6.1)
+ Expo app + web ──uploads──► Cloudinary (photos, task proof, documents) — private since 26-10, server-signed short-lived links (§5)
  GitHub ankitkedia24/FLOWHRMS main ──push──► Hostinger auto-build (~5–6 min) ──► live
  Office PC ──npm run backup──► G:\My Drive\FlowHRMS-Backups (encrypted; not started yet)
 ```
@@ -99,7 +99,7 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 
 **Database** — Supabase project **FLOWACORD**, ref `qmhvwnepdxrfreivevle` (verified from the `.env.local` host), ap-south-1, PostgreSQL 17.6, **PRODUCTION**.
 - The app connects via the transaction pooler `aws-0-ap-south-1.pooler.supabase.com:6543` (`DATABASE_URL`). The CLI and scripts use the session pooler `:5432` (`DIRECT_URL`). Never use the direct host; Hostinger is IPv4-only.
-- Migrations: `prisma/migrations` (28 so far, additive). Apply with root `npm run db:migrate` BEFORE pushing code that needs them, then `cd apps/web && npx tsx scripts/setup-rls.ts` (RLS on a hand-kept list of 61 tables, no permissive policy; the catalog tables `modules`, `features`, `permissions`, `module_dependencies` are not on it).
+- Migrations: `prisma/migrations` (33 so far, additive). Apply with root `npm run db:migrate` BEFORE pushing code that needs them, then `cd apps/web && npx tsx scripts/setup-rls.ts` (RLS on a hand-kept list of 63 tables, no permissive policy; the catalog tables `modules`, `features`, `permissions`, `module_dependencies` are not on it).
 - **Tenant isolation is in the app, not the database** (checked 14-10-2026). There are no per-tenant RLS policies, and the app connects as the table owner, which bypasses RLS anyway. RLS only blocks Supabase's public REST API. Every query must filter by `session.tenant.id` itself; `lib/db.ts` adds no tenant filter (it only hides SUPPORT members).
 - Storage buckets, all private: `task-proof`, `employee-documents`, `expense-receipts`, `company-media`. Set up with `npm run setup-storage --workspace=@flowhrms/web`.
 
@@ -144,7 +144,7 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
       ├─ lib/                 domain logic + server actions: authz, auth, platform, billing, consent, payroll,
       │                       attendance, leave, tasks, expenses, field-visits, performance, actions, offline…
       ├─ components/          UI by domain; components/ui = design-system primitives
-      └─ tests/               76 vitest files; *-integration.test.ts hit the LIVE DB
+      └─ tests/               87 vitest files; the 24 *-integration.test.ts hit the LIVE DB, the rest run offline
 ```
 
 | Task | Command (run in `C:\Users\ankit\OneDrive\Desktop\FlowHRMS`) |
@@ -159,13 +159,39 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 **Does NOT work:** `npx tsx` on scripts that import server code (use the npm scripts, run in `apps/web` or with `--workspace=@flowhrms/web`). `npm run tokens` from the root (web workspace only). The dev fixture session never writes audit rows or shows action tiles.
 
-## 5. Current state (16-10-2026)
+## 5. Current state (26-10-2026)
 
-**⚠ OPEN SECURITY ISSUES — live, owner decides (updated 16-10-2026)**
+**Security fix merged 26-10-2026 (owner's OK) — main `1a402f3` on both remotes**
+- Branch `security/mobile-hardening` was built on Rishabh's `feature/Mobile_App` (`9414fb0`), fixed in `319781b`, and merged with `--no-ff`. `9414fb0` itself was not on main before this merge; its 4 `20261017*` migrations were already applied on the live DB (checked read-only 26-10).
+- Owner's decisions (26-10): keep Cloudinary but make files private; repair Rishabh's live-DB tests, don't replace them; delete the risky scripts. NOT chosen: bringing back the forgot-password link, limiting new companies.
+- What changed:
+  - every `/api/v1` route applies the web's rules (permissions, team scope, approvals, rank, modules, consent, paused companies; §6.1);
+  - Cloudinary uploads are private and signed only by the server. The mobile code no longer holds any Cloudinary credential;
+  - DPDP consent is recorded on every company-creation path (web `/onboarding`, mobile sign-up, mobile "create company");
+  - invites work again for new people;
+  - the rate limiter hashes its keys and refuses when it can't check, and sign-in also has a per-account limit;
+  - the 5 risky scripts are deleted;
+  - mobile task proof reads no GPS.
+- Checks before the merge: web and mobile typecheck clean, ESLint 0 errors, 1042 unit tests in 63 files pass, root build ok. Integration tests were NOT run, because they would hit the live DB.
+- **Still to do (owner):**
+  1. **Rotate the Cloudinary API secret** and put the new value in the server env. The old one is in public git history.
+  2. Apply migration `20261026120000_rate_limit_entries_and_rls` (`npm run db:migrate`), then run `setup-rls.ts`. The build does NOT run migrations. Until then RLS stays OFF on `rate_limit_entries` and `identity_provisioning_operations` (found 26-10). The app works either way, because that table already exists.
+  3. Ship a mobile app update. Installed builds sign uploads on the phone, so they stop uploading once the secret is rotated.
+- **Left open (owner decides):**
+  - 10 wrong passwords in 15 minutes locks that account, so someone can lock out another person on purpose;
+  - the department screens need `settings.manage`, so the Admin and HR templates get "not allowed";
+  - the mobile billing route returns a made-up order id;
+  - old vault documents uploaded without a person's id stay unreadable;
+  - mobile punch and today dates use UTC (this was already the case before);
+  - the invite form asks for a password even when the person is already signed in;
+  - 5 older integration test files still delete audit rows (rule 18).
+- Details, with files and lines, are in the private notes on the office PC (`C:\dev\notes\security-findings-2026-10-14.md`).
+
+**History: the open security issues as recorded 16-10-2026 (fixed by the merge above unless listed as still open)**
 - **How the code got there.** All of it reached `ankit` main by direct pushes from Rishabh, without the owner's OK, and went live:
   - 12-10-2026: `feature/Mobile_App` (28 commits, 08–12 Oct) as a fast-forward to `7f0feba`;
   - 14–15 Oct: 7 more commits, main now `3c78282`.
-  - `origin` (FLOWACORD1) main is held at `c804bf8` on purpose.
+  - `origin` (FLOWACORD1) main was held at `c804bf8` on purpose. On 26-10 it was fast-forwarded to `1a402f3` along with `ankit` main (§11, 26-10).
 - **12-10 state (`7f0feba`):** `/api/v1/*` checked no sign-in at all and trusted caller-supplied identity. The mobile sign-in route had demo logins.
 - **Fixed by Rishabh 14–15 Oct (`3c78282`), checked by reading the code 16-10-2026:**
   - every `/api/v1` handler now calls `resolveApiAuth` (`lib/auth/api-auth.ts`): a Supabase token, then an ACTIVE membership, with the company picked only among the caller's own;
@@ -180,9 +206,9 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
   - The three password scripts in `apps/web/scripts` are still in the repo; treat those passwords as leaked.
   - Rishabh's `docs/security/*.md` mark tests "Passed", but those test files don't exist. Treat the claims as unverified.
 - A read-only DB check (14-10-2026) found that the "seed credentials" script WAS run on the live DB (01-10-2026). Its effect (platform admin + Owner of every company) was later undone. The platform-admin account that remains is Rishabh's own, which is intended (owner, 14-10-2026).
-- **Owner's decision 14-10-2026: no code fix by us yet** ("2 is not allowed"). Do not start one without a new, explicit OK. Full details with file and line numbers are in the owner's private notes on the office PC (`C:\dev\notes\security-findings-2026-10-14.md`), not in this public repo.
+- **Owner's decision 14-10-2026: no code fix by us yet** ("2 is not allowed"). Superseded 26-10-2026, when the owner asked for the fix (above). Full details with file and line numbers are in the owner's private notes on the office PC (`C:\dev\notes\security-findings-2026-10-14.md`), not in this public repo.
 
-**Since 09-10-2026:** `feature/Mobile_App` is merged (above), so the old priority 1 below ("review it before merging") is overtaken. It now means: review, contain and redo the mobile API — only when the owner says so.
+**Since 09-10-2026:** `feature/Mobile_App` is merged (above), so the old priority 1 below ("review it before merging") is overtaken. Since 26-10 the mobile API is fixed; what remains is the owner's to-do list above.
 
 **Works today (live):**
 - Self-serve 30-day trial with DPDP consent. Invitations are held until the owner confirms their email.
@@ -217,7 +243,7 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 ## 6. How things work
 
-1. **Request path.** (Web only. `/api/v1/*` uses its own check, `resolveApiAuth` in `lib/auth/api-auth.ts`: sign-in token, then an ACTIVE membership. It skips the consent, paused-trial, module and team-scope gates below; §5.) `proxy.ts` refreshes the Supabase session (public paths skip it). Layouts and pages call `requireSession()` / `checkAccess()` in `lib/authz/guard.ts`. `getAppSession()` in `lib/auth/session.ts` resolves user → ACTIVE membership → tenant → role permissions. Mutations are Server Actions in `lib/<domain>/actions.ts` and write `audit_events` via `lib/audit.ts`.
+1. **Request path.** (`/api/v1/*` for the mobile app: `resolveApiAuth` in `lib/auth/api-auth.ts` checks the Supabase token, then an ACTIVE membership, and builds the same `AppSession` as the web. Its gates run in this order: consent (`CONSENT_REQUIRED`), paused (`WORKSPACE_PAUSED`), `requiredRole`, then `module` via `evaluateAccess` or `requiredPermission`. Routes may opt out with `allowConsentPending`, `allowPaused` or `requireTenant: false`. Routes then reuse `lib/authz/record-scope.ts` + `scope.ts` for team scope and `approvals.ts` for decisions. `isOwner` means the OWNER role only. The mobile app sends `CONSENT_REQUIRED` to `/consent` and `WORKSPACE_PAUSED` to `/subscription`.) `proxy.ts` refreshes the Supabase session (public paths skip it). Layouts and pages call `requireSession()` / `checkAccess()` in `lib/authz/guard.ts`. `getAppSession()` in `lib/auth/session.ts` resolves user → ACTIVE membership → tenant → role permissions. Mutations are Server Actions in `lib/<domain>/actions.ts` and write `audit_events` via `lib/audit.ts`.
 2. **Access model.** `lib/catalog.ts` holds the modules, features, permissions and role templates (Owner, Super Admin, Admin, HR, Manager, Team Leader, Employee, Viewer). `lib/authz/entitlements.ts` and `flags.ts` give each company its modules; unbuilt features never count as on. `lib/authz/scope.ts` limits Manager, Team Leader and Viewer to their team. `lib/authz/approvals.ts` lets only the Owner decide their own requests.
 3. **Consent (DPDP).** Texts live in `lib/consent/documents.ts` (versioned) → `npm run publish-notices` → `consent_notices`. `requireSession` sends anyone without current consent to `/consent`. Records are hash-chained (`chain.ts`, `record.ts`) and can't be deleted.
 4. **Trial and billing.** `/start` → `lib/signup/actions.ts` → `provisionTenant` (`lib/platform/provision.ts`). Access state comes from `accessState()` in `lib/billing/pricing.ts`, and paused companies go to `/trial-ended`. Paying: `/subscription` → `lib/billing/actions.ts` → Razorpay → confirm or webhook → `lib/billing/activate.ts` (invoice + modules).
@@ -262,6 +288,14 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 16-10-2026: Before trusting "fixed" or "tests passed" notes in a commit or doc, check that the code and the named test files actually exist. `docs/security/test-matrix.md` lists tests that aren't in the repo.
 - 16-10-2026: After Rishabh's 14-10 commits, `npm install` adds one line to `package-lock.json` (`expo-file-system`, added to `apps/mobile/package.json` but missing from the lock). It's harmless; don't commit it as part of unrelated work. On the office PC it's kept in a git stash while switching branches.
 - 16-10-2026: Cloudinary is a new data processor (employee photos, task proof, documents; probably stored outside India). The privacy notice and processor list may need updating. That's the owner's and the lawyer's call (rule 17).
+- 26-10-2026: Cloudinary files are type `authenticated`. Only the server signs uploads (`/api/v1/cloudinary/sign`) and it chooses the folder: `flowhrms/<tenantId>/<folder>/<ownerId>/`. Older phone uploads under `flowhrms/<folder>/<ownerId>/` are still accepted. Delivery goes through `cloudinaryDeliveryUrl` (a short-lived `private_download_url`). `lib/cloudinary/ref.ts` is the client-safe part; never import `lib/cloudinary/server.ts` from anything a browser component imports, such as `lib/media/bucket.ts`.
+- 26-10-2026: The rate limiter fails CLOSED. If `rate_limit_entries` is missing or broken, sign-in and sign-up are refused. The table now comes from a migration, not from the app at runtime.
+- 26-10-2026: Phones running builds older than 26-10 sign Cloudinary uploads on the device with the old credential. They keep uploading until the secret is rotated, then stop. Rotate and ship the app update together.
+- 26-10-2026: The Hostinger build does not run `prisma migrate`. A migration reaches the live DB only via `npm run db:migrate`.
+- 26-10-2026: Office PC, PowerShell: `$env:DATABASE_URL=''` REMOVES the variable rather than setting it empty. Unit tests stay offline only because this PC has no `apps/web/.env.local`. Never run the integration project here without the owner's OK. Unit tests: `cd apps/web; npx vitest run --project unit`.
+- 26-10-2026: PowerShell `Set-Content` garbles emoji in source files. Edit with the editor, or with a Node script.
+- 26-10-2026: Lint the web app from `apps/web` (`npx eslint .`). From another folder ESLint can't find `eslint.config.mjs`.
+- 26-10-2026: Rishabh's `9414fb0` was on `feature/Mobile_App` but NOT on main until the 26-10 merge. Check with `git log ankit/main..<branch>` before assuming a commit is live.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
 ## 8. Domain knowledge (read before redoing research)
@@ -293,7 +327,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 16-10-2026 · FlowHRMS · (this) · Handbook only: record Rishabh's 14–15 Oct pushes (main `3c78282`), what they fixed in `/api/v1` and what is still open, the Cloudinary credential to rotate, and the correction that the remaining extra platform admin is Rishabh's and intended (Office PC)
+- 26-10-2026 · FlowHRMS · (this) · Handbook only: record the 26-10 security fix and merge, the owner's to-do list (rotate the Cloudinary secret, migration + RLS, mobile update), what is still open, and new gotchas (Office PC)
+- 26-10-2026 · FlowHRMS · 1a402f3 · Merge: security/mobile-hardening into main, live on push; brings Rishabh's 9414fb0 too (Office PC)
+- 26-10-2026 · FlowHRMS · 319781b · Make the mobile API follow the web's access rules, keep Cloudinary files private, record consent on every company creation, fix invites, harden the rate limiter, delete risky scripts, repair the live-DB tests (Office PC)
+- 16-10-2026 · FlowHRMS · 038ea05 · Handbook only: record Rishabh's 14–15 Oct pushes (main `3c78282`), what they fixed in `/api/v1` and what is still open, the Cloudinary credential to rotate, and the correction that the remaining extra platform admin is Rishabh's and intended (Office PC)
 - 14-10-2026 · FlowHRMS · daf2c0d · Handbook only: record the live `/api/v1` security issue (owner: no fix yet), the office PC, the "ask before any code change" rule, and the RLS correction (Office PC)
 - 09-10-2026 · FlowHRMS · 61d9904 · Add PROJECT-HANDBOOK.md and CLAUDE/AGENTS pointers, so every session starts from the same facts (Ankit's PC)
 - 01-10-2026 · FlowHRMS · c804bf8 · Publish lawyer-approved v3 Terms; support may open real companies once their owner accepts (Ankit's PC)
@@ -341,5 +378,11 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
 - Session 14-10-2026: read-only review of the web core and every `/api/v1` route. The web app's guards are sound: 39 of 43 server-action files guard, and the other 4 are the public sign-up and invite flows. The holes are in `/api/v1` (§5). Location exception found: the admin "use my location" button in `components/maps/LocationPicker.tsx` (setting office or place coordinates) reads the browser location outside check-in, check-out and field taps.
 - One read-only live-DB query was run, with the owner's OK. No writes. No code changed.
 - Session 16-10-2026: pulled `ankit` main to `3c78282` (fast-forward) and ran `npm install` (still 49 audit warnings). Then a read-only review of the 7 new commits; results in §5 and the private notes. No code changed and no DB access. FLOWACORD1 main is still held at `c804bf8` (owner's call).
+- Session 26-10-2026: the owner asked for every open issue to be fixed. Work done on local branch `security/mobile-hardening` from `9414fb0`, with sub-agents for the route rewrites, the test repair and lint, plus an independent review whose findings were fixed. Two read-only live-DB checks with the owner's OK:
+  - the rate-limit table exists and matches the migration;
+  - Rishabh's `20261017*` migrations are applied;
+  - RLS is off on two tables (§5).
+- The owner chose to push the branch to `origin` first, then OK'd pushing it to `ankit` and merging. Main `1a402f3` was pushed to `ankit` (live deploy) AND to `origin`, which moved FLOWACORD1 main off its held `c804bf8`. That second push was not checked against the hold first; the owner was told. Private findings are updated in `C:\dev\notes\security-findings-2026-10-14.md`.
+- The `package-lock.json` line from `npm install` is still in a git stash on main ("npm-install lockfile line (expo-file-system), office PC").
 
 ### (next computer — add a dated section here)
