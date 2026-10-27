@@ -26,6 +26,10 @@ const PUBLIC_PATHS = [
   "/start",
   "/terms",
   "/privacy",
+  // Linked from the Google Play listing; must open without signing in.
+  "/privacy-policy",
+  "/data-safety",
+  "/delete-account",
   "/verify-email",
   // Razorpay's servers report payments here. No cookie; the request's
   // HMAC signature is the credential, checked by the route itself.
@@ -47,6 +51,9 @@ const MARKETING_PATHS = [
   "/demo",
   "/terms",
   "/privacy",
+  "/privacy-policy",
+  "/data-safety",
+  "/delete-account",
   "/verify-email",
   "/api/razorpay",
   "/api/health",
