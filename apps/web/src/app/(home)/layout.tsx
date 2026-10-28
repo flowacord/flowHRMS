@@ -70,6 +70,30 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
             </span>
           </div>
         </div>
+        {/* The public policy pages, also linked from the Google Play listing. */}
+        <nav
+          aria-label="Legal"
+          className="mx-auto mt-6 flex max-w-[1240px] flex-wrap gap-x-6 gap-y-2 border-t border-[rgba(201,195,240,0.18)] pt-5 text-[13px]"
+        >
+          <Link
+            href="/privacy-policy"
+            className="text-[color:var(--m-on-navy)] underline-offset-4 hover:text-[color:var(--m-cream)] hover:underline"
+          >
+            Privacy Policy
+          </Link>
+          <Link
+            href="/delete-account"
+            className="text-[color:var(--m-on-navy)] underline-offset-4 hover:text-[color:var(--m-cream)] hover:underline"
+          >
+            Account Deletion
+          </Link>
+          <Link
+            href="/data-safety"
+            className="text-[color:var(--m-on-navy)] underline-offset-4 hover:text-[color:var(--m-cream)] hover:underline"
+          >
+            Data Safety
+          </Link>
+        </nav>
       </footer>
     </div>
   );
