@@ -2,6 +2,7 @@ import Link from "next/link";
 import { MarketingNav } from "@/components/marketing/MarketingNav";
 import { marketingFontVariables } from "../marketing-fonts";
 import "@/styles/marketing.css";
+import "@/styles/marketing-home.css";
 import { FlowHRMSLockup } from "@/components/brand/FlowHRMSWordmark";
 
 /**
@@ -32,68 +33,65 @@ export default function HomeLayout({ children }: { children: React.ReactNode }) 
 
       <main id="main">{children}</main>
 
-      <footer className="bg-[color:var(--m-navy-deep)] px-7 py-9 text-[color:var(--m-on-navy)]">
-        <div className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-5 text-[13px]">
-          <div className="flex flex-col gap-2">
-            <FlowHRMSLockup height={22} tone="dark" />
-            <span className="font-[family-name:var(--m-font-head)] text-[11px] font-semibold uppercase tracking-[0.18em] text-[color:var(--m-on-navy-2)]">
+      <footer
+        id="contact"
+        aria-labelledby="footer-heading"
+        className="bg-[color:var(--m-navy-deep)] px-7 pb-8 pt-14 text-[14px] text-[color:var(--m-on-navy-2)]"
+      >
+        <h2 id="footer-heading" className="sr-only">
+          FlowHRMS links and contact
+        </h2>
+        <div className="mx-auto grid max-w-[1240px] gap-10 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr]">
+          <div className="flex flex-col gap-3">
+            <FlowHRMSLockup height={24} tone="dark" />
+            <span className="font-[family-name:var(--m-font-head)] text-[11px] font-semibold uppercase tracking-[0.18em]">
               Align. Accelerate. Grow.
             </span>
+            <p className="max-w-[30ch] leading-relaxed">Made for Indian SMEs. Phone-first.</p>
           </div>
-          <div className="flex flex-wrap gap-6">
-            <Link href="/#how" className="text-[color:var(--m-on-navy)] hover:text-[color:var(--m-cream)]">
-              Product
-            </Link>
-            <Link
-              href="/#usecases"
-              className="text-[color:var(--m-on-navy)] hover:text-[color:var(--m-cream)]"
-            >
-              Modules
-            </Link>
-            <Link
-              href="/start"
-              className="text-[color:var(--m-on-navy)] hover:text-[color:var(--m-cream)]"
-            >
-              Start free trial
-            </Link>
-          </div>
-          <div className="flex flex-col gap-1 text-[color:var(--m-on-navy-2)] sm:text-right">
-            <span>© Flowacord · Made for Indian SMEs · Phone-first</span>
-            <span>
-              <a href="mailto:help@flowacord.com" className="hover:text-[color:var(--m-cream)]">
-                help@flowacord.com
-              </a>
-              {" · "}
-              <a href="tel:+918908888880" className="hover:text-[color:var(--m-cream)]">
-                +91 89088 88880
-              </a>
-            </span>
+
+          <nav aria-label="Product">
+            <p className="m-footer-head">Product</p>
+            <ul className="flex flex-col gap-2.5">
+              <li><Link href="/#how" className="m-footer-link">Product overview</Link></li>
+              <li><Link href="/#modules" className="m-footer-link">Modules</Link></li>
+              <li><Link href="/#pricing" className="m-footer-link">Pricing</Link></li>
+              <li><Link href="/start" className="m-footer-link">Start free trial</Link></li>
+              <li><Link href="/sign-in" className="m-footer-link">Sign in</Link></li>
+            </ul>
+          </nav>
+
+          {/* The public policy pages, also linked from the Google Play listing. */}
+          <nav aria-label="Legal">
+            <p className="m-footer-head">Legal</p>
+            <ul className="flex flex-col gap-2.5">
+              <li><Link href="/privacy-policy" className="m-footer-link">Privacy Policy</Link></li>
+              <li><Link href="/terms" className="m-footer-link">Terms of Service</Link></li>
+              <li><Link href="/delete-account" className="m-footer-link">Account Deletion</Link></li>
+              <li><Link href="/data-safety" className="m-footer-link">Data Safety</Link></li>
+            </ul>
+          </nav>
+
+          <div>
+            <p className="m-footer-head">Contact</p>
+            <ul className="flex flex-col gap-2.5">
+              <li>
+                <a href="mailto:help@flowacord.com" className="m-footer-link">
+                  help@flowacord.com
+                </a>
+              </li>
+              <li>
+                <a href="tel:+918908888880" className="m-footer-link">
+                  +91 89088 88880
+                </a>
+              </li>
+            </ul>
           </div>
         </div>
-        {/* The public policy pages, also linked from the Google Play listing. */}
-        <nav
-          aria-label="Legal"
-          className="mx-auto mt-6 flex max-w-[1240px] flex-wrap gap-x-6 gap-y-2 border-t border-[rgba(201,195,240,0.18)] pt-5 text-[13px]"
-        >
-          <Link
-            href="/privacy-policy"
-            className="text-[color:var(--m-on-navy)] underline-offset-4 hover:text-[color:var(--m-cream)] hover:underline"
-          >
-            Privacy Policy
-          </Link>
-          <Link
-            href="/delete-account"
-            className="text-[color:var(--m-on-navy)] underline-offset-4 hover:text-[color:var(--m-cream)] hover:underline"
-          >
-            Account Deletion
-          </Link>
-          <Link
-            href="/data-safety"
-            className="text-[color:var(--m-on-navy)] underline-offset-4 hover:text-[color:var(--m-cream)] hover:underline"
-          >
-            Data Safety
-          </Link>
-        </nav>
+
+        <div className="mx-auto mt-12 max-w-[1240px] border-t border-[rgba(201,195,240,0.18)] pt-6 text-[13px]">
+          © {new Date().getFullYear()} Flowacord. All rights reserved.
+        </div>
       </footer>
     </div>
   );
