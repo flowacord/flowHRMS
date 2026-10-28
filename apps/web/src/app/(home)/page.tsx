@@ -1,22 +1,29 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { ArrowRight, CalendarDays, Check } from "lucide-react";
 import { getAppSession, hasSupabaseUser } from "@/lib/auth/session";
 import { CtaBand } from "@/components/marketing/CtaBand";
 import { Evidence } from "@/components/marketing/Evidence";
-import { HeroPanel } from "@/components/marketing/HeroPanel";
+import { FeatureCards } from "@/components/marketing/FeatureCards";
+import { HeroShowcase } from "@/components/marketing/HeroShowcase";
 import { OperatingLoop } from "@/components/marketing/OperatingLoop";
 import { Pricing } from "@/components/marketing/Pricing";
 import { loadMarketingPlans } from "@/lib/billing/store";
 import { Reveal } from "@/components/marketing/Reveal";
-import { Ticker } from "@/components/marketing/Ticker";
+import { TrustStrip } from "@/components/marketing/TrustStrip";
 import { UseCases } from "@/components/marketing/UseCases";
 
 export const metadata: Metadata = {
   title: "FlowHRMS by Flowacord",
   description:
-    "Know who is working, what got done, and what you owe—from one phone-first system built for Indian SMEs.",
+    "A simple and powerful HRMS to manage your team, attendance, leaves, payroll and more — from one phone-first system built for Indian SMEs.",
 };
+
+/** "Book a demo" has no form of its own (/demo now leads to sign-up), so it writes to support. */
+const DEMO_MAILTO = `mailto:help@flowacord.com?subject=${encodeURIComponent("FlowHRMS demo request")}&body=${encodeURIComponent(
+  ["Hello Flowacord team,", "", "I would like a demo of FlowHRMS.", "", "Name:", "Company:", "Team size:", "Phone:", "A good time to call:"].join("\n"),
+)}`;
 
 /**
  * The landing page, served AT the root.
@@ -41,43 +48,76 @@ export default async function LandingPage() {
   return (
     <>
       {/* ---------------------------------------------------------- hero */}
-      <header
-        id="top"
-        className="m-shell grid grid-cols-[repeat(auto-fit,minmax(min(100%,470px),1fr))] items-center gap-14 pb-[72px] pt-[150px]"
-      >
-        <div>
+      <div data-tilt-zone className="m-hero overflow-x-clip">
+        <header id="top" className="m-hero-grid">
+          <div className="m-hero-copy">
+            <Reveal>
+              <p className="m-badge">
+                <span className="m-badge-flag" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                DESIGNED FOR INDIAN SMEs
+              </p>
+            </Reveal>
+            <Reveal delay={80}>
+              <h1 className="m-hero-title">
+                Work happens
+                <br />
+                in the field.
+                <br />
+                <span className="m-hero-accent">
+                  Your HR
+                  <br />
+                  should too.
+                </span>
+              </h1>
+            </Reveal>
+            <Reveal delay={160}>
+              <p className="m-hero-lede">
+                A simple and powerful HRMS to manage your team, attendance, leaves, payroll and more — from one
+                phone-first system.
+              </p>
+            </Reveal>
+            <Reveal delay={240} className="m-hero-ctas">
+              <Link href="/start" className="m-hero-btn m-btn-gradient">
+                Start free trial
+                <ArrowRight aria-hidden="true" className="size-[19px]" strokeWidth={2.4} />
+              </Link>
+              <a href={DEMO_MAILTO} className="m-hero-btn m-hero-btn-outline">
+                <CalendarDays aria-hidden="true" className="size-[19px]" strokeWidth={2} />
+                Book a demo
+              </a>
+            </Reveal>
+            <Reveal delay={300}>
+              <ul className="m-hero-ticks">
+                {["30 days free", "No credit card", "No setup fee"].map((t) => (
+                  <li key={t}>
+                    <span className="m-tick" aria-hidden="true">
+                      <Check strokeWidth={3} />
+                    </span>
+                    {t}
+                  </li>
+                ))}
+              </ul>
+            </Reveal>
+          </div>
+
+          <Reveal delay={200} className="m-hero-art">
+            <HeroShowcase />
+          </Reveal>
+        </header>
+
+        {/* ------------------------------------------------- module cards */}
+        <section id="modules" aria-label="Modules" className="m-hero-modules">
           <Reveal>
-            <p className="m-eyebrow inline-flex items-center gap-2 rounded-full border border-[rgba(240,78,48,.25)] bg-[rgba(240,78,48,.08)] px-3.5 py-[7px]">
-              <span className="size-[7px] rounded-full bg-[color:var(--m-red)]" />
-              DESIGNED FOR INDIAN SMEs
-            </p>
+            <FeatureCards />
           </Reveal>
-          <Reveal delay={80}>
-            <h1 className="m-h1 mb-5 mt-[22px]">
-              Work happens in the field. Your system should too.
-            </h1>
-          </Reveal>
-          <Reveal delay={160}>
-            <p className="m-lede mb-8 max-w-[52ch]">
-              Know who is working, what got done, and what you owe—from one phone-first system.
-            </p>
-          </Reveal>
-          <Reveal delay={240} className="flex flex-wrap gap-3.5">
-            <Link href="/start" className="m-btn-primary">
-              Start free trial
-            </Link>
-            <a href="#how" className="m-btn-outline">
-              See how it works
-            </a>
-          </Reveal>
-        </div>
+        </section>
+      </div>
 
-        <Reveal delay={200}>
-          <HeroPanel />
-        </Reveal>
-      </header>
-
-      <Ticker />
+      <TrustStrip />
 
       {/* ------------------------------------------------ operating loop */}
       <section id="how" className="m-shell py-24" aria-labelledby="how-heading">

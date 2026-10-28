@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { ArrowRight } from "lucide-react";
 import { FlowHRMSLockup, FlowHRMSWordmark } from "@/components/brand/FlowHRMSWordmark";
 
 /**
@@ -22,8 +23,10 @@ import { FlowHRMSLockup, FlowHRMSWordmark } from "@/components/brand/FlowHRMSWor
  */
 const LINKS = [
   { href: "/#how", label: "Product" },
-  { href: "/#usecases", label: "Modules" },
+  { href: "/#modules", label: "Modules" },
   { href: "/#pricing", label: "Pricing" },
+  // The footer holds the phone number and email address.
+  { href: "/#contact", label: "Contact" },
 ];
 
 export function MarketingNav() {
@@ -67,10 +70,10 @@ export function MarketingNav() {
       <nav className="m-nav" data-scrolled={scrolled ? "true" : "false"} aria-label="Main">
         <Link href="/" className="flex items-center" aria-label="FlowHRMS home">
           <FlowHRMSWordmark height={24} className="md:hidden" />
-          <FlowHRMSLockup height={28} className="hidden md:inline-flex" />
+          <FlowHRMSLockup height={34} className="hidden md:inline-flex" />
         </Link>
 
-        <div className="hidden items-center gap-7 md:flex">
+        <div className="hidden items-center gap-9 md:flex">
           {LINKS.map((l) => (
             <Link key={l.href} href={l.href} className="m-nav-link">
               {l.label}
@@ -78,18 +81,16 @@ export function MarketingNav() {
           ))}
         </div>
 
-        <div className="hidden items-center gap-3 md:flex">
+        <div className="hidden items-center gap-4 md:flex">
           <Link
             href="/sign-in"
-            className="px-3.5 py-2.5 text-[14.5px] font-semibold text-[color:var(--m-navy)] hover:text-[color:var(--m-red)]"
+            className="px-4 py-2.5 text-[16.5px] font-medium text-[color:var(--m-ink)] hover:text-[color:var(--m-violet)]"
           >
             Sign in
           </Link>
-          <Link
-            href="/start"
-            className="rounded-[12px] bg-[color:var(--m-red)] px-5 py-[11px] text-[14.5px] font-semibold text-white shadow-[0_2px_6px_rgba(240,78,48,.3)] transition-[transform,background] duration-[180ms] hover:-translate-y-0.5 hover:bg-[color:var(--m-red-hover)] hover:text-white"
-          >
+          <Link href="/start" className="m-btn-gradient m-nav-cta">
             Start free trial
+            <ArrowRight aria-hidden="true" className="size-4" strokeWidth={2.4} />
           </Link>
         </div>
 
