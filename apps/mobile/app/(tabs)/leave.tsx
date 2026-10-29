@@ -97,11 +97,8 @@ export default function LeaveScreen() {
 
   const [requests, setRequests] = useState<LeaveRequestItem[]>([]);
   const [teamRequests, setTeamRequests] = useState<TeamLeaveRequestItem[]>([]);
-  const [balances, setBalances] = useState<LeaveBalanceItem[]>([
-    { label: 'Paid', available: 18, used: 0, total: 18, color: t.colors.brandPrimary },
-    { label: 'Casual', available: 12, used: 0, total: 12, color: t.colors.status.warning.fg },
-    { label: 'Sick', available: 8, used: 0, total: 8, color: t.colors.status.success.fg },
-  ]);
+  // Filled from the server; nothing shown until it answers
+  const [balances, setBalances] = useState<LeaveBalanceItem[]>([]);
 
   const loadLeaveData = useCallback(async () => {
     try {
@@ -400,7 +397,7 @@ export default function LeaveScreen() {
                         {item.employeeName}
                       </Text>
                       <Text style={[t.typography.caption, { color: t.colors.textSecondary, marginTop: 1 }]}>
-                        {item.category || 'Casual Leave'} · {item.days} {item.days === 1 ? 'day' : 'days'}
+                        {item.category || 'Leave'} · {item.days} {item.days === 1 ? 'day' : 'days'}
                       </Text>
                     </View>
 
@@ -558,7 +555,7 @@ export default function LeaveScreen() {
               </Text>
               <Text style={[t.typography.caption, { color: t.colors.textSecondary, marginTop: 4 }]}>
                 {personalFilter === 'past'
-                  ? 'Your full 38-day leave balance remains completely intact.'
+                  ? 'You have not taken any leave yet.'
                   : 'You have no applications under this filter.'}
               </Text>
             </Card>

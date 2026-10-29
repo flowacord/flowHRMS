@@ -5,6 +5,7 @@ import { MODULES, type ModuleKey } from "@/lib/catalog";
 import { getDb } from "@/lib/db";
 import { sendMail } from "@/lib/email/send";
 import { paymentReceiptEmail } from "@/lib/email/templates";
+import { DUPLICATE_WINDOW_MINUTES, duplicatePaymentOf, duplicateReason } from "./idempotency";
 import { buildInvoice, type Buyer } from "./invoice";
 import { applyPlanModules, type ModuleSettingState } from "./plan-modules";
 import { addMonths, financialYear, formatPaise, invoiceNumber, periodStart } from "./pricing";
@@ -74,6 +75,17 @@ export async function issueInvoiceTx(
   const order = await tx.billingPayment.findUniqueOrThrow({ where: { id: input.paymentRowId } });
   if (locked[0]?.status === "PAID") return { row: order, already: true };
   const now = input.now;
+
+  // Two different orders settling at once are decided one after the other
+  // for the company, and a second paid order for the same plan does not
+  // extend it again (lib/billing/idempotency.ts, layer 3).
+  await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${order.tenantId}::uuid FOR UPDATE`;
+  const original = await findDuplicateTx(tx, order, now);
+  if (original) {
+    const row = await recordDuplicateTx(tx, order, original, input.razorpay.id, now);
+    return { row, already: false, duplicateOf: original };
+  }
+
   const tenant = await tx.tenant.findUnique({ where: { id: order.tenantId } });
   const start = tenant ? periodStart(tenant, now) : now;
   const end = addMonths(start, order.months);
@@ -165,9 +177,64 @@ export async function issueInvoiceTx(
   return { row, already: false };
 }
 
+type PaymentRow = Awaited<ReturnType<Tx["billingPayment"]["findUniqueOrThrow"]>>;
+
+/** Another order for the same plan the company paid within the window. */
+async function findDuplicateTx(tx: Tx, order: PaymentRow, now: Date): Promise<PaymentRow | null> {
+  const others = await tx.billingPayment.findMany({
+    where: {
+      tenantId: order.tenantId,
+      status: "PAID",
+      id: { not: order.id },
+      paidAt: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_MINUTES * 60 * 1000) },
+    },
+  });
+  return duplicatePaymentOf(order, others, now);
+}
+
+/**
+ * Hold a duplicate payment for a refund: the plan is not touched, the row
+ * stays unpaid with the reason, and the audit log says so. Recorded once,
+ * however many times the payment is reported.
+ */
+async function recordDuplicateTx(
+  tx: Tx,
+  order: PaymentRow,
+  original: PaymentRow,
+  razorpayPaymentId: string,
+  now: Date,
+): Promise<PaymentRow> {
+  const reason = duplicateReason(original);
+  if (order.failureReason === reason) return order;
+  const row = await tx.billingPayment.update({
+    where: { id: order.id },
+    data: { razorpayPaymentId, failureReason: reason },
+  });
+  await tx.auditEvent.create({
+    data: {
+      tenantId: order.tenantId,
+      actorType: "SYSTEM",
+      action: "billing.duplicate_payment",
+      entityType: "billing_payment",
+      entityId: order.id,
+      after: {
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId,
+        totalPaise: order.totalPaise,
+        duplicateOf: original.invoiceNumber ?? original.razorpayOrderId,
+        at: now.toISOString(),
+      },
+    },
+  });
+  return row;
+}
+
+export const DUPLICATE_PAYMENT_MESSAGE =
+  "This company already paid for this plan a few minutes ago, so this payment was not used. If money left your account, Flowacord refunds it — write to help@flowacord.com.";
+
 export type SettleResult =
   | { ok: true; id: string; invoiceNumber: string; paidUntil: Date; already: boolean }
-  | { ok: false; error: string };
+  | { ok: false; error: string; duplicate?: true };
 
 /** Razorpay's own word on a payment, captured if it was only authorised. */
 async function confirmedWithRazorpay(
@@ -229,6 +296,15 @@ export async function settlePayment(input: {
     return { ok: true, id: order.id, invoiceNumber: order.invoiceNumber!, paidUntil: order.periodEnd!, already: true };
   }
 
+  // A duplicate is caught before Razorpay is asked to capture it: a payment
+  // that is only authorised and never captured is released to the payer.
+  const early = await db.$transaction(async (tx) => {
+    const original = await findDuplicateTx(tx, order, new Date());
+    if (original) await recordDuplicateTx(tx, order, original, input.razorpayPaymentId, new Date());
+    return original;
+  });
+  if (early) return { ok: false, error: DUPLICATE_PAYMENT_MESSAGE, duplicate: true };
+
   const confirmed = await confirmedWithRazorpay(input.razorpayPaymentId, input.orderId, order.totalPaise);
   if (!confirmed.ok) {
     await db.billingPayment
@@ -256,6 +332,9 @@ export async function settlePayment(input: {
     { timeout: 20_000, maxWait: 10_000 },
   );
 
+  if ("duplicateOf" in outcome && outcome.duplicateOf) {
+    return { ok: false, error: DUPLICATE_PAYMENT_MESSAGE, duplicate: true };
+  }
   const { row } = outcome;
   if (!outcome.already) {
     const buyer = order.buyer as unknown as Buyer;

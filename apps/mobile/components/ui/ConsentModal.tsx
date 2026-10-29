@@ -85,7 +85,7 @@ const AFFIRMATIONS: AffirmationItem[] = [
 /**
  * DPDP 2023 Consent & Data Governance Modal
  * Faithful implementation of Stitch "FlowHRMS - Mobile Consent Screen".
- * Compliant with Digital Personal Data Protection Act, 2023.
+ * Shows the consent notice under the Digital Personal Data Protection Act, 2023.
  */
 export function ConsentModal({
   visible,
@@ -186,14 +186,14 @@ export function ConsentModal({
         >
           {/* Greeting Header */}
           <Text style={[styles.mainTitle, { color: t.colors.brandNavy }]}>
-            {alreadyAccepted ? 'DPDP Privacy & Consent' : 'Before you continue'}
+            {alreadyAccepted ? 'Privacy & Consent' : 'Before you continue'}
           </Text>
           <Text style={[styles.subtitle, { color: t.colors.textSecondary }]}>
             <Text style={[styles.boldText, { color: t.colors.brandNavy }]}>
               {userName}
             </Text>
             {alreadyAccepted
-              ? ', your DPDP Act 2023 data governance affirmations are active on record. You can review your consent scope below.'
+              ? ', your consent is on record. You can review what you agreed to below.'
               : ', please read how your personal data is used in FlowHRMS and give your consent. You can withdraw it later on the FlowHRMS website (Account → Privacy & consent), or ask for your account to be deleted from Menu → Delete Account in this app.'}
           </Text>
 
@@ -213,12 +213,17 @@ export function ConsentModal({
               </View>
               <View style={styles.verifiedTextCol}>
                 <Text style={[styles.verifiedTitle, { color: '#065F46' }]}>
-                  Consent on Record • Active & Valid
+                  Consent on record
                 </Text>
                 <Text style={[styles.verifiedDesc, { color: '#047857' }]}>
-                  Affirmed on {consentDetails?.acceptedAt || 'Record'} • {consentDetails?.version || 'v1.0 (DPDP Act, 2023)'}
+                  {[
+                    consentDetails?.acceptedAt ? `Accepted on ${consentDetails.acceptedAt}` : '',
+                    consentDetails?.version || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' • ')}
                   {consentDetails?.acceptedBy
-                    ? `\nDigitally affirmed by ${consentDetails.acceptedBy} (${consentDetails?.role || 'Member'})`
+                    ? `\nAccepted by ${consentDetails.acceptedBy}${consentDetails?.role ? ` (${consentDetails.role})` : ''}`
                     : ''}
                 </Text>
               </View>
@@ -256,9 +261,8 @@ export function ConsentModal({
                     { color: t.colors.textSecondary },
                   ]}
                 >
-                  Location is captured strictly at check-in/out moments. Continuous
-                  background tracking is disabled by default adhering to Indian DPDP
-                  Act 2023 principles.
+                  Location is read only when you tap check-in or check-out, and
+                  never in the background.
                 </Text>
               </View>
             </View>
@@ -466,7 +470,7 @@ export function ConsentModal({
               </TouchableOpacity>
 
               <Text style={[styles.helperText, { color: '#059669' }]}>
-                ✓ Your DPDP consent is recorded in the live registry. No re-acceptance is required.
+                ✓ Your consent is on record. You don't need to accept it again.
               </Text>
 
               <TouchableOpacity onPress={onClose || onAgree} activeOpacity={0.7}>

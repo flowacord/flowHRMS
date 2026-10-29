@@ -19,7 +19,7 @@ interface ClusterCheckInFeedProps {
 /**
  * Cluster Peer Check-in Feed
  * From Stitch "FlowHRMS - Mobile Home Screen" (§peer-checkins).
- * Live audit logs of team members across regional logistics hubs.
+ * Today's check-ins of team members, as loaded from the server.
  */
 export function ClusterCheckInFeed({
   onViewLiveMap,
@@ -28,24 +28,8 @@ export function ClusterCheckInFeed({
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
 
-  const defaultPeers: ClusterPeerItem[] = [
-    {
-      id: '1',
-      name: 'Deepak Verma',
-      location: 'Karol Bagh Store Check-in',
-      time: '09:18',
-      isOnline: true,
-    },
-    {
-      id: '2',
-      name: 'Priya S.',
-      location: 'Bhiwandi Hub Check-in',
-      time: '09:15',
-      isOnline: true,
-    },
-  ];
-
-  const items = peers || defaultPeers;
+  // No sample people: an empty list when the screen passes none.
+  const items = peers || [];
 
   return (
     <View
@@ -59,13 +43,15 @@ export function ClusterCheckInFeed({
     >
       <View style={styles.header}>
         <Text style={[styles.title, { color: t.colors.textSecondary }]}>
-          CLUSTER CHECK-IN LOG
+          TODAY'S CHECK-INS
         </Text>
-        <TouchableOpacity onPress={onViewLiveMap} activeOpacity={0.7}>
-          <Text style={[styles.mapLink, { color: t.colors.brandPrimary }]}>
-            View Live Map
-          </Text>
-        </TouchableOpacity>
+        {onViewLiveMap ? (
+          <TouchableOpacity onPress={onViewLiveMap} activeOpacity={0.7}>
+            <Text style={[styles.mapLink, { color: t.colors.brandPrimary }]}>
+              View Map
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       <View style={styles.list}>

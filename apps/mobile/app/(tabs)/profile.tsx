@@ -14,7 +14,6 @@ import {
   ActivityIndicator,
   Image,
 } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
 import {
   User,
   Mail,
@@ -80,9 +79,9 @@ export default function ProfileScreen() {
   const loadProfileData = useCallback(async () => {
     try {
       const data = await featureService.getAccount();
-      const cachedAvatar = await SecureStore.getItemAsync('flowhrms_cached_avatar').catch(() => null);
       if (data) {
-        const resolvedPhoto = data.photoUrl || cachedAvatar || user?.photoUrl || null;
+        // The signed-in person's own photo only (never one left on the phone).
+        const resolvedPhoto = data.photoUrl || user?.photoUrl || null;
         setAccountData({
           ...data,
           photoUrl: resolvedPhoto,
@@ -90,10 +89,10 @@ export default function ProfileScreen() {
         if (data.photoUrl && data.photoUrl !== user?.photoUrl) {
           updateUserPhoto(data.photoUrl);
         }
-      } else if (cachedAvatar || user?.photoUrl) {
+      } else if (user?.photoUrl) {
         setAccountData((prev) => ({
           ...prev,
-          photoUrl: user?.photoUrl || cachedAvatar || null,
+          photoUrl: user?.photoUrl || null,
         }));
       }
     } catch (err) {
@@ -109,26 +108,23 @@ export default function ProfileScreen() {
     setRefreshing(true);
     await loadProfileData();
     setRefreshing(false);
-    toast.success('Updated', 'Profile synced with server.');
   };
 
   // Resolved identity properties
   const displayName =
     accountData?.name || user?.name || user?.email?.split('@')[0] || 'Employee';
-  const displayEmail = accountData?.email || user?.email || 'user@flowhrms.com';
-  const displayRole = accountData?.role || user?.role || 'Employee';
-  const displayCode = accountData?.code || user?.employeeCode || 'EMP-0001';
-  const displayDept = accountData?.department || 'General';
-  const displayDesignation =
-    accountData?.designation || (isAdmin ? 'Administrator / Owner' : 'Team Member');
-  const displayBranch =
-    accountData?.assignedBranch || user?.cluster || user?.tenant?.name || 'Assigned Branch';
-  const displayCompany =
-    accountData?.tenantName || user?.tenant?.name || 'FlowHRMS Workspace';
+  // Missing values show as '—' / 'Not set', never an invented one
+  const displayEmail = accountData?.email || user?.email || '—';
+  const displayRole = accountData?.role || user?.role || '—';
+  const displayCode = accountData?.code || user?.employeeCode || '—';
+  const displayDept = accountData?.department || 'Not set';
+  const displayDesignation = accountData?.designation || 'Not set';
+  const displayBranch = accountData?.assignedBranch || 'Not set';
+  const displayCompany = accountData?.tenantName || user?.tenant?.name || '—';
   const displayPhone =
     accountData?.phone && accountData.phone !== '+91 (Not set)'
       ? accountData.phone
-      : '+91 (Not set)';
+      : 'Not set';
   const resolvedPhotoUrl = accountData?.photoUrl || user?.photoUrl || null;
 
   const displayInitials = useMemo(() => {
@@ -149,7 +145,7 @@ export default function ProfileScreen() {
 
   const openEditModal = () => {
     setEditName(displayName);
-    setEditPhone(displayPhone !== '+91 (Not set)' ? displayPhone : '');
+    setEditPhone(displayPhone !== 'Not set' ? displayPhone : '');
     setEditModalVisible(true);
   };
 
@@ -483,7 +479,7 @@ export default function ProfileScreen() {
 
           <View style={[styles.cardDivider, { backgroundColor: t.colors.borderSubtle }]} />
 
-          {/* DPDP Compliance & Data Privacy */}
+          {/* Privacy & consent records (DPDP Act notices) */}
           <TouchableOpacity
             style={styles.actionRow}
             onPress={() => router.push('/consent' as any)}
@@ -494,10 +490,10 @@ export default function ProfileScreen() {
             </View>
             <View style={styles.actionTextCol}>
               <Text style={[styles.actionTitle, { color: t.colors.brandNavy }]}>
-                DPDP Privacy & Consent
+                Privacy & Consent
               </Text>
               <Text style={[styles.actionSub, { color: t.colors.textTertiary }]}>
-                Statutory affirmations & data rights
+                What you agreed to, and your data rights
               </Text>
             </View>
             <ChevronRight size={16} color={t.colors.textTertiary} />
@@ -602,7 +598,7 @@ export default function ProfileScreen() {
               </View>
 
               <Text style={[styles.modalHint, { color: t.colors.textTertiary }]}>
-                * Email and employee ID are verified organizational records.
+                * Email and employee ID are set by your organisation and can't be changed here.
               </Text>
             </View>
 

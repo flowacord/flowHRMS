@@ -193,7 +193,7 @@ export default function DepartmentsScreen() {
         </TouchableOpacity>
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            {(user?.tenant?.name || 'ORGANISATION').toUpperCase()} • DEPARTMENTS
+            {user?.tenant?.name ? `${user.tenant.name.toUpperCase()} • ` : ''}DEPARTMENTS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Departments & Units
@@ -259,7 +259,7 @@ export default function DepartmentsScreen() {
           <ChevronRight size={16} color={t.colors.textTertiary} />
         </TouchableOpacity>
 
-        {/* Section Heading & Live Active Counter */}
+        {/* Section Heading & Active Counter */}
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
             Active Departments
@@ -275,7 +275,7 @@ export default function DepartmentsScreen() {
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="small" color={t.colors.brandPrimary} />
             <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-              Loading live organization data...
+              Loading departments...
             </Text>
           </View>
         ) : departments.length === 0 ? (

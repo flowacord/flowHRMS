@@ -32,10 +32,8 @@ interface AuthContextType {
   isEmployee: boolean;
   checkAuthSession: () => Promise<{ isAuthenticated: boolean; role?: UserRole }>;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string }>;
-  signInDemo: (roleType: 'admin' | 'employee') => Promise<{ ok: boolean; role: UserRole }>;
   signUp: (payload: any) => Promise<{ ok: boolean; error?: string; needsSignIn?: boolean }>;
   signOut: () => Promise<void>;
-  switchRole: (role: 'admin' | 'employee') => void;
   updateTenantName: (name: string) => void;
   updateUserPhoto: (photoUrl: string) => Promise<void>;
   workspaces: WorkspaceItem[];
@@ -45,6 +43,13 @@ interface AuthContextType {
 
 const STORAGE_KEY_USER = 'flowhrms_user_profile';
 const STORAGE_KEY_TOKEN = 'flowhrms_auth_token';
+/**
+ * Keys older builds wrote for the whole phone rather than for one person —
+ * the last profile photo (which the next person to sign in then saw) and
+ * task proof links. Nothing writes them now; they are deleted on every
+ * sign-in and sign-out so an updated phone is clean too.
+ */
+const LEGACY_DEVICE_KEYS = ['flowhrms_cached_avatar', 'flowhrms_cached_proof_urls'];
 
 // Cross-platform storage helper
 const storage = {
@@ -95,44 +100,21 @@ async function adoptSession(session?: { accessToken?: string | null; refreshToke
   return true;
 }
 
-/** Forget whoever was signed in on this phone (this device only). */
+/**
+ * Forget whoever was signed in on this phone (this device only): their
+ * profile and photo, token and Supabase session. Everything personal the
+ * app keeps lives in the profile record, so nothing of theirs is left for
+ * the next person.
+ */
 async function clearSession() {
   await storage.removeItem(STORAGE_KEY_USER);
   await storage.removeItem(STORAGE_KEY_TOKEN);
+  for (const key of LEGACY_DEVICE_KEYS) await storage.removeItem(key);
   await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// Demo profiles for dev UI inspection (no hardcoded credentials)
-export const DEMO_ACCOUNTS = {
-  admin: {
-    id: 'usr-admin-001',
-    email: 'admin@flowacord.com',
-    name: 'CodeSchool Admin',
-    role: 'Owner' as UserRole,
-    employeeCode: 'EMP-0001',
-    cluster: 'Jaipur Central Cluster',
-    tenant: {
-      id: '00000000-0000-0000-0000-000000000001',
-      name: 'FlowHRMS HQ',
-      code: 'hq',
-    },
-  },
-  employee: {
-    id: 'usr-field-0428',
-    email: 'ramesh.kumar@flowacord.com',
-    name: 'Ramesh Kumar',
-    role: 'Employee' as UserRole,
-    employeeCode: 'EMP-0428',
-    cluster: 'Jaipur Central Warehouse',
-    tenant: {
-      id: '00000000-0000-0000-0000-000000000001',
-      name: 'FlowHRMS HQ',
-      code: 'hq',
-    },
-  },
-};
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(() => {
@@ -165,7 +147,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const normalizeRole = (roleStr?: string): UserRole => {
     if (!roleStr) return 'Employee';
     const lower = roleStr.toLowerCase();
-    if (lower.includes('admin') || lower.includes('owner')) return 'Owner';
+    // The server's role keys: OWNER is the company owner; ADMIN and
+    // SUPER_ADMIN run it for them. Both get the admin screens (isAdmin),
+    // but only the owner is told they own the company.
+    if (lower === 'owner') return 'Owner';
+    if (lower.includes('admin')) return 'Admin';
     return 'Employee';
   };
 
@@ -224,7 +210,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateUserPhoto = useCallback(async (photoUrl: string) => {
     if (!photoUrl) return;
-    await storage.setItem('flowhrms_cached_avatar', photoUrl);
     setUser((prev) => {
       if (!prev) return prev;
       const updated: UserProfile = { ...prev, photoUrl };
@@ -244,7 +229,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 1. Check local persistent store
       const storedUserJson = await storage.getItem(STORAGE_KEY_USER);
       const storedToken = await storage.getItem(STORAGE_KEY_TOKEN);
-      const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
 
       // A saved profile is only a session if a token came with it.
       const { data: current } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
@@ -257,8 +241,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (storedUserJson && liveToken) {
         const parsedUser: UserProfile = JSON.parse(storedUserJson);
-        if (!parsedUser.photoUrl && cachedAvatar) {
-          parsedUser.photoUrl = cachedAvatar;
+        // A profile saved for someone other than the live session's person
+        // is never shown: start again from sign-in.
+        const sessionUserId = current?.session?.user?.id;
+        if (sessionUserId && parsedUser.id && sessionUserId !== parsedUser.id) {
+          await clearSession();
+          setIsLoading(false);
+          return { isAuthenticated: false };
         }
         setUser(parsedUser);
         setSessionToken(liveToken);
@@ -284,27 +273,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { isAuthenticated: true, role: parsedUser.role };
       }
 
-      // 2. Check Supabase session if configured
-      const { data } = await supabase.auth.getSession();
-      if (data?.session?.user) {
-        const supaUser = data.session.user;
-        const role: UserRole = normalizeRole(supaUser.user_metadata?.role);
-        const userProfile: UserProfile = {
-          id: supaUser.id,
-          email: supaUser.email || '',
-          name: supaUser.user_metadata?.name || supaUser.email?.split('@')[0] || 'User',
-          role,
-          employeeCode: supaUser.user_metadata?.employeeCode || 'EMP-001',
-          cluster: 'Jaipur Central Cluster',
-          photoUrl: supaUser.user_metadata?.avatar_url || cachedAvatar || null,
-        };
-        setUser(userProfile);
-        setSessionToken(data.session.access_token);
-        await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
-        await storage.setItem(STORAGE_KEY_TOKEN, data.session.access_token);
-        setIsLoading(false);
-        return { isAuthenticated: true, role };
-      }
+      // A Supabase session with no saved profile is not enough: its
+      // user_metadata (role, name) can be edited by the user, so it never
+      // decides who someone is or what they may see. Sign in again and the
+      // server says.
+      if (current?.session) await clearSession();
 
       setIsLoading(false);
       return { isAuthenticated: false };
@@ -346,26 +319,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (res.ok && res.data) {
         const apiUser = res.data.user || {};
-        const isOwnerAccount = email.toLowerCase().includes('admin');
-        const role = normalizeRole(apiUser.role || (isOwnerAccount ? 'Owner' : 'Employee'));
-        const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
+        if (!apiUser.id) {
+          await clearSession();
+          setIsLoading(false);
+          return { ok: false, error: 'Sign-in did not complete. Please try again.' };
+        }
+        // The role comes from the server only; without one, the least access.
+        const role = normalizeRole(apiUser.role || 'Employee');
         const userProfile: UserProfile = {
-          id: apiUser.id || 'usr-' + Date.now(),
+          id: apiUser.id,
           email: apiUser.email || email,
-          name: apiUser.name || (apiUser.displayName || (isOwnerAccount ? 'Admin' : (email.split('@')[0] || 'User'))),
+          name: apiUser.name || apiUser.displayName || email.split('@')[0] || '',
           role,
-          employeeCode: apiUser.employeeCode || (role === 'Owner' ? 'EMP-0001' : 'EMP-0428'),
-          cluster: res.data.tenant?.cluster || 'Main Cluster',
-          photoUrl: apiUser.photoUrl || apiUser.avatarUrl || cachedAvatar || null,
+          employeeCode: apiUser.employeeCode || undefined,
+          cluster: res.data.tenant?.cluster || undefined,
+          // This person's own photo, or none — never one left on the phone.
+          photoUrl: apiUser.photoUrl || apiUser.avatarUrl || null,
           tenant: res.data.tenant,
         };
 
         await adoptSession(res.data.session);
         setUser(userProfile);
         setSessionToken(res.data.session.accessToken);
-        if (userProfile.photoUrl) {
-          await storage.setItem('flowhrms_cached_avatar', userProfile.photoUrl);
-        }
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
         fetchWorkspaces().catch(() => {});
         setIsLoading(false);
@@ -378,31 +353,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsLoading(false);
       return { ok: false, error: err?.message || 'Network error during sign in' };
     }
-  };
-
-  /**
-   * Demo Sign In for instant testing
-   */
-  const signInDemo = async (roleType: 'admin' | 'employee'): Promise<{ ok: boolean; role: UserRole }> => {
-    setIsLoading(true);
-    const demoData = roleType === 'admin' ? DEMO_ACCOUNTS.admin : DEMO_ACCOUNTS.employee;
-    const cachedAvatar = await storage.getItem('flowhrms_cached_avatar');
-    const userProfile: UserProfile = {
-      id: demoData.id,
-      email: demoData.email,
-      name: demoData.name,
-      role: demoData.role,
-      employeeCode: demoData.employeeCode,
-      cluster: demoData.cluster,
-      photoUrl: cachedAvatar || null,
-      tenant: demoData.tenant,
-    };
-    setUser(userProfile);
-    setSessionToken('demo-token-' + roleType);
-    await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
-    await storage.setItem(STORAGE_KEY_TOKEN, 'demo-token-' + roleType);
-    setIsLoading(false);
-    return { ok: true, role: userProfile.role };
   };
 
   /**
@@ -430,8 +380,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           email: apiUser.email || payload.email,
           name: apiUser.name || payload.fullName,
           role,
-          employeeCode: apiUser.employeeCode || "EMP-0001",
-          cluster: apiTenant.cluster || "Headquarters",
+          employeeCode: apiUser.employeeCode || undefined,
+          cluster: apiTenant.cluster || undefined,
           tenant: apiTenant,
         };
         // No session back: the company exists, but this person must sign in
@@ -466,22 +416,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  /**
-   * Role Switcher (for previewing between Admin Dashboard & Employee Home)
-   */
-  const switchRole = (role: 'admin' | 'employee') => {
-    if (!user) return;
-    const newRole: UserRole = role === 'admin' ? 'Owner' : 'Employee';
-    const updatedUser: UserProfile = {
-      ...user,
-      role: newRole,
-      name: user.name || (role === 'admin' ? 'Admin' : 'Employee'),
-      employeeCode: user.employeeCode || (role === 'admin' ? 'EMP-0001' : 'EMP-0428'),
-    };
-    setUser(updatedUser);
-    storage.setItem(STORAGE_KEY_USER, JSON.stringify(updatedUser));
-  };
-
   const updateTenantName = (name: string) => {
     if (!name || !name.trim()) return;
     setUser((prev) => {
@@ -512,10 +446,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isEmployee,
         checkAuthSession,
         signIn,
-        signInDemo,
         signUp,
         signOut,
-        switchRole,
         updateTenantName,
         updateUserPhoto,
         workspaces,

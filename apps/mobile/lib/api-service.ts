@@ -524,22 +524,42 @@ export const settingsService = {
 };
 
 // 11. Billing & ID Card & Documents & Audit & Account
-export const featureService = {
-  async getBilling() {
-    const res = await apiClient<any>('/billing', { method: 'GET' });
-    return res.data?.data ?? null;
-  },
+/**
+ * The company's subscription, read from the database by the server
+ * (apps/web/src/lib/billing/subscription-status.ts). Plans are bought on
+ * the website; the app only reads this and never sells.
+ */
+export interface SubscriptionStatus {
+  state: 'internal' | 'trial' | 'trial_ended' | 'paid' | 'grace' | 'lapsed';
+  paused: boolean;
+  plan: { key: string; name: string } | null;
+  cycle: 'MONTHLY' | 'ANNUAL' | null;
+  trialEndsAt: string | null;
+  paidUntil: string | null;
+  pausesAt: string | null;
+  daysLeft: number | null;
+  graceDays: number;
+  canManageBilling: boolean;
+  lastPayment: {
+    status: 'CREATED' | 'PAID' | 'FAILED';
+    planName: string;
+    totalPaise: number;
+    invoiceNumber: string | null;
+    paidAt: string | null;
+    note: string | null;
+  } | null;
+  checkedAt: string;
+}
 
-  async checkoutPlan(planKey: string, cadence: string = 'monthly', paymentMethod: string = 'UPI') {
-    const res = await apiClient<any>('/billing', {
-      method: 'POST',
-      body: JSON.stringify({ planKey, cadence, paymentMethod }),
-    });
-    if (res.data?.ok) {
-      return { ok: true, success: true, message: res.data.message, data: res.data };
-    }
-    return { ok: false, success: false, error: res.error || 'Checkout initiation failed' };
+export const subscriptionService = {
+  async getStatus(): Promise<{ ok: true; data: SubscriptionStatus } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; data?: SubscriptionStatus; error?: string }>('/billing', { method: 'GET' });
+    if (res.data?.ok && res.data.data) return { ok: true, data: res.data.data };
+    return { ok: false, error: res.error || res.data?.error || "Couldn't load the plan." };
   },
+};
+
+export const featureService = {
 
   async getIdCardConfig() {
     const res = await apiClient<any>('/idcard', { method: 'GET' });

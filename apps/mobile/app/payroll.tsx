@@ -128,14 +128,17 @@ export default function PayrollScreen() {
       const res = await payrollService.exportSummary();
       if (res.ok && res.csvContent) {
         await deliverFileToDevice({
-          filename: res.filename || `Payroll_Register_${periodLabel.replace(/\s+/g, '_')}.csv`,
+          filename:
+            res.filename ||
+            `Payroll_Register${payrollData?.period ? `_${payrollData.period.replace(/\s+/g, '_')}` : ''}.csv`,
           content: res.csvContent,
           mimeType: 'text/csv',
           dialogTitle: 'Download Payroll Register',
         });
         toast.success(res.message || 'Payroll summary exported and saved to device.');
       } else if (res.ok) {
-        toast.success(res.message || 'Payroll summary exported.');
+        // Nothing came back to save, so do not report an export
+        toast.error('No file was returned to save. Try again.');
       } else {
         toast.error(res.error || 'Export failed.');
       }
@@ -144,7 +147,7 @@ export default function PayrollScreen() {
     }
   };
 
-  const periodLabel = payrollData?.period || 'October 2026';
+  const periodLabel = payrollData?.period || '—';
   const isCalculated = payrollData?.isCalculated ?? false;
   const isApproved = payrollData?.status === 'APPROVED';
 
@@ -185,7 +188,7 @@ export default function PayrollScreen() {
             Payroll
           </Text>
           <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
-            Live calculation and cycle status
+            Calculation and cycle status
           </Text>
         </View>
         <TouchableOpacity
@@ -251,9 +254,9 @@ export default function PayrollScreen() {
                     ]}
                   >
                     {isApproved
-                      ? 'Approved and locked by accountant. Payslips are published to employees.'
+                      ? 'Approved and locked. Payslips are published to employees.'
                       : isCalculated
-                      ? `Computed from verified punches, ${payrollData?.payableEmployeesCount || 0} employee(s) ready.`
+                      ? `Calculated from recorded attendance, ${payrollData?.payableEmployeesCount || 0} employee(s) ready.`
                       : 'Not yet calculated. Payroll uses approved attendance and active salary structures.'}
                   </Text>
                 </View>
@@ -333,7 +336,7 @@ export default function PayrollScreen() {
                 <View style={[styles.inputRow, { borderBottomColor: t.colors.borderSubtle }]}>
                   <Text style={[t.typography.body, { color: t.colors.textSecondary }]}>Late policy</Text>
                   <Text style={[styles.inputVal, { color: t.colors.textPrimary }]}>
-                    {payrollData?.inputsUsed?.latePolicy || '3 lates = 1 unpaid day'}
+                    {payrollData?.inputsUsed?.latePolicy || '—'}
                   </Text>
                 </View>
                 <View style={styles.inputRow}>
@@ -470,7 +473,7 @@ export default function PayrollScreen() {
 
                     <View style={styles.empFooter}>
                       <Text style={[t.typography.caption, { color: t.colors.textTertiary }]}>
-                        {emp.statusReason || 'Calculated from live attendance'}
+                        {emp.statusReason || 'Calculated from recorded attendance'}
                       </Text>
                       <View style={styles.netPayRow}>
                         <Text style={[styles.netPayLabel, { color: t.colors.textSecondary }]}>

@@ -41,9 +41,9 @@ const FAQS: FAQItem[] = [
   {
     id: 'att-1',
     category: 'Attendance & Shifts',
-    question: 'How does GPS & Geofence check-in work?',
+    question: 'How is my location used at check-in?',
     answer:
-      'FlowHRMS captures your GPS location at the exact instant you punch in or punch out to verify you are within your designated cluster or work premises. Continuous background tracking is strictly disabled to respect your privacy.',
+      'FlowHRMS reads your location when you tap check-in or check-out (and shows it on the Attendance screen). The server compares it with your workplace area: a check-in outside the area is flagged for your manager to review, and a location your phone reports as simulated is refused. Your location is never tracked in the background.',
   },
   {
     id: 'att-2',
@@ -57,14 +57,7 @@ const FAQS: FAQItem[] = [
     category: 'Leaves & Holidays',
     question: 'How do I apply for casual, sick, or earned leave?',
     answer:
-      'Navigate to the Leave tab from the bottom navigation. Tap "Apply Leave", choose your leave type, dates, and provide a reason. Your reporting manager receives an instant approval notification.',
-  },
-  {
-    id: 'leave-2',
-    category: 'Leaves & Holidays',
-    question: 'How can I view upcoming company holidays?',
-    answer:
-      'In the Leave section, switch to the "Holidays" tab to view the active annual holiday calendar for your cluster.',
+      'Navigate to the Leave tab from the bottom navigation. Tap "Apply Leave", choose your leave type, dates, and provide a reason. Your request then waits for your manager to approve or reject it.',
   },
   {
     id: 'dpdp-1',
@@ -78,7 +71,7 @@ const FAQS: FAQItem[] = [
     category: 'Payroll & Documents',
     question: 'Where can I download my monthly salary payslips?',
     answer:
-      'Open Menu → Payslips or Payroll to review salary slips, tax deductions, and download PDF copies.',
+      'Open Menu → Monthly Payslips to see your salary slips and their deductions, and to save or print a PDF copy.',
   },
 ];
 

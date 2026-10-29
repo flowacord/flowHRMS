@@ -19,7 +19,8 @@
     "backup": "tsx --tsconfig scripts/tsconfig.json scripts/backup.ts",
     "backup-rehearse": "tsx --tsconfig scripts/tsconfig.json scripts/backup-rehearse.ts",
     "backup-open": "tsx --tsconfig scripts/tsconfig.json scripts/backup-open.ts",
-    "backup-prune": "tsx --tsconfig scripts/tsconfig.json scripts/backup-prune.ts"
+    "backup-prune": "tsx --tsconfig scripts/tsconfig.json scripts/backup-prune.ts",
+    "billing-simulate": "tsx --tsconfig scripts/tsconfig.json scripts/billing-simulate.ts"
   },
   "dependencies": {
     "@flowhrms/types": "*",

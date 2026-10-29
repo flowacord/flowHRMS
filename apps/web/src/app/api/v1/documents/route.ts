@@ -375,7 +375,7 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      message: `Document "${existing.name}" removed from encrypted vault.`,
+      message: `Document "${existing.name}" removed.`,
     });
   } catch (err: unknown) {
     console.error("[api/v1/documents DELETE]", err);

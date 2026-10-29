@@ -7,6 +7,12 @@ import { loadRecordScope } from "@/lib/authz/record-scope";
 import { visibleIds } from "@/lib/authz/scope";
 import { workDateInTimezone } from "@/lib/attendance/policy";
 
+/** "09:30 - 18:30" for a shift held as minutes after midnight. */
+function shiftHoursLabel(shift: { startMinutes: number; endMinutes: number }): string {
+  const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  return `${hhmm(shift.startMinutes)} - ${hhmm(shift.endMinutes)}`;
+}
+
 export const dynamic = "force-dynamic";
 
 function formatClockTime(date?: Date | null): string | null {
@@ -203,12 +209,12 @@ export async function GET(req: NextRequest) {
       .map((r) => {
         const member = memberMap.get(r.membershipId);
         const name = member?.user?.displayName || member?.user?.email?.split("@")[0] || "Employee";
-        const branchName = r.branch?.name || member?.branch?.name || "Main Branch";
+        const branchName = r.branch?.name || member?.branch?.name || "";
         return {
           id: r.id,
           name,
           location: `${branchName} Check-in`,
-          time: formatClockTime(r.checkInAt) || "09:00 AM",
+          time: formatClockTime(r.checkInAt) || "",
           isOnline: Boolean(r.checkInAt && !r.checkOutAt),
         };
       });
@@ -349,7 +355,7 @@ export async function GET(req: NextRequest) {
               period: periodStr,
               status: "READY",
               payableEmployees: totalEmployees,
-              description: `${totalEmployees} employees payable. Compliant with wage act & attendance rules.`,
+              description: `${totalEmployees} employees payable.`,
             }
           : {
               period: periodStr,
@@ -363,8 +369,9 @@ export async function GET(req: NextRequest) {
           isCheckedIn: myIsCheckedIn,
           checkInTime: myCheckInTime,
           checkOutTime: myCheckOutTime,
-          shiftName: membership.shift?.name || "General Shift",
-          shiftHours: "08:30 - 17:30",
+          shiftName: membership.shift?.name || "",
+          // The person's own shift; the Attendance screen shows the company default.
+          shiftHours: membership.shift ? shiftHoursLabel(membership.shift) : "",
           daysPresentThisMonth: myDaysPresentThisMonth,
           daysPresentRatio,
           totalWorkingDaysSoFar,

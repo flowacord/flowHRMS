@@ -51,16 +51,8 @@ export default function ReportsScreen() {
   const [selectedReport, setSelectedReport] = useState<'attendance' | 'employees' | 'leave' | 'tasks'>('attendance');
   const [selectedRange, setSelectedRange] = useState('all');
   const [exporting, setExporting] = useState(false);
-  const [recentExports, setRecentExports] = useState<ExportRecord[]>([
-    {
-      id: 'init-1',
-      name: 'FlowHRMS_Employees_Directory.csv',
-      generatedAt: 'Live Verified',
-      size: '2.4 KB',
-      recordsCount: 2,
-      format: 'CSV',
-    },
-  ]);
+  // Exports made on this screen in this session; starts empty
+  const [recentExports, setRecentExports] = useState<ExportRecord[]>([]);
 
   const reportOptions = [
     {
@@ -151,7 +143,7 @@ export default function ReportsScreen() {
       const res = await reportsService.generateExport(selectedReport, selectedRange);
       if (res.ok && res.csvContent && res.filename) {
         // Trigger real file download / save
-        await saveAndDeliverCsv(res.filename, res.csvContent);
+        const saved = await saveAndDeliverCsv(res.filename, res.csvContent);
 
         // Add to recent exports list
         const newItem: ExportRecord = {
@@ -165,10 +157,12 @@ export default function ReportsScreen() {
         };
         setRecentExports((prev) => [newItem, ...prev.slice(0, 4)]);
 
-        toast.success(
-          'CSV Download Ready',
-          `${res.recordsCount ?? 0} records exported to ${res.filename}.`
-        );
+        if (saved) {
+          toast.success(
+            'CSV Download Ready',
+            `${res.recordsCount ?? 0} records exported to ${res.filename}.`
+          );
+        }
       } else {
         toast.error('Export Error', res.error || 'Failed to generate report.');
       }
@@ -181,8 +175,10 @@ export default function ReportsScreen() {
 
   const handleReDownload = async (item: ExportRecord) => {
     if (item.csvContent) {
-      await saveAndDeliverCsv(item.name, item.csvContent);
-      toast.success('File Ready', `Saved ${item.name} to device.`);
+      const saved = await saveAndDeliverCsv(item.name, item.csvContent);
+      if (saved) {
+        toast.success('File Ready', `Saved ${item.name} to device.`);
+      }
     } else {
       // Re-fetch fresh
       setSelectedReport('attendance');
@@ -218,7 +214,7 @@ export default function ReportsScreen() {
             Reports & Analytics
           </Text>
           <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
-            Live CSV Data & Compliance Sheets
+            CSV exports of your company data
           </Text>
         </View>
 
@@ -347,7 +343,7 @@ export default function ReportsScreen() {
             <View style={styles.liveTagBadge}>
               <Sparkles size={11} color={t.colors.brandPrimary} />
               <Text style={[styles.liveTagText, { color: t.colors.brandPrimary }]}>
-                Live PostgreSQL
+                This session
               </Text>
             </View>
           </View>
@@ -361,6 +357,11 @@ export default function ReportsScreen() {
               },
             ]}
           >
+            {recentExports.length === 0 ? (
+              <Text style={[styles.recentSub, { color: t.colors.textTertiary }]}>
+                Exports you make here will be listed for download again.
+              </Text>
+            ) : null}
             {recentExports.map((item, idx) => {
               const isLast = idx === recentExports.length - 1;
               return (

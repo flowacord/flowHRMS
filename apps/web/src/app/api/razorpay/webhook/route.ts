@@ -47,6 +47,9 @@ export async function POST(request: Request) {
     // An order that isn't ours (another app on the same Razorpay account)
     // is acknowledged, or Razorpay retries it for a day.
     if (!result.ok && result.error === "We couldn't find this order.") return NextResponse.json({ ignored: true });
+    // A duplicate is recorded for a refund (lib/billing/activate.ts); a
+    // retry would change nothing, so it is acknowledged too.
+    if (!result.ok && result.duplicate) return NextResponse.json({ duplicate: true });
     // Anything else failing is worth a retry: answer 500 so Razorpay sends it again.
     return result.ok ? NextResponse.json({ ok: true }) : NextResponse.json({ error: "retry" }, { status: 500 });
   }

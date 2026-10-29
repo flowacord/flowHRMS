@@ -667,3 +667,30 @@ running (under 18 hours) asks for a check-out first, as on the web.
 *Reopens if:* reports or payroll need closed days without anyone opening
 attendance (a server-side schedule), or a check-out should go for approval
 instead.
+
+## Billing — bought on the website, read by the app
+
+**D-BL-01 · 2026-10-29 · Plans are bought on the website only; the app reads
+the state from the database** — the Android app sold plans with a Pay Now
+that took no money and showed "Payment Successful", which Google Play's
+payments rules forbid twice over. Buying stays on /subscription (Razorpay);
+the server keeps the state (plan, trialEndsAt, paidUntil, then 7 days'
+grace) and GET /api/v1/billing hands the app a read-only status
+(lib/billing/subscription-status.ts). A paused company is still refused by
+every other API call (WORKSPACE_PAUSED), so the rule lives in one place.
+The app shows no prices, no buy button and no payment link.
+
+**D-BL-02 · 2026-10-29 · A company pays once for the same thing** — three
+layers (lib/billing/idempotency.ts): starting checkout again within 30
+minutes reuses the open order for the same plan, cycle, amount and buyer,
+decided under a per-company lock; no new checkout for 10 minutes after a
+payment lands; a second order for the same plan and cycle paid within 30
+minutes does not extend the plan again — it is held unpaid with "Duplicate
+of …, refund due", audited as billing.duplicate_payment, and caught before
+capture where possible so an authorised payment is released, not taken.
+Reporting the same payment twice was already safe (the row lock in
+activate.ts). scripts/billing-simulate.ts sets demo companies to any state
+and rehearses the payment path with a Razorpay stand-in, rolled back.
+
+*Reopens if:* Google Play billing (or its alternative billing in India) is
+adopted, or refunds are automated through Razorpay's API.

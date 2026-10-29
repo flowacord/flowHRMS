@@ -101,7 +101,7 @@ export default function DocumentsScreen() {
         const liveDocs = await featureService.getDocuments();
         setDocuments(liveDocs || []);
       } catch (err: unknown) {
-        toast.error('Network Error', 'Could not load documents from secure vault.');
+        toast.error('Network Error', 'Could not load your documents from the server.');
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -237,7 +237,7 @@ export default function DocumentsScreen() {
   const handleDelete = (id: string, name: string) => {
     Alert.alert(
       'Delete Document',
-      `Are you sure you want to permanently remove "${name}" from your vault?`,
+      `Are you sure you want to permanently remove "${name}" from your documents?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -248,7 +248,7 @@ export default function DocumentsScreen() {
               const res = await featureService.deleteDocument(id);
               if (res.success) {
                 setDocuments((prev) => prev.filter((d) => d.id !== id));
-                toast.success('Document Removed', 'Document removed from your vault.');
+                toast.success('Document Removed', 'Document removed from your documents.');
               } else {
                 toast.error('Error', res.error || 'Failed to delete document.');
               }
@@ -296,7 +296,7 @@ export default function DocumentsScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
-            Document Vault
+            Documents
           </Text>
           <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
             Employee documents, stored privately
@@ -407,7 +407,7 @@ export default function DocumentsScreen() {
           <View style={styles.centerLoading}>
             <ActivityIndicator size="small" color={t.colors.brandPrimary} />
             <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-              Syncing vault records...
+              Loading documents...
             </Text>
           </View>
         ) : filteredDocs.length === 0 ? (
@@ -425,11 +425,11 @@ export default function DocumentsScreen() {
             </View>
             <Text style={[styles.emptyTitle, { color: t.colors.textPrimary }]}>
               {filterTab === 'all'
-                ? 'No documents in vault'
+                ? 'No documents yet'
                 : `No ${filterTab} documents`}
             </Text>
             <Text style={[styles.emptySubtitle, { color: t.colors.textTertiary }]}>
-              Upload your National ID, tax certificates, or degrees for verified employment.
+              Upload your ID proof, tax certificates or degrees for HR to review.
             </Text>
 
             <TouchableOpacity
@@ -502,7 +502,7 @@ export default function DocumentsScreen() {
                               },
                             ]}
                           >
-                            {isVerified ? 'VERIFIED' : 'UNDER REVIEW'}
+                            {isVerified ? 'VERIFIED' : doc.status === 'rejected' ? 'REJECTED' : 'UNDER REVIEW'}
                           </Text>
                         </View>
                       </View>
@@ -511,7 +511,7 @@ export default function DocumentsScreen() {
                         style={[styles.docSubMeta, { color: t.colors.textTertiary }]}
                         numberOfLines={1}
                       >
-                        {doc.kind || 'ID Proof'} • {doc.size} • {doc.uploadedAt}
+                        {doc.kind || 'Document'} • {doc.size} • {doc.uploadedAt}
                       </Text>
                     </View>
                   </View>
@@ -575,7 +575,7 @@ export default function DocumentsScreen() {
             >
               <View>
                 <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>
-                  Upload to Vault
+                  Upload Document
                 </Text>
                 <Text style={[styles.modalSub, { color: t.colors.textSecondary }]}>
                   Private storage for employee documents
@@ -763,7 +763,7 @@ export default function DocumentsScreen() {
                     {previewDoc?.name || previewDoc?.title}
                   </Text>
                   <Text style={[styles.modalSub, { color: t.colors.textSecondary }]}>
-                    {previewDoc?.kind || 'ID Proof'} • {previewDoc?.size}
+                    {previewDoc?.kind || 'Document'} • {previewDoc?.size}
                   </Text>
                 </View>
               </View>
@@ -785,7 +785,11 @@ export default function DocumentsScreen() {
                     { color: previewDoc?.status === 'verified' ? '#059669' : '#D97706' },
                   ]}
                 >
-                  {previewDoc?.status === 'verified' ? 'Verified by HR' : 'Under Review'}
+                  {previewDoc?.status === 'verified'
+                    ? 'Verified by HR'
+                    : previewDoc?.status === 'rejected'
+                    ? 'Rejected by HR'
+                    : 'Under Review'}
                 </Text>
               </View>
 

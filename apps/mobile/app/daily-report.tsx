@@ -120,14 +120,14 @@ export default function DailyReportScreen() {
       `🏖️ Leaves Awaiting Action: ${reportData.leaveCount}`,
       `📋 Tasks: ${reportData.tasksCompleted} Completed · ${reportData.tasksOpen} In Progress`,
       '',
-      `Generated via FlowHRMS Mobile Enterprise`,
+      `Generated with FlowHRMS`,
     ].join('\n');
 
     try {
       await reportsService.shareDailyPulse();
       await Share.share({ message: summaryText });
     } catch {
-      toast.info('Digest ready to share.');
+      toast.error('Share Failed', 'Could not open the share sheet. Try again.');
     }
   };
 
@@ -161,16 +161,11 @@ export default function DailyReportScreen() {
             Daily Operations Digest
           </Text>
           <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
-            Live Workforce Snapshot
+            Workforce Snapshot
           </Text>
         </View>
 
         <View style={styles.headerRightActions}>
-          <View style={styles.liveBadge}>
-            <View style={[styles.pulseDot, { backgroundColor: '#10B981' }]} />
-            <Text style={[styles.liveText, { color: '#059669' }]}>Live</Text>
-          </View>
-
           <TouchableOpacity
             onPress={handleShare}
             style={[styles.headerShareBtn, { backgroundColor: t.colors.surfaceSunken }]}
@@ -252,7 +247,7 @@ export default function DailyReportScreen() {
           <View style={styles.loadingWrap}>
             <ActivityIndicator size="small" color={t.colors.brandPrimary} />
             <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-              Loading live snapshot...
+              Loading snapshot...
             </Text>
           </View>
         ) : (
@@ -393,7 +388,7 @@ export default function DailyReportScreen() {
               </TouchableOpacity>
             </View>
 
-            {/* 4. Live Team Attendance Roster */}
+            {/* 4. Team Attendance Roster */}
             <View style={styles.rosterSection}>
               <View style={styles.sectionHeaderRow}>
                 <Text style={[styles.sectionTitle, { color: t.colors.textPrimary }]}>

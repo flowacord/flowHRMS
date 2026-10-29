@@ -75,7 +75,7 @@ export default function ConsentScreen() {
       const res = await featureService.recordConsent({ choices });
 
       if (res.ok || res.success) {
-        toast.success('Consent On Record', 'Your DPDP affirmations are securely stored in the audit registry.');
+        toast.success('Consent On Record', 'Your consent has been recorded.');
         setStanding({ accepted: true, consent: res.consent, notices: [] });
         setTimeout(() => {
           router.back();
