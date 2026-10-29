@@ -240,7 +240,7 @@ export async function GET(req: NextRequest) {
           id: r.id,
           employeeName: r.membership?.user?.displayName || "Employee",
           employeeCode: r.membership?.employeeCode || "N/A",
-          branch: r.membership?.branch?.name || "Main Branch",
+          branch: r.membership?.branch?.name || "",
           category,
           type: r.type === "FULL_DAY" ? "Full Day" : r.type === "HALF_DAY" ? "Half Day" : "Emergency",
           startDate: startStr,

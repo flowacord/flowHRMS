@@ -29,47 +29,14 @@ interface MetricsGridProps {
  */
 export function MetricsGrid({
   title = "TODAY'S PULSE",
-  subtitle = 'Jaipur Hub',
+  subtitle,
   metrics,
 }: MetricsGridProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
 
-  const defaultMetrics: PulseMetricItem[] = [
-    {
-      title: 'Present Today',
-      value: '142',
-      total: '/ 160',
-      progress: 88.7,
-      footerText: '88.7% On Floor',
-    },
-    {
-      title: 'Assigned Tasks',
-      value: '28',
-      total: 'in cluster',
-      badgeText: '3 pending',
-      badgeVariant: 'indigo',
-      footerText: '3 yours today (1 pending)',
-    },
-    {
-      title: 'Leave Balance',
-      value: '6',
-      total: 'days',
-      badgeText: 'Paid',
-      badgeVariant: 'success',
-      actionText: 'Apply Leave →',
-    },
-    {
-      title: 'Payroll Cut-off',
-      value: '6',
-      total: 'days left',
-      badgeText: 'Cycle 30',
-      badgeVariant: 'indigo',
-      footerText: 'Logs locked on 30th',
-    },
-  ];
-
-  const items = metrics || defaultMetrics;
+  // No sample figures: an empty grid when the screen passes no metrics.
+  const items = metrics || [];
 
   return (
     <View style={styles.container}>

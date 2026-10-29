@@ -242,7 +242,7 @@ export default function DesignationsScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            {(user?.tenant?.name || 'WORKFORCE').toUpperCase()} • ROLES & HIERARCHY
+            {user?.tenant?.name ? `${user.tenant.name.toUpperCase()} • ` : ''}ROLES & HIERARCHY
           </Text>
           <View style={styles.titleRow}>
             <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>

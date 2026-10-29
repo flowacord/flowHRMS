@@ -52,7 +52,6 @@ export interface PayslipItem {
   netPayable: number;
   status: string;
   disbursedOn: string;
-  paymentMode: string;
   pdfUrl?: string;
   attendance?: {
     calendarDays: number;
@@ -108,21 +107,23 @@ export default function PayslipsScreen() {
   }, [fetchPayslips]);
 
   const generatePayslipHtml = (slip: PayslipItem): string => {
-    const company = slip.companyName || user?.tenant?.name || 'FLOWHRMS INC.';
-    const empName = slip.employeeName || user?.name || 'Employee';
-    const empCode = slip.employeeCode || user?.employeeCode || 'EMP-001';
+    const company = slip.companyName || user?.tenant?.name || '';
+    const empName = slip.employeeName || user?.name || '—';
+    const empCode = slip.employeeCode || user?.employeeCode || '—';
+    // The server marks an approved payroll run "DISBURSED"; FlowHRMS makes no payments itself.
+    const statusLabel = slip.status === 'DISBURSED' ? 'APPROVED' : slip.status || '—';
+    const noBreakdownRow = `
+        <tr>
+          <td colspan="2" style="padding: 9px 14px; border-bottom: 1px solid #E2E8F0; font-size: 12px; color: #64748B;">Breakdown not available</td>
+        </tr>
+      `;
     const gross = Math.round(slip.grossEarnings).toLocaleString('en-IN');
     const deductions = Math.round(slip.totalDeductions).toLocaleString('en-IN');
     const net = Math.round(slip.netPayable).toLocaleString('en-IN');
 
-    const earningsRows = (slip.earnings && slip.earnings.length > 0
+    // Only the lines the server sent; never an estimated split of the total.
+    const earningsRows = (slip.earnings && slip.earnings.length > 0)
       ? slip.earnings
-      : [
-          { name: 'Basic Salary', amount: Math.round(slip.grossEarnings * 0.5) },
-          { name: 'House Rent Allowance (HRA)', amount: Math.round(slip.grossEarnings * 0.3) },
-          { name: 'Special Allowance', amount: Math.round(slip.grossEarnings * 0.2) },
-        ]
-    )
       .map(
         (e) => `
         <tr>
@@ -131,16 +132,11 @@ export default function PayslipsScreen() {
         </tr>
       `
       )
-      .join('');
+      .join('')
+      : noBreakdownRow;
 
-    const deductionRows = (slip.deductions && slip.deductions.length > 0
+    const deductionRows = (slip.deductions && slip.deductions.length > 0)
       ? slip.deductions
-      : [
-          { name: 'Provident Fund (EPF)', amount: Math.round(slip.totalDeductions * 0.6) },
-          { name: 'Professional Tax (PT)', amount: Math.round(slip.totalDeductions * 0.1) },
-          { name: 'TDS / Income Tax', amount: Math.round(slip.totalDeductions * 0.3) },
-        ]
-    )
       .map(
         (d) => `
         <tr>
@@ -149,16 +145,21 @@ export default function PayslipsScreen() {
         </tr>
       `
       )
-      .join('');
+      .join('')
+      : noBreakdownRow;
 
-    const att = slip.attendance || {
-      calendarDays: 30,
-      workingDays: 22,
-      presentDays: 22,
-      paidLeaveDays: 0,
-      unpaidDays: 0,
-      payableDays: 22,
-    };
+    // Attendance strip only when the server sent the figures
+    const att = slip.attendance;
+    const attBar = att
+      ? `
+      <div class="att-bar">
+        <span>Calendar: ${att.calendarDays}d</span>
+        <span>Working: ${att.workingDays}d</span>
+        <span>Present: ${att.presentDays}d</span>
+        <span>Paid Leaves: ${att.paidLeaveDays || 0}d</span>
+        <span>Payable Days: ${att.payableDays}d</span>
+      </div>`
+      : '';
 
     return `
     <!DOCTYPE html>
@@ -193,7 +194,7 @@ export default function PayslipsScreen() {
       <div class="header-card">
         <div>
           <h1 class="company-title">${company.toUpperCase()}</h1>
-          <p class="slip-sub">Official Verified Salary Statement • Computer Generated</p>
+          <p class="slip-sub">Salary Statement • Computer Generated</p>
         </div>
         <div class="month-badge">${slip.month}</div>
       </div>
@@ -202,18 +203,10 @@ export default function PayslipsScreen() {
         <div class="info-item"><span class="info-label">Employee Name: </span><span class="info-val">${empName}</span></div>
         <div class="info-item"><span class="info-label">Employee ID: </span><span class="info-val">${empCode}</span></div>
         <div class="info-item"><span class="info-label">Pay Period: </span><span class="info-val">${slip.period}</span></div>
-        <div class="info-item"><span class="info-label">Disbursed On: </span><span class="info-val">${slip.disbursedOn || 'Verified'}</span></div>
-        <div class="info-item"><span class="info-label">Payment Mode: </span><span class="info-val">${slip.paymentMode || 'Direct Bank Transfer'}</span></div>
-        <div class="info-item"><span class="info-label">Status: </span><span class="info-val" style="color: #059669;">${slip.status || 'PROCESSED'}</span></div>
+        <div class="info-item"><span class="info-label">Approved On: </span><span class="info-val">${slip.disbursedOn || '—'}</span></div>
+        <div class="info-item"><span class="info-label">Status: </span><span class="info-val" style="color: #059669;">${statusLabel}</span></div>
       </div>
-
-      <div class="att-bar">
-        <span>Calendar: ${att.calendarDays}d</span>
-        <span>Working: ${att.workingDays}d</span>
-        <span>Present: ${att.presentDays}d</span>
-        <span>Paid Leaves: ${att.paidLeaveDays || 0}d</span>
-        <span>Payable Days: ${att.payableDays}d</span>
-      </div>
+${attBar}
 
       <div class="tables-split">
         <div>
@@ -250,14 +243,13 @@ export default function PayslipsScreen() {
       <div class="net-banner">
         <div>
           <div class="net-label">Net In-Hand Salary</div>
-          <div style="font-size: 11px; color: #94A3B8; margin-top: 2px;">Transferred directly to registered bank account</div>
         </div>
         <div class="net-val">₹${net}</div>
       </div>
 
       <div class="footer-seal">
-        This is a digitally verified statement issued under FlowHRMS Constitution §6. SHA-256 seal verified.<br/>
-        No physical signature required. For any payroll inquiries, contact your company HR department.
+        Generated by FlowHRMS from the payroll your company approved.<br/>
+        For any payroll inquiries, contact your company HR department.
       </div>
     </body>
     </html>
@@ -270,7 +262,7 @@ export default function PayslipsScreen() {
       await Print.printAsync({ html });
       toast.success(
         'Payslip Ready',
-        `Official salary statement for ${slip.month} opened in print / save PDF dialog.`
+        `Payslip for ${slip.month} opened in the print / save as PDF dialog.`
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
@@ -282,11 +274,11 @@ export default function PayslipsScreen() {
         const textStatement = `
 FLOWHRMS SALARY STATEMENT
 Month: ${slip.month}
-Employee: ${slip.employeeName || user?.name || 'Employee'}
+Employee: ${slip.employeeName || user?.name || '—'}
 Gross Earnings: INR ${Math.round(slip.grossEarnings)}
 Total Deductions: INR ${Math.round(slip.totalDeductions)}
 Net In-Hand: INR ${Math.round(slip.netPayable)}
-Status: ${slip.status}
+Status: ${slip.status === 'DISBURSED' ? 'APPROVED' : slip.status || '—'}
         `.trim();
         await deliverFileToDevice({
           filename: `Payslip_${slip.month.replace(/\s+/g, '_')}.txt`,
@@ -331,7 +323,7 @@ Status: ${slip.status}
             Payslips
           </Text>
           <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
-            Official monthly salary statements
+            Monthly salary statements
           </Text>
         </View>
 
@@ -426,7 +418,7 @@ Status: ${slip.status}
                 onPress={() =>
                   toast.info(
                     'Understanding Payslips',
-                    'FlowHRMS enforces mathematical traceability. Every rupee traces to approved punches, approved leaves, and your company salary structure.'
+                    'Payslips are worked out from approved attendance, approved leave and your company salary structure, once your company approves the month\'s payroll.'
                   )
                 }
               >
@@ -454,7 +446,8 @@ Status: ${slip.status}
                   <StatusChip
                     status={{
                       key: 'disbursed',
-                      label: slip.status === 'DISBURSED' ? 'Disbursed' : 'Approved',
+                      // "DISBURSED" from the server means the payroll run was approved
+                      label: 'Approved',
                       tone: 'success',
                     }}
                     size="sm"
@@ -562,7 +555,7 @@ Status: ${slip.status}
                   {selectedSlip?.month} Payslip
                 </Text>
                 <Text style={[t.typography.caption, { color: t.colors.textSecondary }]}>
-                  {selectedSlip?.companyName || 'FlowHRMS'} • {selectedSlip?.employeeName}
+                  {[selectedSlip?.companyName, selectedSlip?.employeeName].filter(Boolean).join(' • ')}
                 </Text>
               </View>
               <TouchableOpacity
@@ -577,13 +570,13 @@ Status: ${slip.status}
               {/* Net Pay Callout */}
               <View style={[styles.modalCallout, { backgroundColor: t.colors.brandPrimarySubtle }]}>
                 <Text style={[styles.modalCalloutLabel, { color: t.colors.brandPrimary }]}>
-                  NET SALARY DISBURSED
+                  NET PAY
                 </Text>
                 <Text style={[styles.modalCalloutVal, { color: t.colors.brandPrimary }]}>
                   ₹{Math.round(selectedSlip?.netPayable ?? 0).toLocaleString('en-IN')}
                 </Text>
                 <Text style={[t.typography.caption, { color: t.colors.brandPrimary, opacity: 0.8, marginTop: 4 }]}>
-                  Direct Bank Transfer • Verified by Accountant
+                  From the approved payroll for {selectedSlip?.month}
                 </Text>
               </View>
 
@@ -658,7 +651,7 @@ Status: ${slip.status}
               {selectedSlip?.deductions && selectedSlip.deductions.length > 0 && (
                 <View style={styles.modalSection}>
                   <Text style={[styles.sectionTitle, { color: t.colors.textPrimary }]}>
-                    Statutory Deductions
+                    Deductions
                   </Text>
                   <View style={[styles.detailTable, { backgroundColor: t.colors.surfaceSunken }]}>
                     {selectedSlip.deductions.map((d, idx) => (

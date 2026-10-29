@@ -107,11 +107,10 @@ export async function GET(req: NextRequest) {
           totalDeductions: Number(line.deductionTotal),
           adjustmentTotal: Number(line.adjustmentTotal),
           netPayable: Number(line.net),
-          status: line.run.status === "APPROVED" ? "DISBURSED" : "CALCULATED",
+          status: line.run.status === "APPROVED" ? "APPROVED" : "CALCULATED",
           disbursedOn: line.run.approvedAt
             ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
             : "Pending Approval",
-          paymentMode: "Direct Bank Transfer",
           pdfUrl: `/api/v1/payslips/download?id=${line.id}`,
           attendance: {
             calendarDays: line.calendarDays,
@@ -175,11 +174,10 @@ export async function GET(req: NextRequest) {
         totalDeductions: Number(line.deductionTotal),
         adjustmentTotal: Number(line.adjustmentTotal),
         netPayable: Number(line.net),
-        status: "DISBURSED",
+        status: "APPROVED",
         disbursedOn: line.run.approvedAt
           ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
           : "—",
-        paymentMode: "Direct Bank Transfer",
         pdfUrl: `/api/v1/payslips/download?id=${line.id}`,
         attendance: {
           calendarDays: line.calendarDays,

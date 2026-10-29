@@ -54,7 +54,7 @@ export default function EmployeesScreen() {
   const [formEmail, setFormEmail] = useState('');
   const [formPhone, setFormPhone] = useState('');
   const [formDesignation, setFormDesignation] = useState('');
-  const [formDepartment, setFormDepartment] = useState('Operations');
+  const [formDepartment, setFormDepartment] = useState('');
   const [formRole, setFormRole] = useState<'Employee' | 'Admin'>('Employee');
 
   const loadEmployees = useCallback(async (isRefresh = false) => {
@@ -98,15 +98,16 @@ export default function EmployeesScreen() {
         name: formName.trim(),
         email: formEmail.trim().toLowerCase(),
         phone: formPhone.trim(),
-        designation: formDesignation.trim() || 'Field Specialist',
-        department: formDepartment.trim() || 'Operations',
+        // Left out when blank: the server then applies no designation / department
+        designation: formDesignation.trim() || undefined,
+        department: formDepartment.trim() || undefined,
         role: formRole,
       });
 
       if (res.success) {
         toast.success(
           'Employee Added',
-          `${formName} added to directory. Login invitation generated.`
+          res.message || `${formName} added to directory.`
         );
         setIsAddModalOpen(false);
         setFormName('');
@@ -123,14 +124,6 @@ export default function EmployeesScreen() {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleShareInvite = () => {
-    const slug = user?.tenant?.code?.toLowerCase() || 'demo';
-    toast.success(
-      'Invite Link Copied',
-      `Joining link copied: https://flowhrms.in/join/${slug}`
-    );
   };
 
   const filteredEmployees = employees.filter((emp) => {
@@ -167,7 +160,7 @@ export default function EmployeesScreen() {
               Employees
             </Text>
             <Text style={[styles.subheading, { color: t.colors.textSecondary }]}>
-              Live organization directory & presence
+              Organization directory & attendance
             </Text>
           </View>
 
@@ -240,7 +233,7 @@ export default function EmployeesScreen() {
             )}
           </View>
           <Text style={[styles.searchHelp, { color: t.colors.textTertiary }]}>
-            Live match against registered workforce.
+            Searches the loaded employee list.
           </Text>
 
           {/* Filter Checkbox */}
@@ -330,15 +323,15 @@ export default function EmployeesScreen() {
             Need to onboard more staff?
           </Text>
           <Text style={[styles.inviteDesc, { color: t.colors.textSecondary }]}>
-            Share an invite link or invite staff directly from this screen.
+            Add staff from this screen. Each person is invited by email.
           </Text>
           <TouchableOpacity
             style={styles.shareLinkRow}
             activeOpacity={0.7}
-            onPress={handleShareInvite}
+            onPress={() => setIsAddModalOpen(true)}
           >
             <Text style={[styles.shareLinkText, { color: t.colors.brandPrimary }]}>
-              Share company invite link
+              Add a team member
             </Text>
             <ChevronRight size={14} color={t.colors.brandPrimary} />
           </TouchableOpacity>

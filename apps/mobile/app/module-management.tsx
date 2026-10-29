@@ -109,8 +109,8 @@ export default function ModuleManagementScreen() {
 
   // Dynamic tenant eyebrow branding
   const companyEyebrow = useMemo(() => {
-    const raw = user?.tenant?.name || 'ORGANISATION';
-    return `${raw.trim().toUpperCase()} • MODULES & EXTENSIONS`;
+    const raw = (user?.tenant?.name || '').trim();
+    return raw ? `${raw.toUpperCase()} • MODULES & EXTENSIONS` : 'MODULES & EXTENSIONS';
   }, [user?.tenant?.name]);
 
   /**
@@ -504,12 +504,11 @@ export default function ModuleManagementScreen() {
             </View>
             <View style={styles.infoContent}>
               <Text style={[styles.infoTitle, { color: t.colors.textPrimary }]}>
-                Live Governance & Availability
+                How turning modules off works
               </Text>
               <Text style={[styles.infoDesc, { color: t.colors.textSecondary }]}>
-                Modules disabled here are instantaneously hidden from team navigation, mobile menus,
-                and scheduled background processes. Historical business data remains safely stored
-                and is never deleted.
+                Modules turned off here are hidden from your team's menus the next time their app
+                loads. Records already saved are kept and are not deleted.
               </Text>
             </View>
           </View>

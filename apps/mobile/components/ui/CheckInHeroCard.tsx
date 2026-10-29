@@ -21,18 +21,18 @@ interface CheckInHeroCardProps {
 /**
  * Check-In Hero Card
  * From Stitch "FlowHRMS - Mobile Home Screen" (§hero-checkin-card).
- * Features shift pill, vernacular greeting ("Namaste, Ramesh"), geofence-verified check-in status,
+ * Features shift pill, vernacular greeting ("Namaste, Ramesh"), check-in status,
  * and quick field operational controls.
  */
 export function CheckInHeroCard({
-  shiftName = 'SHIFT A',
-  shiftHours = '09:00 - 18:00',
-  employeeName = 'Employee',
-  locationName = 'Office',
-  avatarInitials = 'EM',
+  shiftName = '',
+  shiftHours = '',
+  employeeName = '',
+  locationName = '',
+  avatarInitials = '',
   avatarUrl,
-  isCheckedIn = true,
-  checkInTime = '09:12 AM',
+  isCheckedIn = false,
+  checkInTime = '',
   onCheckOut,
   onCheckIn,
   onLogFieldVisit,
@@ -53,40 +53,48 @@ export function CheckInHeroCard({
       {/* Top row: Shift, Greeting, Location & Avatar */}
       <View style={styles.topRow}>
         <View style={styles.infoCol}>
-          <View style={styles.shiftTagRow}>
-            <View
-              style={[
-                styles.shiftPill,
-                { backgroundColor: t.colors.brandPrimarySubtle },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.shiftPillText,
-                  { color: t.colors.brandPrimary },
-                ]}
-              >
-                {shiftName}
-              </Text>
+          {shiftName || shiftHours ? (
+            <View style={styles.shiftTagRow}>
+              {shiftName ? (
+                <View
+                  style={[
+                    styles.shiftPill,
+                    { backgroundColor: t.colors.brandPrimarySubtle },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.shiftPillText,
+                      { color: t.colors.brandPrimary },
+                    ]}
+                  >
+                    {shiftName}
+                  </Text>
+                </View>
+              ) : null}
+              {shiftHours ? (
+                <Text style={[styles.shiftHoursText, { color: t.colors.textSecondary }]}>
+                  {shiftHours}
+                </Text>
+              ) : null}
             </View>
-            <Text style={[styles.shiftHoursText, { color: t.colors.textSecondary }]}>
-              {shiftHours}
-            </Text>
-          </View>
+          ) : null}
 
           <Text style={[styles.greetingText, { color: t.colors.brandNavy }]}>
             Namaste, {employeeName}
           </Text>
 
-          <View style={styles.locationRow}>
-            <MapPin size={13} color={t.colors.textTertiary} />
-            <Text
-              style={[styles.locationText, { color: t.colors.textSecondary }]}
-              numberOfLines={1}
-            >
-              {locationName}
-            </Text>
-          </View>
+          {locationName ? (
+            <View style={styles.locationRow}>
+              <MapPin size={13} color={t.colors.textTertiary} />
+              <Text
+                style={[styles.locationText, { color: t.colors.textSecondary }]}
+                numberOfLines={1}
+              >
+                {locationName}
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {/* Avatar Photo or Initials Bubble */}
@@ -110,7 +118,7 @@ export function CheckInHeroCard({
         </View>
       </View>
 
-      {/* Verified Status Banner */}
+      {/* Check-in Status Banner */}
       {isCheckedIn ? (
         <View
           style={[
@@ -127,7 +135,7 @@ export function CheckInHeroCard({
               <View style={styles.verifiedRow}>
                 <View style={styles.verifiedDot} />
                 <Text style={styles.verifiedText}>
-                  Location geo-fenced & matched
+                  Location recorded at check-in
                 </Text>
               </View>
             </View>
@@ -153,7 +161,7 @@ export function CheckInHeroCard({
             <View>
               <Text style={styles.statusTitle}>Tap to Punch In</Text>
               <Text style={styles.verifiedText}>
-                GPS Geo-fence ready for verification
+                Your location is read when you tap
               </Text>
             </View>
           </View>

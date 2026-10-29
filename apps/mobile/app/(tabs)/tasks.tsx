@@ -157,7 +157,7 @@ export default function TasksScreen() {
     try {
       const res = await tasksService.updateTaskStatus(task.id, 'in_progress');
       if (res.ok && res.success) {
-        toast.info('Task Started', `Execution timer started for "${task.title}".`);
+        toast.info('Task Started', `"${task.title}" marked as in progress.`);
         await loadTasksData();
       } else {
         toast.error('Update Failed', res.error || 'Could not update task status.');
@@ -172,7 +172,7 @@ export default function TasksScreen() {
     try {
       const res = await tasksService.updateTaskStatus(task.id, 'completed', 'Approved by Manager');
       if (res.ok && res.success) {
-        toast.success('Task Approved', `Task "${task.title}" verified and marked completed.`);
+        toast.success('Task Approved', `Task "${task.title}" approved and marked completed.`);
         await loadTasksData();
       } else {
         toast.error('Approval Failed', res.error || 'Could not approve task.');
@@ -264,7 +264,7 @@ export default function TasksScreen() {
     try {
       let uploadedPhotoUrl = '';
       if (capturedPhotoUri) {
-        toast.info('Uploading Evidence', 'Syncing photo proof to Cloudinary...');
+        toast.info('Uploading Photo', 'Uploading your photo proof...');
         const cloudRes = await uploadToCloudinary({
           uri: capturedPhotoUri,
           base64: capturedPhotoBase64,
@@ -306,7 +306,9 @@ export default function TasksScreen() {
         setActiveFilter('in_review');
         toast.success(
           'Proof Submitted',
-          'Your work and photo evidence have been uploaded to Cloudinary and routed to your manager.'
+          uploadedPhotoUrl
+            ? 'Your note and photo were sent to your manager for review.'
+            : 'Your note was sent to your manager for review.'
         );
         await loadTasksData();
       } else {
@@ -341,7 +343,7 @@ export default function TasksScreen() {
         setCreateSheetOpen(false);
         setNewTitle('');
         setNewDescription('');
-        toast.success('Task Created in Database', 'New field task committed to PostgreSQL.');
+        toast.success('Task Created', 'The task has been assigned.');
         await loadTasksData();
       } else {
         toast.error('Creation Failed', res.error || 'Could not create task.');
@@ -394,7 +396,7 @@ export default function TasksScreen() {
           <Text style={[styles.subheading, { color: t.colors.textSecondary }]} numberOfLines={2}>
             {isAdmin
               ? 'Assign & monitor field operations across your team'
-              : 'Live tasks assigned by your manager'}
+              : 'Tasks assigned by your manager'}
           </Text>
         </View>
 
@@ -519,7 +521,7 @@ export default function TasksScreen() {
                   <View style={styles.timeTag}>
                     <Clock size={12} color={t.colors.textTertiary} />
                     <Text style={[styles.timeText, { color: t.colors.textSecondary }]}>
-                      {task.dueDate || task.dueTime || 'Today'}
+                      {task.dueDate || task.dueTime || 'No due date'}
                     </Text>
                   </View>
                 </View>
@@ -547,8 +549,8 @@ export default function TasksScreen() {
                     <User size={12} color={t.colors.textTertiary} />
                     <Text style={[styles.metaText, { color: t.colors.textSecondary }]}>
                       {isAdmin
-                        ? `Assigned to: ${task.assignedTo || 'Team Member'}`
-                        : `Assigned by: ${task.assignedBy || 'Manager'}`}
+                        ? `Assigned to: ${task.assignedTo || '—'}`
+                        : `Assigned by: ${task.assignedBy || '—'}`}
                     </Text>
                   </View>
                 </View>
@@ -635,14 +637,14 @@ export default function TasksScreen() {
                       <View style={[styles.statusBanner, { backgroundColor: t.colors.status.warning.bg }]}>
                         <Clock3 size={12} color={t.colors.status.warning.text} />
                         <Text style={[styles.statusBannerText, { color: t.colors.status.warning.text }]}>
-                          In execution by {task.assignedTo || 'Employee'}
+                          In execution by {task.assignedTo || '—'}
                         </Text>
                       </View>
                     ) : isPending ? (
                       <View style={[styles.statusBanner, { backgroundColor: t.colors.surfaceSunken }]}>
                         <Clock3 size={12} color={t.colors.textSecondary} />
                         <Text style={[styles.statusBannerText, { color: t.colors.textSecondary }]}>
-                          Assigned to {task.assignedTo || 'Employee'} · Awaiting start
+                          Assigned to {task.assignedTo || '—'} · Awaiting start
                         </Text>
                       </View>
                     ) : (
@@ -650,7 +652,7 @@ export default function TasksScreen() {
                         <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
                           <CheckCircle size={12} color={t.colors.status.success.text} />
                           <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
-                            Verified & Completed
+                            Completed
                           </Text>
                         </View>
                         {photoUrl && (
@@ -663,7 +665,7 @@ export default function TasksScreen() {
                             onPress={() => setPreviewPhotoUrl(photoUrl)}
                           >
                             <Eye size={13} color={t.colors.brandPrimary} />
-                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Verified Proof</Text>
+                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Proof</Text>
                           </TouchableOpacity>
                         )}
                       </View>
@@ -715,7 +717,7 @@ export default function TasksScreen() {
                         <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
                           <CheckCircle size={12} color={t.colors.status.success.text} />
                           <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
-                            Verified & Completed
+                            Completed
                           </Text>
                         </View>
                         {photoUrl && (
@@ -728,7 +730,7 @@ export default function TasksScreen() {
                             onPress={() => setPreviewPhotoUrl(photoUrl)}
                           >
                             <Eye size={13} color={t.colors.brandPrimary} />
-                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Verified Proof</Text>
+                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Proof</Text>
                           </TouchableOpacity>
                         )}
                       </View>
@@ -784,7 +786,7 @@ export default function TasksScreen() {
           </Text>
           <Text style={[t.typography.caption, { color: t.colors.textSecondary, marginTop: 2, marginBottom: 14 }]}>
             {selectedTask?.proofRequirement === 'PHOTO'
-              ? 'Please attach observation note and photo verification before submitting for review.'
+              ? 'Please add a note and a photo before submitting for review.'
               : 'Record your completion notes for manager review.'}
           </Text>
 
@@ -833,7 +835,7 @@ export default function TasksScreen() {
                     </View>
                   ) : (
                     <Text style={{ fontSize: 11, color: t.colors.textSecondary }}>
-                      Timestamp locked
+                      Ready to submit
                     </Text>
                   )}
 
@@ -900,7 +902,7 @@ export default function TasksScreen() {
                     Snap with Camera
                   </Text>
                   <Text style={[styles.proofPickerBtnSub, { color: t.colors.textSecondary }]}>
-                    Captures a live photo
+                    Take a new photo
                   </Text>
                 </TouchableOpacity>
 
@@ -1039,7 +1041,7 @@ export default function TasksScreen() {
                 {employeesList.length === 0 ? (
                   <View style={styles.dropdownEmpty}>
                     <Text style={{ color: t.colors.textSecondary, fontSize: 12 }}>
-                      Loading real employees from backend...
+                      Loading employees...
                     </Text>
                   </View>
                 ) : (
@@ -1336,7 +1338,7 @@ export default function TasksScreen() {
                   ]}
                 >
                   {isCompleted
-                    ? 'Verified & Approved by Manager'
+                    ? 'Completed'
                     : isInReview
                     ? 'Work Evidence Submitted · Awaiting Approval'
                     : isInProgress
@@ -1355,7 +1357,7 @@ export default function TasksScreen() {
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Assigned By</Text>
                       <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
-                        {detailTask.assignedBy || 'Manager'}
+                        {detailTask.assignedBy || '—'}
                       </Text>
                     </View>
                   </View>
@@ -1365,7 +1367,7 @@ export default function TasksScreen() {
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Assigned To</Text>
                       <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
-                        {detailTask.assignedTo || 'Team Member'}
+                        {detailTask.assignedTo || '—'}
                       </Text>
                     </View>
                   </View>
@@ -1379,7 +1381,7 @@ export default function TasksScreen() {
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Work Location</Text>
                       <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
-                        {detailTask.location || 'Main Workplace'}
+                        {detailTask.location || 'Not set'}
                       </Text>
                     </View>
                   </View>
@@ -1389,7 +1391,9 @@ export default function TasksScreen() {
                     <View style={{ flex: 1 }}>
                       <Text style={[styles.detailItemLabel, { color: t.colors.textTertiary }]}>Due Deadline</Text>
                       <Text style={[styles.detailItemVal, { color: t.colors.textPrimary }]}>
-                        {detailTask.dueDate ? `${detailTask.dueDate} · ${detailTask.dueTime || '5:00 PM'}` : 'Today'}
+                        {detailTask.dueDate
+                          ? [detailTask.dueDate, detailTask.dueTime].filter(Boolean).join(' · ')
+                          : detailTask.dueTime || 'No due date'}
                       </Text>
                     </View>
                   </View>
@@ -1447,7 +1451,7 @@ export default function TasksScreen() {
                     <View style={[styles.geoPill, { marginTop: 10, alignSelf: 'stretch' }]}>
                       <MapPin size={12} color={t.colors.brandPrimary} />
                       <Text style={[styles.geoPillText, { color: t.colors.brandNavy }]}>
-                        Verified GPS: {gpsMatch[1]}°N, {gpsMatch[2]}°E
+                        Location in note: {gpsMatch[1]}°N, {gpsMatch[2]}°E
                       </Text>
                     </View>
                   )}

@@ -239,7 +239,7 @@ export default function AttendanceScreen() {
       if (res.success) {
         toast.success(
           action === 'check-in' ? 'Check-in Recorded' : 'Check-out Recorded',
-          'Staff attendance updated in database.'
+          'Staff attendance updated.'
         );
         await loadAttendance();
       } else {
@@ -287,11 +287,11 @@ export default function AttendanceScreen() {
     hour12: true,
   });
 
-  // Clean branch name without any "placeholder" artifact
-  const branchName = (todayData?.branch?.name || 'Main Branch')
+  // Clean branch name without any "placeholder" artifact; empty when none is assigned
+  const branchName = (todayData?.branch?.name || '')
     .replace(/\(placeholder\)/gi, '')
     .replace(/placeholder/gi, '')
-    .trim() || 'Main Branch';
+    .trim();
 
   if (loading && !todayData) {
     return (
@@ -401,16 +401,20 @@ export default function AttendanceScreen() {
                 <View style={styles.chipPill}>
                   <Briefcase size={12} color={t.colors.brandPrimary} />
                   <Text style={[styles.chipText, { color: t.colors.textPrimary }]}>
-                    {todayData?.shift?.start || '09:30 AM'} - {todayData?.shift?.end || '06:30 PM'}
+                    {todayData?.shift?.start && todayData?.shift?.end
+                      ? `${todayData.shift.start} - ${todayData.shift.end}`
+                      : 'Shift not set'}
                   </Text>
                 </View>
 
-                <View style={styles.chipPill}>
-                  <MapPin size={12} color={t.colors.textSecondary} />
-                  <Text style={[styles.chipText, { color: t.colors.textSecondary }]} numberOfLines={1}>
-                    {branchName}
-                  </Text>
-                </View>
+                {branchName ? (
+                  <View style={styles.chipPill}>
+                    <MapPin size={12} color={t.colors.textSecondary} />
+                    <Text style={[styles.chipText, { color: t.colors.textSecondary }]} numberOfLines={1}>
+                      {branchName}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
               {/* Digital Clock */}
@@ -479,7 +483,7 @@ export default function AttendanceScreen() {
                     <>
                       <ShieldCheck size={14} color="#059669" />
                       <Text style={[styles.locationStatusText, { color: '#065F46' }]}>
-                        GPS Verified (±{Math.round(gpsPosition.accuracy || 0)}m)
+                        Location found (±{Math.round(gpsPosition.accuracy || 0)}m)
                       </Text>
                     </>
                   ) : gpsLoading ? (
@@ -493,7 +497,7 @@ export default function AttendanceScreen() {
                     <>
                       <MapPin size={14} color={t.colors.textTertiary} />
                       <Text style={[styles.locationStatusText, { color: t.colors.textSecondary }]}>
-                        GPS Ready
+                        {gpsError ? 'Location unavailable' : 'Location is read when you punch'}
                       </Text>
                     </>
                   )}
@@ -527,7 +531,8 @@ export default function AttendanceScreen() {
                   ]}
                 >
                   {todayData.punches.map((p, idx) => {
-                    const isOutside = p.outcome === 'OUTSIDE';
+                    // Anything the server did not place inside the workplace area shows amber
+                    const isOutside = p.outcome !== 'INSIDE';
                     const durationStr =
                       p.durationMinutes > 0
                         ? `${Math.floor(p.durationMinutes / 60)}h ${p.durationMinutes % 60}m`
@@ -569,7 +574,13 @@ export default function AttendanceScreen() {
                               isOutside ? { color: '#92400E' } : { color: '#03543F' },
                             ]}
                           >
-                            {isOutside ? 'Field Site' : 'Office'}
+                            {p.outcome === 'INSIDE'
+                              ? 'In area'
+                              : p.outcome === 'OUTSIDE'
+                              ? 'Outside area'
+                              : p.outcome === 'UNCONFIRMED'
+                              ? 'Needs review'
+                              : 'No location'}
                           </Text>
                         </View>
                       </View>
@@ -671,7 +682,7 @@ export default function AttendanceScreen() {
             <View style={styles.headerRow}>
               <View>
                 <Text style={[styles.subGreeting, { color: t.colors.textSecondary }]}>
-                  Live Team Overview
+                  Team Overview
                 </Text>
                 <Text style={[styles.heading, { color: t.colors.brandNavy }]}>
                   Team Attendance

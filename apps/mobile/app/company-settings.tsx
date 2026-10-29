@@ -85,8 +85,8 @@ export default function CompanySettingsScreen() {
   const [showAnimation, setShowAnimation] = useState(false);
 
   // Metadata / Stats
-  const [slug, setSlug] = useState('company');
-  const [plan, setPlan] = useState('INTERNAL');
+  const [slug, setSlug] = useState('');
+  const [plan, setPlan] = useState('');
   const [peopleCount, setPeopleCount] = useState(0);
   const [locationCount, setLocationCount] = useState(0);
   const [deptCount, setDeptCount] = useState(0);
@@ -112,8 +112,8 @@ export default function CompanySettingsScreen() {
         setIndustry(data.industry || 'General Enterprise');
         setTimezone(data.timezone || 'Asia/Kolkata');
         setShowAnimation(Boolean(data.splashAnimationEnabled));
-        setSlug(data.slug || 'company');
-        setPlan(data.plan || 'INTERNAL');
+        setSlug(data.slug || '');
+        setPlan(data.plan || '');
         setPeopleCount(data.peopleCount ?? 0);
         setLocationCount(data.locationCount ?? 0);
         setDeptCount(data.deptCount ?? 0);
@@ -157,7 +157,7 @@ export default function CompanySettingsScreen() {
         updateTenantName(brandName.trim());
         toast.success(
           'Settings Saved',
-          'Company profile and statutory details successfully updated.'
+          'Company profile and registration details saved.'
         );
       } else {
         toast.error('Save Failed', res.error || 'Failed to update company settings.');
@@ -203,7 +203,10 @@ export default function CompanySettingsScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            {(brandName || user?.tenant?.name || 'ORGANISATION').toUpperCase()} • SETTINGS
+            {brandName || user?.tenant?.name
+              ? `${(brandName || user?.tenant?.name || '').toUpperCase()} • `
+              : ''}
+            SETTINGS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Company Settings
@@ -267,7 +270,7 @@ export default function CompanySettingsScreen() {
                 ]}
               >
                 <Text style={[styles.heroAvatarText, { color: t.colors.brandPrimary }]}>
-                  {getInitials(brandName || 'Demo')}
+                  {getInitials(brandName)}
                 </Text>
               </View>
 
@@ -277,34 +280,38 @@ export default function CompanySettingsScreen() {
                     style={[styles.heroName, { color: t.colors.textPrimary }]}
                     numberOfLines={1}
                   >
-                    {brandName || 'FlowHRMS Workspace'}
+                    {brandName || '—'}
                   </Text>
-                  <View
-                    style={[
-                      styles.planBadge,
-                      {
-                        backgroundColor:
-                          plan === 'PAID' ? '#DCFCE7' : t.colors.brandPrimarySubtle,
-                      },
-                    ]}
-                  >
-                    <Text
+                  {plan ? (
+                    <View
                       style={[
-                        styles.planBadgeText,
+                        styles.planBadge,
                         {
-                          color:
-                            plan === 'PAID' ? '#166534' : t.colors.brandPrimary,
+                          backgroundColor:
+                            plan === 'PAID' ? '#DCFCE7' : t.colors.brandPrimarySubtle,
                         },
                       ]}
                     >
-                      {plan}
-                    </Text>
-                  </View>
+                      <Text
+                        style={[
+                          styles.planBadgeText,
+                          {
+                            color:
+                              plan === 'PAID' ? '#166534' : t.colors.brandPrimary,
+                          },
+                        ]}
+                      >
+                        {plan}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
-                <Text style={[styles.heroSlug, { color: t.colors.textTertiary }]}>
-                  workspace: {slug}.flowhrms.internal
-                </Text>
+                {slug ? (
+                  <Text style={[styles.heroSlug, { color: t.colors.textTertiary }]}>
+                    Workspace code: {slug}
+                  </Text>
+                ) : null}
               </View>
             </View>
 
@@ -457,7 +464,7 @@ export default function CompanySettingsScreen() {
             </View>
           </Card>
 
-          {/* Section 2: Statutory & Registered Office */}
+          {/* Section 2: Registration & Registered Office */}
           <Card style={styles.cardSpacing}>
             <View style={styles.sectionHeader}>
               <View
@@ -470,10 +477,10 @@ export default function CompanySettingsScreen() {
               </View>
               <View style={styles.sectionHeaderText}>
                 <Text style={[styles.sectionTitle, { color: t.colors.textPrimary }]}>
-                  Statutory &amp; Registered Office
+                  Registration &amp; Registered Office
                 </Text>
                 <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
-                  Official details used on payslips, tax registers and compliance filings.
+                  Your company's registration number and registered address.
                 </Text>
               </View>
             </View>
@@ -677,7 +684,7 @@ export default function CompanySettingsScreen() {
                   onPress={() =>
                     Alert.alert(
                       'Company Logo',
-                      'To update the official logo, upload a PNG/JPG in the Web Admin Console (Settings > Branding) for auto-cropping and cloud sync.'
+                      'To change the logo, upload a PNG or JPG on the FlowHRMS website (Admin › Settings › Your logo and look), where you can crop it.'
                     )
                   }
                 >
@@ -790,7 +797,7 @@ export default function CompanySettingsScreen() {
                         { color: t.colors.textSecondary },
                       ]}
                     >
-                      Geofence bounds, grace periods &amp; shifts
+                      Workplace area, grace periods &amp; shifts
                     </Text>
                   </View>
                 </View>

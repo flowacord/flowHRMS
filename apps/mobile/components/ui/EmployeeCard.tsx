@@ -37,7 +37,7 @@ interface EmployeeCardProps {
 
 /**
  * Employee Card Component
- * Clean, tactile card showing avatar, role, live active pill, contact CTA, and location metadata.
+ * Clean, tactile card showing avatar, role, attendance pill, contact CTA, and location metadata.
  */
 export function EmployeeCard({
   employee,
@@ -251,7 +251,7 @@ export function EmployeeCard({
         <View style={styles.flagRow}>
           {employee.needsReview && (
             <View style={styles.reviewFlag}>
-              <Text style={styles.reviewFlagText}>Outside Geofence (Review)</Text>
+              <Text style={styles.reviewFlagText}>Needs review</Text>
             </View>
           )}
           {employee.isLate && (

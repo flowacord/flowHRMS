@@ -31,7 +31,8 @@ import { MetricsGrid, PulseMetricItem } from '@/components/ui/MetricsGrid';
 import { ActivityTimeline } from '@/components/ui/ActivityTimeline';
 import { ClusterCheckInFeed } from '@/components/ui/ClusterCheckInFeed';
 import { useToast } from '@/components/ui/Toast';
-import { attendanceService, dashboardService, leaveService } from '@/lib/api-service';
+import { attendanceService, dashboardService, leaveService, subscriptionService, type SubscriptionStatus } from '@/lib/api-service';
+import { PlanBanner } from '@/components/ui/PlanBanner';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition } from '@/lib/location';
 
@@ -39,7 +40,7 @@ import { getAccuratePosition } from '@/lib/location';
  * Revamped Role-Resolved Home Screen (Screen 4A & 4B)
  *
  * Clean, breathable, and abstracted:
- * - Admin Mode: Airy pulse metrics, active geofence exception alerts, 4 core quick actions, live audit timeline.
+ * - Admin Mode: Airy pulse metrics, workplace-area exception alerts, 4 core quick actions, recent activity timeline.
  * - Employee Mode: Focussed punch hero card, 4 essential daily utilities, field pulse metrics, today's schedule log.
  * - Fully wired to live PostgreSQL without dummy clutter.
  */
@@ -70,14 +71,19 @@ export default function RoleResolvedDashboardScreen() {
   const [dashboardData, setDashboardData] = useState<any>(null);
   const [todayAttendance, setTodayAttendance] = useState<any>(null);
   const [leaveData, setLeaveData] = useState<any>(null);
+  const [plan, setPlan] = useState<SubscriptionStatus | null>(null);
 
-  const loadDashboardData = useCallback(async () => {
+  const loadDashboardData = useCallback(async (): Promise<boolean> => {
     try {
-      const [summary, today, leaves] = await Promise.all([
+      const [summary, today, leaves, planRes] = await Promise.all([
         dashboardService.getSummary().catch(() => null),
         attendanceService.getToday().catch(() => null),
         leaveService.getBalances().catch(() => null),
+        subscriptionService.getStatus().catch(() => null),
       ]);
+
+      // The company's plan, from the database: a notice when access is about to change.
+      setPlan(planRes?.ok ? planRes.data : null);
 
       if (summary) {
         setDashboardData(summary);
@@ -96,8 +102,10 @@ export default function RoleResolvedDashboardScreen() {
       if (leaves?.data) {
         setLeaveData(leaves.data);
       }
+      return Boolean(summary || today);
     } catch (err) {
       console.warn('Failed to load dashboard data:', err);
+      return false;
     }
   }, []);
 
@@ -107,9 +115,13 @@ export default function RoleResolvedDashboardScreen() {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadDashboardData();
+    const loaded = await loadDashboardData();
     setRefreshing(false);
-    toast.info('Shift & cloud synced.');
+    if (loaded) {
+      toast.info('Dashboard refreshed.');
+    } else {
+      toast.error('Could not refresh. Check your connection and try again.');
+    }
   };
 
   /**
@@ -171,19 +183,19 @@ export default function RoleResolvedDashboardScreen() {
     }
   };
 
-  // Live Metrics
-  const totalEmployeesCount =
-    dashboardData?.pulse?.totalEmployees ?? todayAttendance?.teamMetrics?.total ?? 2;
-  const presentTodayCount =
-    dashboardData?.pulse?.presentToday ?? todayAttendance?.teamMetrics?.present ?? 0;
-  const pendingLeavesCount = dashboardData?.pulse?.pendingLeave ?? 0;
+  // Metrics from the server; '—' when it has not sent a value
+  const totalEmployeesCount: number | string =
+    dashboardData?.pulse?.totalEmployees ?? todayAttendance?.teamMetrics?.total ?? '—';
+  const presentTodayCount: number | string =
+    dashboardData?.pulse?.presentToday ?? todayAttendance?.teamMetrics?.present ?? '—';
+  const pendingLeavesCount: number | string = dashboardData?.pulse?.pendingLeave ?? '—';
   const pendingExceptionsCount =
     dashboardData?.pulse?.exceptionsCount ?? todayAttendance?.teamMetrics?.needsReview ?? 0;
 
   const casualLeaveBalance =
     leaveData?.balances?.find(
       (b: any) => b.key === 'CL' || b.type?.toLowerCase().includes('casual')
-    )?.available ?? 10;
+    )?.available ?? '—';
 
   const myCheckInTime =
     dashboardData?.mySummary?.checkInTime || todayAttendance?.todayRecord?.checkInTime;
@@ -209,7 +221,9 @@ export default function RoleResolvedDashboardScreen() {
             id: 'ev-in',
             title: 'Shift Check-in Recorded',
             time: myCheckInTime,
-            description: `${user?.cluster || user?.tenant?.name || 'Assigned Branch'} • GPS verified`,
+            description: [user?.cluster || user?.tenant?.name, 'Location recorded']
+              .filter(Boolean)
+              .join(' • '),
             status: 'completed' as const,
           },
         ]
@@ -217,7 +231,7 @@ export default function RoleResolvedDashboardScreen() {
           {
             id: 'ev-pending',
             title: 'Shift Check-in Pending',
-            time: '08:30 AM',
+            time: todayAttendance?.shift?.start || '',
             description: "Punch in to log today's attendance & shift start",
             status: 'upcoming' as const,
           },
@@ -225,19 +239,17 @@ export default function RoleResolvedDashboardScreen() {
   ];
 
   // Employee Field Pulse Metrics (Personalized to employee, no admin headcount)
+  const daysPresent: number | undefined = dashboardData?.mySummary?.daysPresentThisMonth;
+  const workingDays: number | undefined = dashboardData?.mySummary?.totalWorkingDaysSoFar;
   const employeePulseMetrics: PulseMetricItem[] = [
     {
       title: 'This Month',
-      value: dashboardData?.mySummary?.daysPresentThisMonth ?? 1,
-      total: `/ ${dashboardData?.mySummary?.totalWorkingDaysSoFar ?? 7} days`,
+      value: daysPresent ?? '—',
+      total: workingDays != null ? `/ ${workingDays} days` : 'days',
       progress:
-        (dashboardData?.mySummary?.totalWorkingDaysSoFar ?? 7) > 0
-          ? Math.round(
-              ((dashboardData?.mySummary?.daysPresentThisMonth ?? 1) /
-                (dashboardData?.mySummary?.totalWorkingDaysSoFar ?? 7)) *
-                100
-            )
-          : 100,
+        daysPresent != null && workingDays != null && workingDays > 0
+          ? Math.round((daysPresent / workingDays) * 100)
+          : 0,
       footerText: 'Logged shifts this month',
       onActionPress: () => router.push('/(tabs)/attendance'),
     },
@@ -247,7 +259,7 @@ export default function RoleResolvedDashboardScreen() {
       total: 'tasks',
       badgeText: `${dashboardData?.mySummary?.pendingTasks ?? 0} pending`,
       badgeVariant: 'indigo',
-      footerText: `${dashboardData?.mySummary?.pendingTasks ?? 0} due today`,
+      footerText: `${dashboardData?.mySummary?.pendingTasks ?? 0} not yet done`,
       onActionPress: () => router.push('/(tabs)/tasks'),
     },
     {
@@ -261,11 +273,9 @@ export default function RoleResolvedDashboardScreen() {
     },
     {
       title: 'Salary Slips',
-      value: new Date().toLocaleString('en-US', { month: 'short' }),
-      total: 'Cycle 30',
-      badgeText: 'Active',
-      badgeVariant: 'indigo',
-      footerText: 'View payslips',
+      value: 'View',
+      total: 'payslips',
+      footerText: 'Open your payslips',
       onActionPress: () => router.push('/payslips' as any),
     },
   ];
@@ -297,6 +307,7 @@ export default function RoleResolvedDashboardScreen() {
         }
         showsVerticalScrollIndicator={false}
       >
+        <PlanBanner status={plan} onOpen={() => router.push('/subscription' as any)} />
         {isAdmin ? (
           /* =======================================================
              ADMIN DASHBOARD (Personalized & Action-Oriented)
@@ -312,21 +323,23 @@ export default function RoleResolvedDashboardScreen() {
                         {organizationName.toUpperCase()}
                       </Text>
                     </View>
-                    <View style={[styles.roleBadge, { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.borderDefault }]}>
-                      <Text style={[styles.roleBadgeText, { color: t.colors.brandPrimary }]}>
-                        {user?.role || 'Admin'}
-                      </Text>
-                    </View>
+                    {user?.role ? (
+                      <View style={[styles.roleBadge, { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.borderDefault }]}>
+                        <Text style={[styles.roleBadgeText, { color: t.colors.brandPrimary }]}>
+                          {user.role}
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
 
                   <Text style={[styles.adminGreeting, { color: t.colors.textSecondary }]}>
                     Welcome back,
                   </Text>
                   <Text style={[styles.adminName, { color: t.colors.textPrimary }]} numberOfLines={1}>
-                    {user?.name || 'Administrator'}
+                    {user?.name || user?.email?.split('@')[0] || ''}
                   </Text>
                   <Text style={[styles.adminSubtitle, { color: t.colors.textTertiary }]}>
-                    Real-time team presence, approvals & operations
+                    Team presence, approvals & operations
                   </Text>
                 </View>
 
@@ -434,7 +447,7 @@ export default function RoleResolvedDashboardScreen() {
                     </Text>
                     <Text style={styles.exceptionAlertDesc} numberOfLines={1}>
                       {dashboardData?.exceptionsReview?.items?.[0]?.name
-                        ? `${dashboardData.exceptionsReview.items[0].name} clocked in outside branch geofence.`
+                        ? `${dashboardData.exceptionsReview.items[0].name} checked in outside the workplace area.`
                         : 'Review off-site check-in exceptions.'}
                     </Text>
                   </View>
@@ -559,10 +572,10 @@ export default function RoleResolvedDashboardScreen() {
                     PAYROLL SUMMARY
                   </Text>
                   <Text style={[styles.streamlinedTitle, { color: t.colors.textPrimary }]}>
-                    {dashboardData?.payrollPreview?.period || 'October 2026'}
+                    {dashboardData?.payrollPreview?.period || '—'}
                   </Text>
                   <Text style={[styles.streamlinedSubtitle, { color: t.colors.textSecondary }]}>
-                    {totalEmployeesCount} active employees • Compliant with attendance rules
+                    {totalEmployeesCount} active employees
                   </Text>
                 </View>
 
@@ -577,14 +590,9 @@ export default function RoleResolvedDashboardScreen() {
               </View>
             </View>
 
-            {/* 5. Live Cluster Check-in Feed */}
+            {/* 5. Today's Check-in Feed */}
             {dashboardData?.clusterPeers && dashboardData.clusterPeers.length > 0 && (
-              <ClusterCheckInFeed
-                peers={dashboardData.clusterPeers}
-                onViewLiveMap={() =>
-                  Alert.alert('Live Map', 'Regional logistics map opened.')
-                }
-              />
+              <ClusterCheckInFeed peers={dashboardData.clusterPeers} />
             )}
 
             {/* 6. Recent Operational Activity Timeline */}
@@ -615,15 +623,11 @@ export default function RoleResolvedDashboardScreen() {
           <View style={styles.sectionStack}>
             {/* 1. Hero Check-in Card (Instant Punch & Shift Status) */}
             <CheckInHeroCard
-              shiftName={
-                dashboardData?.mySummary?.shiftName ||
-                todayAttendance?.shift?.name ||
-                'GENERAL SHIFT'
-              }
+              shiftName={todayAttendance?.shift?.name || dashboardData?.mySummary?.shiftName || ''}
               shiftHours={
-                dashboardData?.mySummary?.shiftHours ||
-                todayAttendance?.shift?.hours ||
-                '08:30 - 17:30'
+                todayAttendance?.shift?.start && todayAttendance?.shift?.end
+                  ? `${todayAttendance.shift.start} - ${todayAttendance.shift.end}`
+                  : ''
               }
               employeeName={
                 user?.name || (user?.email ? user.email.split('@')[0] : 'Employee')
@@ -632,7 +636,7 @@ export default function RoleResolvedDashboardScreen() {
                 user?.cluster ||
                 user?.tenant?.name ||
                 todayAttendance?.branch?.name ||
-                'Assigned Branch'
+                ''
               }
               avatarUrl={user?.photoUrl}
               avatarInitials={
@@ -677,7 +681,7 @@ export default function RoleResolvedDashboardScreen() {
                     Attendance
                   </Text>
                   <Text style={[styles.quickBadge, { color: t.colors.textTertiary }]}>
-                    {dashboardData?.mySummary?.daysPresentRatio || '0/1'} days
+                    {dashboardData?.mySummary?.daysPresentRatio || '—'} days
                   </Text>
                 </TouchableOpacity>
 
@@ -755,7 +759,7 @@ export default function RoleResolvedDashboardScreen() {
             {/* 3. Field Pulse Metrics (2x2 Sunlight-readable Grid) */}
             <MetricsGrid
               title="MY FIELD PULSE"
-              subtitle={user?.cluster || user?.tenant?.name || 'Jaipur Hub'}
+              subtitle={user?.cluster || user?.tenant?.name || undefined}
               metrics={employeePulseMetrics}
             />
 

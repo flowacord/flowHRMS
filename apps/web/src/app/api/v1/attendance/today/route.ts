@@ -3,6 +3,7 @@ import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import { isAutoCheckedOut } from "@/lib/attendance/policy";
+import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 
 export const dynamic = "force-dynamic";
 
@@ -92,10 +93,10 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const cleanBranchName = (branch?.name || "Main Branch")
+    const cleanBranchName = (branch?.name || "")
       .replace(/\(placeholder\)/gi, "")
       .replace(/placeholder/gi, "")
-      .trim() || "Main Branch";
+      .trim();
 
     // Ensure or fetch shift
     let shift = membership.shift;
@@ -106,10 +107,10 @@ export async function GET(req: NextRequest) {
     }
 
     // Format shift start & end
-    const shiftStartH = Math.floor((shift?.startMinutes ?? 540) / 60);
-    const shiftStartM = (shift?.startMinutes ?? 540) % 60;
-    const shiftEndH = Math.floor((shift?.endMinutes ?? 1080) / 60);
-    const shiftEndM = (shift?.endMinutes ?? 1080) % 60;
+    const shiftStartH = Math.floor((shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes) / 60);
+    const shiftStartM = (shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes) % 60;
+    const shiftEndH = Math.floor((shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes) / 60);
+    const shiftEndM = (shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes) % 60;
 
     const shiftStartTimeStr = `${String(shiftStartH % 12 || 12).padStart(2, "0")}:${String(shiftStartM).padStart(2, "0")} ${shiftStartH >= 12 ? "PM" : "AM"}`;
     const shiftEndTimeStr = `${String(shiftEndH % 12 || 12).padStart(2, "0")}:${String(shiftEndM).padStart(2, "0")} ${shiftEndH >= 12 ? "PM" : "AM"}`;
@@ -206,10 +207,10 @@ export async function GET(req: NextRequest) {
         lateMinutes: r.lateMinutes,
         outcome: r.checkInOutcome,
         totalHours: durationHours,
-        branchName: (r.branch?.name || "Main Branch")
+        branchName: (r.branch?.name || "")
           .replace(/\(placeholder\)/gi, "")
           .replace(/placeholder/gi, "")
-          .trim() || "Main Branch",
+          .trim(),
       };
     });
 
@@ -306,7 +307,7 @@ export async function GET(req: NextRequest) {
         const memberBranchName = (m.branch?.name || cleanBranchName)
           .replace(/\(placeholder\)/gi, "")
           .replace(/placeholder/gi, "")
-          .trim() || "Main Branch";
+          .trim();
 
         return {
           id: m.id,
@@ -354,14 +355,14 @@ export async function GET(req: NextRequest) {
         branch: {
           id: branch?.id,
           name: cleanBranchName,
-          address: branch?.address || "Headquarters Office",
-          lat: branch?.lat ?? 28.4960,
-          lng: branch?.lng ?? 77.4381,
-          radiusM: branch?.radiusM ?? 500,
+          address: branch?.address || null,
+          lat: branch?.lat ?? null,
+          lng: branch?.lng ?? null,
+          radiusM: branch?.radiusM ?? null,
         },
         shift: {
           id: shift?.id,
-          name: shift?.name ?? "General Shift",
+          name: shift?.name ?? BUILT_IN_SHIFT.name,
           start: shiftStartTimeStr,
           end: shiftEndTimeStr,
           startMinutes: shift?.startMinutes ?? 540,

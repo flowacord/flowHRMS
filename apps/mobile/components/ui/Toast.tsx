@@ -171,15 +171,8 @@ function humanizeNotification(
     title = 'Access Restricted';
     desc = "You don't have permission to perform this action.";
   }
-  // 5. Password / security technical jargon
-  else if (
-    combined.includes('encryption keys') ||
-    combined.includes('aes') ||
-    combined.includes('crypto')
-  ) {
-    title = 'Password Updated';
-    desc = 'Your password has been securely changed.';
-  }
+  // 5. (Removed: any message containing "aes" or "crypto" -- errors included --
+  // used to be rewritten as "Password Updated", reporting a success that never happened.)
   // 6. Trial registration or role technical jargon
   else if (
     combined.includes('role: admin') ||

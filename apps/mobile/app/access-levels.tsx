@@ -132,7 +132,7 @@ export default function AccessLevelsScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            {(user?.tenant?.name || 'SECURITY').toUpperCase()} • ACCESS & PERMISSIONS
+            {user?.tenant?.name ? `${user.tenant.name.toUpperCase()} • ` : ''}ACCESS & PERMISSIONS
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Access Levels
@@ -195,7 +195,7 @@ export default function AccessLevelsScreen() {
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="small" color={t.colors.brandPrimary} />
             <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-              Loading live access levels...
+              Loading access levels...
             </Text>
           </View>
         ) : (

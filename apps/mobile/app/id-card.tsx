@@ -83,6 +83,9 @@ function generateIdCardPrintHtml({
   showQr: boolean;
 }) {
   const isPortrait = orientation === 'upright';
+  // Optional fields print only when there is a value; nothing is made up for them
+  const hasBlood = showBloodGroup && !!bloodGroup;
+  const hasEmergency = showEmergency && !!emergencyContact;
   const cardWidth = isPortrait ? '54mm' : '85.6mm';
   const cardHeight = isPortrait ? '85.6mm' : '54mm';
 
@@ -142,7 +145,7 @@ function generateIdCardPrintHtml({
 <html>
 <head>
   <meta charset="utf-8">
-  <title>${memberName} - ID Card (300 DPI)</title>
+  <title>${memberName} - ID Card</title>
   <style>
     @page {
       size: A4 portrait;
@@ -415,8 +418,8 @@ function generateIdCardPrintHtml({
 </head>
 <body>
   <div class="print-header">
-    <h1>${organizationName} · OFFICIAL SMART BADGE</h1>
-    <p>CR-80 Standard (85.6mm × 54.0mm) · 300 DPI Commercial Print Specification</p>
+    <h1>${organizationName} · ID CARD</h1>
+    <p>CR-80 card size (85.6mm × 54.0mm)</p>
   </div>
 
   <div class="sheet">
@@ -440,14 +443,13 @@ function generateIdCardPrintHtml({
             ${showDesignation ? `<div class="member-role">${memberRole}</div>` : ''}
             <div class="meta-pills">
               ${showCode ? `<div class="meta-pill">ID: <strong>${memberCode}</strong></div>` : ''}
-              ${showBloodGroup ? `<div class="meta-pill">BLOOD: <strong>${bloodGroup}</strong></div>` : ''}
-              <div class="meta-pill">EXP: <strong>${validThru}</strong></div>
+              ${hasBlood ? `<div class="meta-pill">BLOOD: <strong>${bloodGroup}</strong></div>` : ''}
+              ${validThru ? `<div class="meta-pill">EXP: <strong>${validThru}</strong></div>` : ''}
             </div>
-            ${showEmergency ? `<div style="font-size: 5.5pt; color: #64748B; margin-top: 5px;">SOS: ${emergencyContact}</div>` : ''}
+            ${hasEmergency ? `<div style="font-size: 5.5pt; color: #64748B; margin-top: 5px;">SOS: ${emergencyContact}</div>` : ''}
           </div>
           <div class="front-footer">
-            <span>SECURE ACCESS</span>
-            <span>NFC · RFID ACTIVE</span>
+            <span>EMPLOYEE ID</span>
           </div>
         ` : `
           <div class="landscape-front">
@@ -466,11 +468,10 @@ function generateIdCardPrintHtml({
               ${showDesignation ? `<div class="member-role" style="text-align: left; font-size: 7.5pt; margin-bottom: 5px;">${memberRole}</div>` : ''}
               <div style="display: flex; gap: 4px; flex-wrap: wrap;">
                 ${showCode ? `<div class="meta-pill">ID: <strong>${memberCode}</strong></div>` : ''}
-                ${showBloodGroup ? `<div class="meta-pill">BLOOD: <strong>${bloodGroup}</strong></div>` : ''}
-                <div class="meta-pill">VALID: <strong>${validThru}</strong></div>
+                ${hasBlood ? `<div class="meta-pill">BLOOD: <strong>${bloodGroup}</strong></div>` : ''}
+                ${validThru ? `<div class="meta-pill">VALID: <strong>${validThru}</strong></div>` : ''}
               </div>
-              ${showEmergency ? `<div style="font-size: 5.5pt; color: #64748B; margin-top: 5px;">EMERGENCY: ${emergencyContact}</div>` : ''}
-              <div style="font-size: 5pt; color: #94A3B8; font-weight: 700; margin-top: 6px;">CR-80 ISO COMPLIANT</div>
+              ${hasEmergency ? `<div style="font-size: 5.5pt; color: #64748B; margin-top: 5px;">EMERGENCY: ${emergencyContact}</div>` : ''}
             </div>
           </div>
         `}
@@ -486,15 +487,15 @@ function generateIdCardPrintHtml({
           <div class="back-body">
             <div class="sig-section">
               <div class="sig-title">Authorized Cardholder Signature</div>
-              <div class="sig-strip">${memberName.split(' ')[0]}</div>
+              <div class="sig-strip"></div>
             </div>
 
             <div class="back-info-row">
               <div class="back-meta-box">
                 <div>Emp ID: <strong>${memberCode}</strong></div>
-                ${showBloodGroup ? `<div>Blood Group: <strong>${bloodGroup}</strong></div>` : ''}
-                ${showEmergency ? `<div>Emergency: <strong>${emergencyContact}</strong></div>` : ''}
-                <div>Valid Thru: <strong>${validThru}</strong></div>
+                ${hasBlood ? `<div>Blood Group: <strong>${bloodGroup}</strong></div>` : ''}
+                ${hasEmergency ? `<div>Emergency: <strong>${emergencyContact}</strong></div>` : ''}
+                ${validThru ? `<div>Valid Thru: <strong>${validThru}</strong></div>` : ''}
               </div>
               ${showQr ? `<div>${qrSvg}</div>` : ''}
             </div>
@@ -504,8 +505,8 @@ function generateIdCardPrintHtml({
             </div>
 
             <div class="legal-notice">
-              This credential remains the property of ${organizationName}. Must be surrendered upon departure.
-              If found, please drop in any post box or call: ${emergencyContact}.
+              This card remains the property of ${organizationName}. Must be surrendered upon departure.
+              ${hasEmergency ? `If found, please call: ${emergencyContact}.` : 'If found, please return it to the company.'}
             </div>
           </div>
         ` : `
@@ -514,16 +515,16 @@ function generateIdCardPrintHtml({
             <div class="back-info-row" style="margin-top: 2px;">
               <div class="sig-section" style="flex: 1;">
                 <div class="sig-title">Authorized Signature</div>
-                <div class="sig-strip" style="height: 5mm; font-size: 7pt;">${memberName.split(' ')[0]}</div>
+                <div class="sig-strip" style="height: 5mm; font-size: 7pt;"></div>
               </div>
               ${showQr ? `<div style="margin-left: 8px;">${qrSvg}</div>` : ''}
             </div>
 
             <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
               <div class="back-meta-box">
-                <span>Code: <strong>${memberCode}</strong></span> · 
-                <span>Blood: <strong>${bloodGroup}</strong></span> · 
-                <span>SOS: <strong>${emergencyContact}</strong></span>
+                <span>Code: <strong>${memberCode}</strong></span>
+                ${hasBlood ? `<span> · Blood: <strong>${bloodGroup}</strong></span>` : ''}
+                ${hasEmergency ? `<span> · SOS: <strong>${emergencyContact}</strong></span>` : ''}
               </div>
               <div class="barcode-wrap" style="margin: 0;">
                 ${barcodeSvg}
@@ -531,7 +532,7 @@ function generateIdCardPrintHtml({
             </div>
 
             <div class="legal-notice">
-              Property of ${organizationName}. If found, please return or call ${emergencyContact}.
+              Property of ${organizationName}. ${hasEmergency ? `If found, please return or call ${emergencyContact}.` : 'If found, please return it to the company.'}
             </div>
           </div>
         `}
@@ -626,10 +627,11 @@ export default function IdCardScreen() {
   const [showEmergency, setShowEmergency] = useState(true);
   const [showQr, setShowQr] = useState(true);
 
-  const organizationName = (user?.tenant?.name || 'FLOWHRMS').toUpperCase();
-  const memberName = user?.name || 'CodeSchool Admin';
-  const memberCode = user?.employeeCode || 'ADM-001';
-  const memberRole = user?.role === 'Owner' ? 'Administrator / Owner' : (user?.role || 'Team Member');
+  // Real values only; nothing invented when the account has no value
+  const organizationName = (user?.tenant?.name || '').toUpperCase();
+  const memberName = user?.name || user?.email?.split('@')[0] || '—';
+  const memberCode = user?.employeeCode || '—';
+  const memberRole = user?.role === 'Owner' ? 'Administrator / Owner' : (user?.role || '');
   const memberInitials = memberName
     .split(' ')
     .filter(Boolean)
@@ -698,7 +700,7 @@ export default function IdCardScreen() {
         styling: { theme: activePalette.id, color: activePalette.headerBg },
       });
 
-      // 2. Generate 300 DPI CR-80 Print Template HTML with Front & Back
+      // 2. Generate CR-80 size print template HTML with Front & Back
       const html = generateIdCardPrintHtml({
         organizationName,
         memberName,
@@ -706,9 +708,11 @@ export default function IdCardScreen() {
         memberRole,
         memberInitials,
         memberPhotoUrl: user?.photoUrl,
-        bloodGroup: 'O+ Pos',
-        emergencyContact: '+91 94140 88776',
-        validThru: '10/2028',
+        // The app has no blood group, emergency contact or validity date for the person,
+        // so those lines are left off the printed card rather than filled with samples.
+        bloodGroup: '',
+        emergencyContact: '',
+        validThru: '',
         headerBg: activePalette.headerBg,
         orientation,
         showPhoto,
@@ -942,13 +946,13 @@ export default function IdCardScreen() {
                     {showBloodGroup && (
                       <View style={styles.miniMetaChip}>
                         <Heart size={9} color="#EF4444" />
-                        <Text style={styles.miniMetaText}>O+ Pos</Text>
+                        <Text style={styles.miniMetaText}>Blood: not set</Text>
                       </View>
                     )}
                     {showEmergency && (
                       <View style={styles.miniMetaChip}>
                         <Phone size={9} color="#64748B" />
-                        <Text style={styles.miniMetaText}>Emergency</Text>
+                        <Text style={styles.miniMetaText}>Emergency: not set</Text>
                       </View>
                     )}
                   </View>
@@ -962,22 +966,20 @@ export default function IdCardScreen() {
                   {/* Left Column: Stripe, Terms, Signature */}
                   <View style={styles.backLandscapeLeft}>
                     <View style={styles.magStripe} />
-                    <Text style={styles.backLegalHeader}>OFFICIAL IDENTITY CREDENTIAL</Text>
+                    <Text style={styles.backLegalHeader}>EMPLOYEE ID CARD</Text>
                     <Text style={styles.backTermsTextLandscape} numberOfLines={2}>
                       Property of {organizationName}. If found, please return to administration.
                     </Text>
 
                     {/* Signature Strip */}
                     <View style={styles.signatureWrap}>
-                      <View style={styles.signatureBox}>
-                        <Text style={styles.signatureCursive}>{memberName}</Text>
-                      </View>
+                      <View style={styles.signatureBox} />
                       <Text style={styles.signatureLabel}>AUTHORIZED SIGNATURE</Text>
                     </View>
 
                     {/* Emergency details */}
                     <View style={styles.landscapeMetaRow}>
-                      <Text style={styles.landscapeMetaText}>Blood: O+ Pos • Help: +91 98290 11223</Text>
+                      <Text style={styles.landscapeMetaText}>Blood: not set • Help: not set</Text>
                     </View>
                   </View>
 
@@ -989,7 +991,7 @@ export default function IdCardScreen() {
                       </View>
                     )}
                     <BarcodeStrip code={memberCode} width={90} height={16} color="#0F172A" />
-                    <Text style={styles.validityTextLandscape}>VALID THRU 2028</Text>
+
                   </View>
                 </View>
               ) : (
@@ -1002,15 +1004,13 @@ export default function IdCardScreen() {
                   <View style={styles.backNoticeRow}>
                     <ShieldCheck size={11} color={activePalette.headerBg} />
                     <Text style={[styles.backNoticeText, { color: activePalette.headerBg }]}>
-                      AUTHENTICATED IDENTITY BADGE
+                      EMPLOYEE ID CARD
                     </Text>
                   </View>
 
                   {/* Signature Strip */}
                   <View style={styles.signatureWrap}>
-                    <View style={styles.signatureBox}>
-                      <Text style={styles.signatureCursive}>{memberName}</Text>
-                    </View>
+                    <View style={styles.signatureBox} />
                     <Text style={styles.signatureLabel}>CARDHOLDER SIGNATURE</Text>
                   </View>
 
@@ -1020,13 +1020,13 @@ export default function IdCardScreen() {
                       {showBloodGroup && (
                         <View style={styles.backMetaCol}>
                           <Text style={styles.backMetaKey}>BLOOD GROUP</Text>
-                          <Text style={styles.backMetaVal}>O+ POSITIVE</Text>
+                          <Text style={styles.backMetaVal}>Not set</Text>
                         </View>
                       )}
                       {showEmergency && (
                         <View style={styles.backMetaCol}>
                           <Text style={styles.backMetaKey}>EMERGENCY TEL</Text>
-                          <Text style={styles.backMetaVal}>+91 98290 11223</Text>
+                          <Text style={styles.backMetaVal}>Not set</Text>
                         </View>
                       )}
                     </View>
@@ -1043,20 +1043,19 @@ export default function IdCardScreen() {
                       <View style={styles.qrWhiteFrame}>
                         <QrCode size={42} color="#0F172A" />
                       </View>
-                      <Text style={styles.qrCaptionText}>Scan to authenticate status</Text>
+                      <Text style={styles.qrCaptionText}>Sample graphic, not scannable</Text>
                     </View>
                   )}
 
                   <BarcodeStrip code={memberCode} color="#0F172A" />
 
-                  <Text style={styles.validityText}>ISSUED: 10/2026 • VALID THRU: 10/2028</Text>
                 </View>
               )
             )}
 
             {/* Bottom Security Micro-Bar */}
             <View style={[styles.cardFooterBar, { backgroundColor: activePalette.headerBg }]}>
-              <Text style={styles.footerSecurityText}>SECURE DIGITAL CREDENTIAL</Text>
+              <Text style={styles.footerSecurityText}>EMPLOYEE ID CARD</Text>
             </View>
           </View>
         </View>
@@ -1130,7 +1129,7 @@ export default function IdCardScreen() {
             </Text>
           </View>
           <Text style={[styles.sectionSubtitle, { color: t.colors.textSecondary }]}>
-            Tap elements to toggle their visibility on the live card template.
+            Tap elements to toggle their visibility on the card preview.
           </Text>
 
           <View style={styles.chipGrid}>
@@ -1138,7 +1137,7 @@ export default function IdCardScreen() {
               { id: 'photo', label: 'Photo Frame', active: showPhoto, icon: User },
               { id: 'code', label: 'Employee ID', active: showCode, icon: BadgeCheck },
               { id: 'designation', label: 'Designation', active: showDesignation, icon: Building },
-              { id: 'qr', label: 'QR Verify Code', active: showQr, icon: QrCode },
+              { id: 'qr', label: 'QR Graphic (sample)', active: showQr, icon: QrCode },
               { id: 'blood', label: 'Blood Group', active: showBloodGroup, icon: Heart },
               { id: 'emergency', label: 'Emergency Contact', active: showEmergency, icon: Phone },
             ].map((item) => (
@@ -1192,7 +1191,7 @@ export default function IdCardScreen() {
           ) : (
             <>
               <Printer size={16} color="#FFFFFF" strokeWidth={2.5} />
-              <Text style={styles.primaryActionBtnText}>Print / Save as PDF (300 DPI)</Text>
+              <Text style={styles.primaryActionBtnText}>Print / Save as PDF</Text>
             </>
           )}
         </TouchableOpacity>

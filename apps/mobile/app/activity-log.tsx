@@ -224,7 +224,7 @@ export default function ActivityLogScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            {(user?.tenant?.name || 'ORGANISATION').toUpperCase()} • AUDIT TRAIL
+            {user?.tenant?.name ? `${user.tenant.name.toUpperCase()} • ` : ''}AUDIT TRAIL
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Activity Log
@@ -233,7 +233,7 @@ export default function ActivityLogScreen() {
 
         <View style={[styles.liveTag, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}>
           <View style={[styles.liveDot, { backgroundColor: '#10B981' }]} />
-          <Text style={[styles.liveText, { color: '#059669' }]}>Live Feed</Text>
+          <Text style={[styles.liveText, { color: '#059669' }]}>Recent</Text>
         </View>
       </View>
 
@@ -249,7 +249,7 @@ export default function ActivityLogScreen() {
           />
         }
       >
-        {/* Immutability & DPDP Compliance Banner */}
+        {/* What the activity log records */}
         <View
           style={[
             styles.immutableBanner,
@@ -349,7 +349,7 @@ export default function ActivityLogScreen() {
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color={t.colors.brandPrimary} />
             <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-              Syncing live audit events...
+              Loading activity...
             </Text>
           </View>
         ) : filteredEvents.length === 0 ? (

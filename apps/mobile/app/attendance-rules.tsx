@@ -263,7 +263,7 @@ export default function AttendanceRulesScreen() {
       });
 
       if (res.ok) {
-        toast.success('Location Updated', 'Office geofence has been updated in database.');
+        toast.success('Location Updated', 'Office location and permitted area saved.');
         setEditingBranch(null);
         await fetchRules();
       } else {
@@ -302,7 +302,7 @@ export default function AttendanceRulesScreen() {
 
         <View style={styles.headerInfo}>
           <Text style={[styles.headerSubtitle, { color: t.colors.brandPrimary }]}>
-            {(user?.tenant?.name || 'POLICY').toUpperCase()} • ATTENDANCE RULES V{policyVersion}
+            {user?.tenant?.name ? `${user.tenant.name.toUpperCase()} • ` : ''}ATTENDANCE RULES V{policyVersion}
           </Text>
           <Text style={[styles.headerTitle, { color: t.colors.textPrimary }]}>
             Attendance & Shifts
@@ -356,7 +356,7 @@ export default function AttendanceRulesScreen() {
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="small" color={t.colors.brandPrimary} />
             <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-              Loading live attendance policies...
+              Loading attendance rules...
             </Text>
           </View>
         ) : (
@@ -665,11 +665,11 @@ export default function AttendanceRulesScreen() {
                             )}
                           </View>
                           <Text style={[styles.branchAddress, { color: t.colors.textTertiary }]}>
-                            {b.address || 'Headquarters Office'}
+                            {b.address || 'No address set'}
                           </Text>
                           {b.lat != null && b.lng != null && (
                             <Text style={[styles.coordsText, { color: t.colors.textSecondary }]}>
-                              GPS: {b.lat.toFixed(4)}, {b.lng.toFixed(4)} • {b.radiusM}m geofence
+                              GPS: {b.lat.toFixed(4)}, {b.lng.toFixed(4)} • {b.radiusM}m area
                             </Text>
                           )}
                         </View>
@@ -848,7 +848,7 @@ export default function AttendanceRulesScreen() {
                     Edit Office Location
                   </Text>
                   <Text style={[styles.modalSubtitle, { color: t.colors.textTertiary }]}>
-                    Configuring GPS geofence for check-in validation
+                    Check-ins outside this area are flagged for review
                   </Text>
                 </View>
               </View>
@@ -922,10 +922,10 @@ export default function AttendanceRulesScreen() {
                 )}
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.autoGpsBtnText, { color: t.colors.brandPrimary }]}>
-                    {acquiringGps ? 'Acquiring High-Accuracy GPS...' : 'Set to My Current Location'}
+                    {acquiringGps ? 'Reading your location...' : 'Set to My Current Location'}
                   </Text>
                   <Text style={[styles.autoGpsSubText, { color: t.colors.textTertiary }]}>
-                    Locks coordinates of where you are standing right now
+                    Uses the coordinates of where you are standing now
                   </Text>
                 </View>
               </TouchableOpacity>

@@ -33,6 +33,7 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
+import Constants from 'expo-constants';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth-context';
@@ -42,7 +43,6 @@ interface NavigationHubProps {
   userRole?: string;
   employeeCode?: string;
   workspaceName?: string;
-  trialDaysLeft?: number;
   photoUrl?: string | null;
   onSignOut?: () => void;
   onConsentPress?: () => void;
@@ -66,10 +66,9 @@ interface MenuSection {
 
 export function NavigationHub({
   userName = 'User',
-  userRole = 'Owner',
-  employeeCode = 'EMP-0001',
+  userRole = '',
+  employeeCode = '',
   workspaceName = 'FlowHRMS',
-  trialDaysLeft = 26,
   photoUrl,
   onSignOut,
   onConsentPress,
@@ -123,7 +122,7 @@ export function NavigationHub({
           fg: '#0284C7',
         },
         {
-          label: 'Vault',
+          label: 'Documents',
           sub: 'KYC Files',
           icon: FileText,
           route: '/documents',
@@ -217,7 +216,7 @@ export function NavigationHub({
       items: [
         {
           title: 'ID Card Studio',
-          subtitle: 'Design smart badges & print 300 DPI templates',
+          subtitle: 'Design ID card templates and print them',
           icon: CreditCard,
           route: '/id-card',
           badge: 'Canvas',
@@ -230,7 +229,7 @@ export function NavigationHub({
           route: '/payroll',
         },
         {
-          title: 'Employee Documents Vault',
+          title: 'Employee Documents',
           subtitle: 'Government IDs, agreements, and KYC documents',
           icon: FileText,
           route: '/documents',
@@ -259,12 +258,10 @@ export function NavigationHub({
           route: '/company-settings',
         },
         {
-          title: 'Subscription & Invoices',
-          subtitle: 'Active plan, billing history, and invoices',
+          title: 'Plan',
+          subtitle: "Your company's plan and when it renews",
           icon: ReceiptText,
           route: '/subscription',
-          badge: 'Pro Tier',
-          badgeColor: '#059669',
         },
         {
           title: 'Activity Logs & Audit',
@@ -290,7 +287,7 @@ export function NavigationHub({
           route: '/account',
         },
         {
-          title: 'DPDP Privacy & Consent',
+          title: 'Privacy & Consent',
           subtitle: 'What you agreed to, and your data rights',
           icon: ShieldCheck,
           route: '/consent',
@@ -338,7 +335,7 @@ export function NavigationHub({
       items: [
         {
           title: 'Digital ID Card',
-          subtitle: 'View official digital credentials and QR code',
+          subtitle: 'View your ID card and QR code',
           icon: CreditCard,
           route: '/id-card',
         },
@@ -350,7 +347,7 @@ export function NavigationHub({
         },
         {
           title: 'My Documents & KYC',
-          subtitle: 'Personal identity cards and verified forms',
+          subtitle: 'ID proofs and other documents you uploaded',
           icon: FileText,
           route: '/documents',
         },
@@ -366,8 +363,8 @@ export function NavigationHub({
           route: '/account',
         },
         {
-          title: 'DPDP Privacy & Consent',
-          subtitle: 'Statutory privacy terms & declarations',
+          title: 'Privacy & Consent',
+          subtitle: 'What you agreed to, and your data rights',
           icon: ShieldCheck,
           route: '/consent',
           onPress: onConsentPress || (() => router.push('/consent')),
@@ -457,7 +454,7 @@ export function NavigationHub({
                 ]}
               >
                 <Text style={[styles.rolePillText, { color: t.colors.brandPrimary }]}>
-                  {userRole}
+                  {userRole || '—'}
                 </Text>
               </View>
             </View>
@@ -466,7 +463,7 @@ export function NavigationHub({
               style={[styles.workspaceSubText, { color: t.colors.textSecondary }]}
               numberOfLines={1}
             >
-              {employeeCode} • {workspaceName}
+              {[employeeCode, workspaceName].filter(Boolean).join(' • ')}
             </Text>
           </View>
 
@@ -502,7 +499,7 @@ export function NavigationHub({
           >
             <Sparkles size={12} color={t.colors.brandPrimary} />
             <Text style={[styles.planLinkText, { color: t.colors.brandPrimary }]}>
-              Manage Plan
+              Plan
             </Text>
           </TouchableOpacity>
         </View>
@@ -710,11 +707,13 @@ export function NavigationHub({
       {/* 5. Minimalist Footer */}
       <View style={styles.hubFooter}>
         <Text style={[styles.footerBrandText, { color: t.colors.textTertiary }]}>
-          FLOWHRMS • Secure Cloud Enterprise
+          FLOWHRMS
         </Text>
-        <Text style={[styles.footerVersionText, { color: t.colors.textDisabled }]}>
-          v2.4.2 · Production Verified
-        </Text>
+        {Constants.expoConfig?.version ? (
+          <Text style={[styles.footerVersionText, { color: t.colors.textDisabled }]}>
+            v{Constants.expoConfig.version}
+          </Text>
+        ) : null}
       </View>
     </ScrollView>
   );

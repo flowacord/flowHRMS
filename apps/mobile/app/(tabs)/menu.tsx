@@ -42,10 +42,9 @@ export default function MenuScreen() {
     <View style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}>
       <NavigationHub
         userName={resolvedUserName}
-        userRole={user?.role || 'Owner'}
-        employeeCode={user?.employeeCode || 'EMP-0001'}
+        userRole={user?.role || ''}
+        employeeCode={user?.employeeCode || ''}
         workspaceName={resolvedWorkspace}
-        trialDaysLeft={26}
         photoUrl={user?.photoUrl}
         onSignOut={handleSignOut}
         onConsentPress={() => router.push('/consent')}

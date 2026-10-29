@@ -21,41 +21,18 @@ interface ActivityTimelineProps {
 /**
  * Activity Timeline Component
  * From Stitch "FlowHRMS - Mobile Home Screen" (§timeline-section).
- * Visual operational trail showing geo-stamped check-ins, audits, and pending dispatches.
+ * Visual trail of today's check-ins and other recorded events.
  */
 export function ActivityTimeline({
   title = "TODAY'S SCHEDULE & LOGS",
-  countLabel = '3 of 4 logged',
+  countLabel = '',
   events,
 }: ActivityTimelineProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
 
-  const defaultEvents: TimelineEvent[] = [
-    {
-      id: '1',
-      title: 'Shift Check-in Verified',
-      time: '09:12',
-      description: 'Jaipur Warehouse Main Gate • Geofence Valid',
-      status: 'completed',
-    },
-    {
-      id: '2',
-      title: 'Bay 4 Stock Audit Completed',
-      time: '10:45',
-      description: 'Proof of count uploaded (12 SKU pallets)',
-      status: 'completed',
-    },
-    {
-      id: '3',
-      title: 'Store Delivery & Geo-Proof',
-      time: '14:00',
-      description: 'Karol Bagh Partner Store • Dispatch pending',
-      status: 'upcoming',
-    },
-  ];
-
-  const items = events || defaultEvents;
+  // No sample events: an empty list when the screen passes none.
+  const items = events || [];
 
   return (
     <View
