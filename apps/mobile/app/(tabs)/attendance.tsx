@@ -36,6 +36,8 @@ interface PunchItem {
   checkInTime: string | null;
   checkOutAt: string | null;
   checkOutTime: string | null;
+  /** Checked out by the company's auto check-out rule, not a tap. */
+  autoCheckOut?: boolean;
   outcome: string | null;
   distanceM: number | null;
   accuracyM: number | null;
@@ -48,6 +50,7 @@ interface HistoryItem {
   dateFormatted: string;
   checkInTime: string | null;
   checkOutTime: string | null;
+  autoCheckOut?: boolean;
   status: string;
   lateMinutes: number;
   outcome: string | null;
@@ -545,6 +548,7 @@ export default function AttendanceScreen() {
                         <View style={styles.sessionDetails}>
                           <Text style={[styles.sessionTimes, { color: t.colors.textPrimary }]}>
                             {p.checkInTime || '--'} → {p.checkOutTime || 'Active'}
+                            {p.checkOutTime && p.autoCheckOut ? ' (auto)' : ''}
                           </Text>
                           <Text style={[styles.sessionSub, { color: t.colors.textTertiary }]}>
                             Duration: {durationStr}
@@ -614,6 +618,7 @@ export default function AttendanceScreen() {
                         </Text>
                         <Text style={[styles.historyHours, { color: t.colors.textSecondary }]}>
                           {h.checkInTime || '--'} - {h.checkOutTime || '--'}
+                          {h.checkOutTime && h.autoCheckOut ? ' (auto)' : ''}
                         </Text>
                       </View>
 

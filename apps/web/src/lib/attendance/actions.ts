@@ -27,6 +27,7 @@ import type { AppSession } from "@/lib/auth/types";
 import {
   checkInIntent,
   computeCheckInState,
+  isAutoCheckedOut,
   isVisitStale,
   workDateInTimezone,
   formatClockTime,
@@ -38,6 +39,7 @@ import {
   type CheckInState,
 } from "./policy";
 import { loadAttendanceContext } from "./service";
+import { settleAutoCheckOuts } from "./auto-checkout";
 import { awardForCheckIn, awardForCheckOut } from "@/lib/performance/award";
 import { endFieldWorkAtCheckOut } from "@/lib/field-visits/service";
 
@@ -107,7 +109,9 @@ function toJson<T>(value: T): Parameters<typeof JSON.stringify>[0] {
  * - Outside-area or unconfirmed location REQUIRES a reason and creates a
  *   pending exception — never a silent pass or block.
  * - Duplicate taps are idempotent within the day (edge-cases.md).
- * - Never invent a check-out time for a missed punch.
+ * - Never invent a check-out time for a missed punch. The only check-out
+ *   not tapped by the person is the company's own auto check-out rule,
+ *   and it is marked as such (auto-checkout.ts).
  * - Every state change writes an audit event (Constitution §3).
  */
 
@@ -561,7 +565,16 @@ export async function checkOutAction(
    * false, with their own check-in sitting in the database. Their visit
    * then stayed open for ever. edge-cases.md already said the record
    * belongs to the shift's START date; the lookup did not.
+   *
+   * A visit the company's auto check-out rule has already ended is closed
+   * first, so a tap after it finds the day done rather than open.
    */
+  await settleAutoCheckOuts({
+    tenantId: session.tenant.id,
+    timezone: session.tenant.timezone,
+    now,
+    membershipId: session.membership.id,
+  });
   const openPunch = await db.attendancePunch.findFirst({
     where: {
       checkOutAt: null,
@@ -589,7 +602,9 @@ export async function checkOutAction(
       return {
         ok: true,
         message: `Checked out at ${formatClockTime(today.checkOutAt, session.tenant.timezone)}`,
-        detail: "This is already recorded for today.",
+        detail: isAutoCheckedOut(today)
+          ? "Your company checks people out automatically at the end of the shift."
+          : "This is already recorded for today.",
       };
     }
     return {

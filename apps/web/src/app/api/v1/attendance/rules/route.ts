@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPolicy, setPolicy, getPolicyVersion } from "@/lib/policies";
 import { isDateKey, MAX_HOLIDAYS, normaliseWorkCalendar } from "@/lib/attendance/calendar";
+import {
+  MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
+  nextAutoCheckOutPolicy,
+  type AutoCheckOutPolicy,
+} from "@/lib/attendance/policy";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { evaluateAccess } from "@/lib/authz/flags";
 
 export const dynamic = "force-dynamic";
 
-interface AttendancePolicy {
+interface AttendancePolicy extends AutoCheckOutPolicy {
   graceMinutes: number;
   radiusM: number;
   requireReasonOutsideArea: boolean;
@@ -127,6 +132,8 @@ export async function GET(req: NextRequest) {
         latePenaltyDays: payrollPolicy.latesPerDeductedDay || 3,
         geofenceRadiusMeters: attendancePolicy.radiusM || 300,
         requireReasonOutsideArea: attendancePolicy.requireReasonOutsideArea ?? true,
+        autoCheckOut: attendancePolicy.autoCheckOut ?? false,
+        autoCheckOutAfterMinutes: attendancePolicy.autoCheckOutAfterMinutes ?? 0,
         branches: branches.map((b) => ({
           id: b.id,
           name: b.name,
@@ -200,6 +207,8 @@ export async function PUT(req: NextRequest) {
       geofenceRadiusMeters,
       shiftName,
       holidays,
+      autoCheckOut,
+      autoCheckOutAfterMinutes,
     } = body;
 
     const [currentAttendance, currentCalendar, currentPayroll, existingDefaultShift] = await Promise.all([
@@ -235,6 +244,18 @@ export async function PUT(req: NextRequest) {
         ? shiftName.trim()
         : existingDefaultShift?.name ?? "General shift";
     if (name.length > 80) return bad("Keep the shift name under 80 characters.");
+    // Auto check-out: each kept as it is unless the request sends it, so an
+    // older app that knows nothing of it can't switch it off by saving.
+    if (autoCheckOut !== undefined && typeof autoCheckOut !== "boolean") {
+      return bad("Auto check-out must be on or off.");
+    }
+    const autoAfter =
+      autoCheckOutAfterMinutes === undefined || autoCheckOutAfterMinutes === null || autoCheckOutAfterMinutes === ""
+        ? currentAttendance?.autoCheckOutAfterMinutes ?? 0
+        : readInt(autoCheckOutAfterMinutes, 0, MAX_AUTO_CHECK_OUT_DELAY_MINUTES);
+    if (autoAfter == null) {
+      return bad(`Auto check-out can be up to ${MAX_AUTO_CHECK_OUT_DELAY_MINUTES} minutes after the shift ends.`);
+    }
 
     let offDays: number[] = currentCalendar?.weeklyOffDays ?? DEFAULT_CALENDAR.weeklyOffDays;
     if (Array.isArray(incomingOffDays)) {
@@ -313,6 +334,14 @@ export async function PUT(req: NextRequest) {
       radiusM: radius,
       requireReasonOutsideArea:
         currentAttendance?.requireReasonOutsideArea ?? DEFAULT_ATTENDANCE.requireReasonOutsideArea,
+      ...nextAutoCheckOutPolicy(
+        currentAttendance,
+        {
+          autoCheckOut: autoCheckOut ?? currentAttendance?.autoCheckOut ?? false,
+          autoCheckOutAfterMinutes: autoAfter,
+        },
+        new Date(),
+      ),
     };
     const attendanceSaved = await setPolicy(tenantId, "attendance", attendanceUpdate, userId);
     await recordAuditEvent(session, {

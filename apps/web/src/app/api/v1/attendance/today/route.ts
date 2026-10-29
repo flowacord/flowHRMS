@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
+import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
+import { isAutoCheckedOut } from "@/lib/attendance/policy";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +25,8 @@ interface TeamRosterEntry {
   initials: string;
   checkInTime: string | null;
   checkOutTime: string | null;
+  /** The check-out was the company's auto check-out rule, not a tap. */
+  autoCheckOut: boolean;
   lateMinutes: number;
 }
 
@@ -68,8 +72,19 @@ export async function GET(req: NextRequest) {
     const todayIso = new Date().toISOString().split("T")[0];
     const workDate = new Date(`${todayIso}T00:00:00.000Z`);
 
-    // Read only: a GET never creates or renames branches or shifts. What is
-    // missing is reported with the defaults below.
+    // The one write here: visits the company's auto check-out rule has
+    // already ended are closed first, so the day — and, for attendance
+    // viewers, the team — isn't shown as still checked in. The whole
+    // company for those who see the team, else just the caller.
+    await settleAutoCheckOuts({
+      tenantId,
+      timezone: session.tenant.timezone,
+      now: new Date(),
+      membershipId: session.permissions.has("attendance.view") ? undefined : membershipId,
+    });
+
+    // Otherwise read only: a GET never creates or renames branches or
+    // shifts. What is missing is reported with the defaults below.
     let branch = membership.branch;
     if (!branch) {
       branch = await db.branch.findFirst({
@@ -144,6 +159,11 @@ export async function GET(req: NextRequest) {
         checkInTime: formatClockTime(p.checkInAt),
         checkOutAt: p.checkOutAt?.toISOString() ?? null,
         checkOutTime: formatClockTime(p.checkOutAt),
+        // The pair the auto check-out rule closed is the one ending the day.
+        autoCheckOut:
+          record != null &&
+          isAutoCheckedOut(record) &&
+          p.checkOutAt?.getTime() === record.checkOutAt?.getTime(),
         outcome: p.checkInOutcome,
         distanceM: p.checkInDistanceM,
         accuracyM: p.checkInAccuracyM,
@@ -181,6 +201,7 @@ export async function GET(req: NextRequest) {
         dateFormatted: formatDateStr(recDate),
         checkInTime: formatClockTime(r.checkInAt),
         checkOutTime: formatClockTime(r.checkOutAt),
+        autoCheckOut: isAutoCheckedOut(r),
         status: statusStr,
         lateMinutes: r.lateMinutes,
         outcome: r.checkInOutcome,
@@ -305,6 +326,7 @@ export async function GET(req: NextRequest) {
           initials,
           checkInTime: formatClockTime(memberRecord?.checkInAt),
           checkOutTime: formatClockTime(memberRecord?.checkOutAt),
+          autoCheckOut: memberRecord ? isAutoCheckedOut(memberRecord) : false,
           lateMinutes: memberRecord?.lateMinutes ?? 0,
         };
       });
@@ -322,6 +344,7 @@ export async function GET(req: NextRequest) {
         checkOutTime: formatClockTime(record?.checkOutAt),
         checkInAt: record?.checkInAt?.toISOString() ?? null,
         checkOutAt: record?.checkOutAt?.toISOString() ?? null,
+        autoCheckOut: record ? isAutoCheckedOut(record) : false,
         lateMinutes: record?.lateMinutes ?? 0,
         outcome: record?.checkInOutcome ?? null,
         distanceM: record?.checkInDistanceM ?? null,

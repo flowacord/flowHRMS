@@ -5,7 +5,12 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
-import { setPolicy } from "@/lib/policies";
+import { getPolicy, setPolicy } from "@/lib/policies";
+import {
+  MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
+  nextAutoCheckOutPolicy,
+  type AutoCheckOutPolicy,
+} from "@/lib/attendance/policy";
 import {
   describeWeekdays,
   isDateKey,
@@ -28,6 +33,14 @@ const attendanceSchema = z.object({
   graceMinutes: z.number().int().min(0).max(120),
   radiusM: z.number().int().min(50).max(5000),
   requireReasonOutsideArea: z.boolean(),
+  /** Left out, the auto check-out settings in force are kept. */
+  autoCheckOut: z.boolean().optional(),
+  autoCheckOutAfterMinutes: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_AUTO_CHECK_OUT_DELAY_MINUTES)
+    .optional(),
 });
 
 export async function saveAttendancePolicyAction(
@@ -66,10 +79,25 @@ export async function saveAttendancePolicyAction(
     }),
   ]);
 
+  const current = await getPolicy<AutoCheckOutPolicy>(session.tenant.id, "attendance");
+  const { autoCheckOut, autoCheckOutAfterMinutes, ...rules } = parsed.data;
+  const value = {
+    ...rules,
+    ...nextAutoCheckOutPolicy(
+      current,
+      {
+        autoCheckOut: autoCheckOut ?? current?.autoCheckOut ?? false,
+        autoCheckOutAfterMinutes:
+          autoCheckOutAfterMinutes ?? current?.autoCheckOutAfterMinutes ?? 0,
+      },
+      new Date(),
+    ),
+  };
+
   const { version, previous } = await setPolicy(
     session.tenant.id,
     "attendance",
-    parsed.data,
+    value,
     session.user.id,
   );
 
@@ -78,7 +106,7 @@ export async function saveAttendancePolicyAction(
     entityType: "tenant_policy",
     entityId: session.tenant.id,
     before: previous ?? undefined,
-    after: { ...parsed.data, version },
+    after: { ...value, version },
     metadata: {
       locationsUsingDefault: usingDefault,
       locationsWithOwnRadius: withOwnRadius,
@@ -92,9 +120,13 @@ export async function saveAttendancePolicyAction(
       ? ` ${usingDefault} location${usingDefault === 1 ? "" : "s"} use this radius. ${withOwnRadius} use their own and ${withOwnRadius === 1 ? "is" : "are"} unchanged.`
       : "";
 
+  const autoNote = value.autoCheckOut
+    ? ` Open check-ins close automatically ${value.autoCheckOutAfterMinutes > 0 ? `${value.autoCheckOutAfterMinutes} minutes after` : "at"} the end of the shift.`
+    : "";
+
   return {
     ok: true,
-    message: `Attendance policy saved as version ${version}.`,
+    message: `Attendance policy saved as version ${version}.${autoNote}`,
     detail: `Records already saved keep the version that applied to them.${locationNote}`,
   };
 }

@@ -645,3 +645,25 @@ companies should see support sessions themselves.
 company terms, Terms of Service and Privacy Policy were published as
 version 3, and a real company opens for support once its owner has
 accepted them (asked at their next sign-in).
+
+## Attendance — auto check-out
+
+**D-AT-01 · 2026-10-27 · A company may check people out automatically at
+the end of their shift** — the owner asked for it after a forgotten
+check-out from 12 Oct stopped a punch-in on the app. Off by default; an
+admin switches it on in Attendance settings (web, or the app's Attendance
+Rules) and may add up to 240 minutes after the shift end for overtime. A
+visit still open then is closed at the shift end plus that delay, its hours
+count up to it, the record says the check-out was automatic ("(auto)"), and
+the audit log records it as the system's. It reaches only check-ins made
+after it was switched on, so days already recorded stay as they are. There
+is no scheduler: it settles when the person next uses attendance, or when
+the team's attendance is opened (`lib/attendance/auto-checkout.ts`).
+Narrows D-P6-04 for companies that switch it on: the company, not
+FlowHRMS, supplies the time. Separately, the app no longer refuses a
+check-in because of an old open day; only a shift that could still be
+running (under 18 hours) asks for a check-out first, as on the web.
+
+*Reopens if:* reports or payroll need closed days without anyone opening
+attendance (a server-side schedule), or a check-out should go for approval
+instead.

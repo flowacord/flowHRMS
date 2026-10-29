@@ -24,12 +24,16 @@ interface AttendancePolicy {
   graceMinutes: number;
   radiusM: number;
   requireReasonOutsideArea: boolean;
+  autoCheckOut: boolean;
+  autoCheckOutAfterMinutes: number;
 }
 
 const DEFAULT_ATTENDANCE: AttendancePolicy = {
   graceMinutes: 10,
   radiusM: 300,
   requireReasonOutsideArea: true,
+  autoCheckOut: false,
+  autoCheckOutAfterMinutes: 0,
 };
 
 /** Attendance, shift and payroll-rule settings (screens A11/A12/A13). */

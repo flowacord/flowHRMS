@@ -4,6 +4,14 @@ import type { AttendancePunch, AttendanceRecord } from "@/generated/prisma/clien
 import { recordAuditEvent } from "@/lib/audit";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { evaluateAccess } from "@/lib/authz/flags";
+import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
+import {
+  formatClockTime as zonedClockTime,
+  formatLongDate,
+  isAutoCheckedOut,
+  isVisitStale,
+  MAX_OPEN_VISIT_HOURS,
+} from "@/lib/attendance/policy";
 
 export const dynamic = "force-dynamic";
 
@@ -154,6 +162,15 @@ export async function POST(req: NextRequest) {
     const todayIso = now.toISOString().split("T")[0];
     const workDate = new Date(`${todayIso}T00:00:00.000Z`);
 
+    // A visit the company's auto check-out rule has already ended is closed
+    // before anything below looks for an open one (lib/attendance/auto-checkout.ts).
+    const autoClosed = await settleAutoCheckOuts({
+      tenantId,
+      timezone: session.tenant.timezone,
+      now,
+      membershipId,
+    });
+
     // Resolve branch: If user has canCheckInAtAnyBranch, allow nearest active branch
     let branch = effectiveMembership.branch;
     // The per-person roaming setting only counts when the company has the
@@ -255,13 +272,21 @@ export async function POST(req: NextRequest) {
       orderBy: { workDate: "desc" },
     });
 
-    if (previousUnclosed && action === "check-in") {
+    // It blocks a check-in only while it could still be a shift in progress
+    // — a night shift not yet over — so the person checks out of it first.
+    // One open longer than that is a forgotten check-out: as on the web it
+    // counts no hours and does not stop today's check-in. (This used to
+    // block for good, pointing at a regularisation flow that doesn't exist.)
+    const previousStillRunning =
+      previousUnclosed?.checkInAt != null && !isVisitStale(previousUnclosed.checkInAt, now);
+
+    if (previousUnclosed && previousStillRunning && action === "check-in") {
       const prevDateFormatted = previousUnclosed.workDate.toISOString().split("T")[0];
       return NextResponse.json(
         {
           ok: false,
           errorCode: "PREVIOUS_SESSION_UNCLOSED",
-          error: `Unclosed session from ${prevDateFormatted}. Please submit an attendance regularization or contact your manager to resolve yesterday's open shift before punching in today.`,
+          error: `You're still checked in from ${zonedClockTime(previousUnclosed.checkInAt!, session.tenant.timezone)} on ${formatLongDate(previousUnclosed.checkInAt!, session.tenant.timezone)}. Check out first, then check in again.`,
           unclosedSession: {
             recordId: previousUnclosed.id,
             workDate: prevDateFormatted,
@@ -311,8 +336,28 @@ export async function POST(req: NextRequest) {
 
     // If checking out and no record today, check if punch-out belongs to an overnight shift started yesterday
     if (!record && action === "check-out" && previousUnclosed) {
+      // Too long ago to be one stretch of work — refused, as on the web
+      // (lib/attendance/actions.ts → checkOutAction).
+      if (!previousStillRunning) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Your last check-in was at ${zonedClockTime(previousUnclosed.checkInAt!, session.tenant.timezone)} on ${formatLongDate(previousUnclosed.checkInAt!, session.tenant.timezone)}, more than ${MAX_OPEN_VISIT_HOURS} hours ago, so this can't be recorded as one stretch of work. Tell your manager.`,
+          },
+          { status: 409 }
+        );
+      }
       record = previousUnclosed;
     }
+
+    // Said once, on the tap that found it: which open day the company's
+    // auto check-out rule closed, and when.
+    const autoClosedNote = autoClosed
+      .map(
+        (v) =>
+          ` Your check-in on ${formatLongDate(v.checkInAt, session.tenant.timezone)} was checked out automatically at ${zonedClockTime(v.checkOutAt, session.tenant.timezone)}, the end of your shift.`,
+      )
+      .join("");
 
     const isCheckIn = action === "check-in";
     const timeFormatted = formatClockTime(now);
@@ -323,7 +368,9 @@ export async function POST(req: NextRequest) {
     if (!isCheckIn && record && record.checkInAt && record.checkOutAt) {
       return NextResponse.json({
         ok: true,
-        message: `Already checked out at ${formatClockTime(record.checkOutAt)}. Shift concluded.`,
+        message: isAutoCheckedOut(record)
+          ? `Checked out automatically at ${zonedClockTime(record.checkOutAt, session.tenant.timezone)}, the end of your shift.`
+          : `Already checked out at ${formatClockTime(record.checkOutAt)}. Shift concluded.`,
         punch: {
           action: "check-out",
           timestamp: record.checkOutAt.toISOString(),
@@ -494,7 +541,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         ok: true,
-        message: `Checked In at ${timeFormatted}. ${matchMsg}`,
+        message: `Checked In at ${timeFormatted}. ${matchMsg}${autoClosedNote}`,
         punch: {
           action: "check-in",
           timestamp: now.toISOString(),
