@@ -105,7 +105,7 @@ export default function DeleteAccountPage() {
         <List ordered>
           <li>Go to <TextLink href="/sign-in">{SITE.replace("https://", "")}/sign-in</TextLink> and sign in with the email and password you use in the app.</li>
           <li>Open <strong className="text-text-primary">Account → Privacy &amp; consent</strong>.</li>
-          <li>Under <strong className="text-text-primary">Ask about your data</strong>, choose <strong className="text-text-primary">Erase my data</strong>, write &ldquo;Please delete my FlowHRMS account&rdquo; in Details, and tap <strong className="text-text-primary">Send request</strong>.</li>
+          <li>Under <strong className="text-text-primary">Ask about your data</strong>, choose <strong className="text-text-primary">Delete my account</strong> and tap <strong className="text-text-primary">Send request</strong>. Details are optional.</li>
         </List>
         <p>
           <strong className="text-text-primary">Withdraw my consent</strong> on the same page also asks
