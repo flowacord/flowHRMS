@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -99,10 +100,17 @@ export function SignInForm() {
         {...register("email")}
       />
 
-      <div className="mb-2">
+      <div className="mb-2 flex items-baseline justify-between">
         <label htmlFor={pwId} className="text-[13px] font-semibold">
           Password
         </label>
+        {/* The lockout message and the reset page both point here by name. */}
+        <Link
+          href="/forgot-password"
+          className="text-[12.5px] font-semibold text-[color:var(--m-red)] hover:text-[color:var(--m-navy)]"
+        >
+          Forgot password?
+        </Link>
       </div>
       <div className="relative mb-[18px]">
         <input
