@@ -19,7 +19,6 @@ import { featureService, workspaceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { uploadToCloudinary } from '@/lib/cloudinary-service';
 import * as ImagePicker from 'expo-image-picker';
-import * as SecureStore from 'expo-secure-store';
 import {
   ArrowLeft,
   User,
@@ -160,7 +159,6 @@ export default function AccountScreen() {
         if (uploadRes.ok && uploadRes.url) {
           // Immediately show new avatar on mobile screen & propagate globally
           setAccountData((prev) => (prev ? { ...prev, photoUrl: uploadRes.url! } : prev));
-          SecureStore.setItemAsync('flowhrms_cached_avatar', uploadRes.url!).catch(() => {});
           await updateUserPhoto(uploadRes.url!);
 
           const updateRes = await featureService.updateProfilePhoto(uploadRes.url);
@@ -182,8 +180,8 @@ export default function AccountScreen() {
 
   // Dynamic tenant header eyebrow
   const companyEyebrow = useMemo(() => {
-    const raw = accountData?.tenantName || user?.tenant?.name || 'ORGANISATION';
-    return `${raw.trim().toUpperCase()} • ACCOUNT & SECURITY`;
+    const raw = (accountData?.tenantName || user?.tenant?.name || '').trim();
+    return raw ? `${raw.toUpperCase()} • ACCOUNT & SECURITY` : 'ACCOUNT & SECURITY';
   }, [accountData?.tenantName, user?.tenant?.name]);
 
   /**
@@ -198,9 +196,9 @@ export default function AccountScreen() {
 
     try {
       const data = await featureService.getAccount();
-      const cachedAvatar = await SecureStore.getItemAsync('flowhrms_cached_avatar').catch(() => null);
       if (data) {
-        const resolvedPhoto = data.photoUrl || cachedAvatar || user?.photoUrl || null;
+        // The signed-in person's own photo only (never one left on the phone).
+        const resolvedPhoto = data.photoUrl || user?.photoUrl || null;
         setAccountData({
           ...data,
           photoUrl: resolvedPhoto,
@@ -412,7 +410,7 @@ export default function AccountScreen() {
                   <StatusChip
                     status={{
                       key: 'role',
-                      label: accountData?.role || user?.role || 'Member',
+                      label: accountData?.role || user?.role || '—',
                       tone:
                         (accountData?.role || user?.role || '').toLowerCase().includes('owner') ||
                         (accountData?.role || user?.role || '').toLowerCase().includes('admin')
@@ -429,7 +427,7 @@ export default function AccountScreen() {
 
                 <View style={styles.empCodeBadge}>
                   <Text style={[styles.empCodeText, { color: t.colors.textTertiary }]}>
-                    ID: {accountData?.code || user?.employeeCode || 'EMP-001'}
+                    ID: {accountData?.code || user?.employeeCode || '—'}
                   </Text>
                 </View>
               </View>
@@ -447,7 +445,7 @@ export default function AccountScreen() {
                 <View style={styles.metaItemTextWrap}>
                   <Text style={[styles.metaItemLabel, { color: t.colors.textTertiary }]}>DESIGNATION</Text>
                   <Text style={[styles.metaItemVal, { color: t.colors.textPrimary }]} numberOfLines={1}>
-                    {accountData?.designation || 'Administrator / Owner'}
+                    {accountData?.designation || 'Not set'}
                   </Text>
                 </View>
               </View>
@@ -457,7 +455,7 @@ export default function AccountScreen() {
                 <View style={styles.metaItemTextWrap}>
                   <Text style={[styles.metaItemLabel, { color: t.colors.textTertiary }]}>DEPARTMENT</Text>
                   <Text style={[styles.metaItemVal, { color: t.colors.textPrimary }]} numberOfLines={1}>
-                    {accountData?.department || 'General Management'}
+                    {accountData?.department || 'Not set'}
                   </Text>
                 </View>
               </View>
@@ -467,7 +465,7 @@ export default function AccountScreen() {
                 <View style={styles.metaItemTextWrap}>
                   <Text style={[styles.metaItemLabel, { color: t.colors.textTertiary }]}>LOCATION</Text>
                   <Text style={[styles.metaItemVal, { color: t.colors.textPrimary }]} numberOfLines={1}>
-                    {accountData?.assignedBranch || user?.tenant?.name || 'Assigned Branch'}
+                    {accountData?.assignedBranch || 'Not set'}
                   </Text>
                 </View>
               </View>
@@ -475,9 +473,9 @@ export default function AccountScreen() {
               <View style={styles.metaItem}>
                 <Calendar size={13} color={t.colors.textTertiary} />
                 <View style={styles.metaItemTextWrap}>
-                  <Text style={[styles.metaItemLabel, { color: t.colors.textTertiary }]}>LAST SECURED</Text>
+                  <Text style={[styles.metaItemLabel, { color: t.colors.textTertiary }]}>PASSWORD CHANGED</Text>
                   <Text style={[styles.metaItemVal, { color: t.colors.textPrimary }]} numberOfLines={1}>
-                    {accountData?.lastPasswordChange || 'Active'}
+                    {accountData?.lastPasswordChange || '—'}
                   </Text>
                 </View>
               </View>
@@ -519,7 +517,7 @@ export default function AccountScreen() {
                 >
                   <Building2 size={16} color={t.colors.textTertiary} />
                   <Text style={{ fontSize: 13, color: t.colors.textSecondary, fontWeight: '600' }}>
-                    {accountData?.tenantName || user?.tenant?.name || 'Default Workspace'}
+                    {accountData?.tenantName || user?.tenant?.name || '—'}
                   </Text>
                 </View>
               ) : (
@@ -583,7 +581,7 @@ export default function AccountScreen() {
                               marginTop: 1,
                             }}
                           >
-                            Role: {ws.role.name} • Plan: {ws.plan || 'Active'}
+                            Role: {ws.role.name}{ws.plan ? ` • Plan: ${ws.plan}` : ''}
                           </Text>
                         </View>
                       </View>

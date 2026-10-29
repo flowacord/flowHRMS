@@ -76,7 +76,9 @@ export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
+  // Off unless the person asks: on a shared phone, a remembered email is
+  // shown to whoever opens the app next.
+  const [rememberMe, setRememberMe] = useState(false);
   const [focusedInput, setFocusedInput] = useState<string | null>(null);
 
   // Sign Up / Workspace Registration Form State
@@ -105,6 +107,7 @@ export default function LoginScreen() {
         const saved = await SecureStore.getItemAsync(SAVED_EMAIL_KEY);
         if (saved) {
           setEmail(saved);
+          setRememberMe(true);
         }
       } catch {}
     }
