@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireSession } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
 import { settlePayment } from "./activate";
+import { openCheckoutOrderTx } from "./checkout";
 import type { Buyer } from "./invoice";
 import { buyerSchema, canManageBilling, type BuyerInput } from "./policy";
 import { MAX_ORDER_PAISE, quote, type Cycle } from "./pricing";
@@ -32,9 +33,6 @@ export interface CheckoutOptions {
 export type StartCheckoutResult =
   | { ok: true; checkout: CheckoutOptions }
   | { ok: false; error: string; field?: string };
-
-/** Enough orders in an hour for any honest retry; not enough to spam Razorpay. */
-const MAX_ORDERS_PER_HOUR = 10;
 
 const startSchema = z.object({
   planKey: z.string().min(1).max(60),
@@ -71,13 +69,6 @@ export async function startCheckoutAction(input: {
   const plan = await db.billingPlan.findUnique({ where: { key: choice.data.planKey } });
   if (!plan || !plan.active) return { ok: false, error: "That plan isn't offered any more. Choose another." };
 
-  const recent = await db.billingPayment.count({
-    where: { tenantId: session.tenant.id, createdAt: { gte: new Date(Date.now() - 60 * 60 * 1000) } },
-  });
-  if (recent >= MAX_ORDERS_PER_HOUR) {
-    return { ok: false, error: "Too many payment attempts in the last hour. Try again later, or write to help@flowacord.com." };
-  }
-
   const employees = await activeEmployeeCount(session.tenant.id);
   const b = parsedBuyer.data;
   const q = quote({ plan, cycle: choice.data.cycle, employees, sellerState: seller.state, buyerState: b.state });
@@ -107,61 +98,42 @@ export async function startCheckoutAction(input: {
     },
   });
 
+  // One open order per purchase, decided under a per-company lock
+  // (lib/billing/checkout.ts, lib/billing/idempotency.ts).
   let orderId: string;
   try {
-    const order = await createOrder({
-      amountPaise: q.totalPaise,
-      receipt: `fh_${session.tenant.slug}_${Date.now()}`,
-      notes: { tenantId: session.tenant.id, plan: plan.key, cycle: q.cycle, employees: String(q.employees) },
-    });
-    orderId = order.id;
+    const opened = await db.$transaction(
+      (tx) =>
+        openCheckoutOrderTx(
+          tx,
+          {
+            tenant: { id: session.tenant.id, name: session.tenant.name, slug: session.tenant.slug },
+            plan: { id: plan.id, key: plan.key, name: plan.name },
+            quote: q,
+            buyer,
+            createdById: session.user.id,
+            now: new Date(),
+          },
+          createOrder,
+        ),
+      { timeout: 20_000, maxWait: 10_000 },
+    );
+    if (opened.kind === "recently_paid") {
+      return {
+        ok: false,
+        error: "A payment for this company arrived a few minutes ago. Refresh the page to see your plan before paying again.",
+      };
+    }
+    if (opened.kind === "rate_limited") {
+      return { ok: false, error: "Too many payment attempts in the last hour. Try again later, or write to help@flowacord.com." };
+    }
+    orderId = opened.orderId;
   } catch (error) {
     return {
       ok: false,
       error: error instanceof RazorpayError ? error.message : "We couldn't reach Razorpay. Try again in a minute.",
     };
   }
-
-  await db.billingPayment.create({
-    data: {
-      tenantId: session.tenant.id,
-      tenantName: session.tenant.name,
-      planId: plan.id,
-      planKey: plan.key,
-      planName: plan.name,
-      cycle: q.cycle,
-      months: q.months,
-      employees: q.employees,
-      baseRupees: q.baseRupees,
-      includedEmployees: q.includedEmployees,
-      extraEmployees: q.extraEmployees,
-      extraRateRupees: q.extraRateRupees,
-      subtotalPaise: q.subtotalPaise,
-      cgstPaise: q.cgstPaise,
-      sgstPaise: q.sgstPaise,
-      igstPaise: q.igstPaise,
-      totalPaise: q.totalPaise,
-      razorpayOrderId: orderId,
-      buyer: buyer as unknown as object,
-      createdById: session.user.id,
-    },
-  });
-  await db.auditEvent.create({
-    data: {
-      tenantId: session.tenant.id,
-      actorUserId: session.user.id,
-      action: "billing.checkout_started",
-      entityType: "billing_payment",
-      entityId: orderId,
-      after: {
-        plan: plan.key,
-        cycle: q.cycle,
-        employees: q.employees,
-        extraEmployees: q.extraEmployees,
-        totalPaise: q.totalPaise,
-      },
-    },
-  });
 
   return {
     ok: true,
