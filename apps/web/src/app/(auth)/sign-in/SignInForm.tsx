@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
+import { safeNextPath } from "@/lib/auth/safe-next";
 import {
   createSupabaseBrowserClient,
   isSupabaseConfigured,
@@ -62,8 +63,7 @@ export function SignInForm() {
       setFormError("Wrong email or password. Try again, or ask your admin to reset it.");
       return;
     }
-    const next = searchParams.get("next");
-    router.replace(next && next.startsWith("/") ? next : "/");
+    router.replace(safeNextPath(searchParams.get("next")));
     router.refresh();
   }
 

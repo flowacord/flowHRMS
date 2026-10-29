@@ -50,7 +50,7 @@ const FAQS: FAQItem[] = [
     category: 'Attendance & Shifts',
     question: 'Can I mark attendance if I have poor internet connectivity?',
     answer:
-      'Yes. Your punch is captured locally with a tamper-evident timestamp and coordinates, and automatically synchronized to the cloud once your connection recovers.',
+      'You need an internet connection to check in or out. If you are offline, the app tells you the punch did not go through; try again once you are connected, or ask your manager to record it for you.',
   },
   {
     id: 'leave-1',
@@ -71,14 +71,14 @@ const FAQS: FAQItem[] = [
     category: 'Privacy & DPDP 2023',
     question: 'How is my personal data governed under the DPDP Act, 2023?',
     answer:
-      'Your employer acts as the Data Fiduciary and Flowacord acts as the Data Processor. All records have cryptographic hash proof. You have statutory rights to access and view your collected data from Account → DPDP Privacy & Consent.',
+      'Your employer is the Data Fiduciary for your work records, and Flowacord processes them on its behalf. You can see what you agreed to under Account → Privacy & DPDP Consent, read the Privacy Policy from the Account screen, and ask for your account to be deleted from Menu → Delete Account.',
   },
   {
     id: 'pay-1',
     category: 'Payroll & Documents',
     question: 'Where can I download my monthly salary payslips?',
     answer:
-      'Open Menu → Payslips or Payroll to review salary slips, tax deductions, and download signed PDF copies.',
+      'Open Menu → Payslips or Payroll to review salary slips, tax deductions, and download PDF copies.',
   },
 ];
 

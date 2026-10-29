@@ -52,8 +52,31 @@ old.
 - Supabase takes its own daily backups only on paid plans (Supabase →
   Database → Backups). These backups are ours either way, and unlike
   Supabase's they include the stored files.
-- Old backups are never deleted automatically; remove old ones from the
-  Drive folder by hand.
+- **Retention: 30 days.** After the weekly backup and rehearsal, run
+
+  ```bash
+  npm run backup-prune --workspace=@flowhrms/web
+  npm run backup-prune --workspace=@flowhrms/web -- --confirm
+  ```
+
+  The first lists what is older than 30 days and deletes nothing; the
+  second deletes those files. The newest two backups are always kept,
+  whatever their age. Deleted files go to Google Drive's **Bin**, where
+  Google keeps them for up to 30 more days — empty them from the Bin
+  (drive.google.com → Bin) the same day, or the 30-day promise in the
+  Privacy Policy is not kept. Nothing prunes automatically: if this step
+  is skipped, old backups stay.
+- Backups hold the database and the four Supabase Storage buckets. Files
+  uploaded from the Android app live in Cloudinary and are **not** in these
+  backups.
+- Data deleted from FlowHRMS (an account deletion, a closed company)
+  remains inside backups taken before the deletion until those backups are
+  pruned. Never restore a backup over live data without re-applying the
+  deletions completed since it was taken — the resolved account-deletion
+  requests in /platform/data-requests are the list
+  (docs/md/ACCOUNT-DELETION-RUNBOOK.md).
+- Supabase's own backups (paid plans only) follow the plan's retention,
+  which is set in Supabase, not here. Check it is no longer than 30 days.
 
 **A real restore** (the Supabase project is lost):
 

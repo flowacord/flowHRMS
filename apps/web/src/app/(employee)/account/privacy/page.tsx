@@ -7,7 +7,7 @@ import { StatusChip } from "@/components/ui/StatusChip";
 import { CONTROLLER, CURRENT_DOCUMENTS } from "@/lib/consent/documents";
 import { requiredNoticeKeys } from "@/lib/consent/chain";
 import { consentStandings } from "@/lib/consent/record";
-import { DATA_REQUEST_LABEL } from "@/lib/consent/requests";
+import { requestLabel } from "@/lib/consent/requests";
 import { PrivacyControls } from "./PrivacyControls";
 
 export const metadata: Metadata = { title: "Privacy & consent" };
@@ -120,7 +120,7 @@ export default async function PrivacyPage() {
               <li key={r.id} className="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-3 last:border-0 last:pb-0">
                 <div className="min-w-0">
                   <p className="text-body font-semibold text-text-primary">
-                    {DATA_REQUEST_LABEL[r.type]}
+                    {requestLabel(r)}
                   </p>
                   <p className="text-caption text-text-secondary">
                     Sent {formatDate(r.createdAt, tz)} · answer due by{" "}

@@ -849,7 +849,7 @@ export default function CompanySettingsScreen() {
                     <Text
                       style={[styles.navLinkTitle, { color: t.colors.textPrimary }]}
                     >
-                      Data &amp; Privacy Compliance
+                      Data &amp; Privacy
                     </Text>
                     <Text
                       style={[
@@ -857,7 +857,7 @@ export default function CompanySettingsScreen() {
                         { color: t.colors.textSecondary },
                       ]}
                     >
-                      DPDP Act 2023 compliance &amp; consent policy
+                      Consent records and data requests
                     </Text>
                   </View>
                 </View>

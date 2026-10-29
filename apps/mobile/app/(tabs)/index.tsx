@@ -33,6 +33,7 @@ import { ClusterCheckInFeed } from '@/components/ui/ClusterCheckInFeed';
 import { useToast } from '@/components/ui/Toast';
 import { attendanceService, dashboardService, leaveService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { getAccuratePosition } from '@/lib/location';
 
 /**
  * Revamped Role-Resolved Home Screen (Screen 4A & 4B)
@@ -111,17 +112,40 @@ export default function RoleResolvedDashboardScreen() {
     toast.info('Shift & cloud synced.');
   };
 
+  /**
+   * Punch from Home the way the Attendance tab does: with the location at
+   * that moment. Without it the server can't check the workplace area and
+   * sends every Home punch to the manager for review — and the confirm
+   * text, the consent notice and the Privacy Policy all say location is
+   * captured at check-in and check-out.
+   */
+  const punchWithLocation = async (action: 'check-in' | 'check-out') => {
+    const { position, error } = await getAccuratePosition();
+    if (!position) {
+      toast.error('Location needed', error || 'Turn on location to check in or out.');
+      return null;
+    }
+    return attendanceService.punch(action, {
+      latitude: position.latitude,
+      longitude: position.longitude,
+      accuracy: position.accuracy ?? undefined,
+      timestamp: position.timestamp,
+      isMocked: position.isMocked,
+    });
+  };
+
   const handleCheckOut = async () => {
     Alert.alert(
       'Confirm Check-Out',
-      'Location will be captured at check-out time. Confirm punch out?',
+      'Your location at this moment will be saved with your check-out. Confirm punch out?',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Check Out',
           style: 'destructive',
           onPress: async () => {
-            const res = await attendanceService.punch('check-out');
+            const res = await punchWithLocation('check-out');
+            if (!res) return;
             if (res.ok) {
               setIsCheckedIn(false);
               toast.info(res.message || 'Checked Out successfully. Shift ended.');
@@ -136,7 +160,8 @@ export default function RoleResolvedDashboardScreen() {
   };
 
   const handleCheckIn = async () => {
-    const res = await attendanceService.punch('check-in');
+    const res = await punchWithLocation('check-in');
+    if (!res) return;
     if (res.ok) {
       setIsCheckedIn(true);
       toast.success(res.message || 'Checked In successfully.');

@@ -5,7 +5,6 @@ import { getDb } from "@/lib/db";
 import { getAppSession } from "@/lib/auth/session";
 import { recordAuditEvent } from "@/lib/audit";
 import { requirePlatformAdmin } from "@/lib/authz/guard";
-import { emailConfigured, sendMail } from "@/lib/email/send";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { CONTROLLER, CURRENT_DOCUMENTS, type DocumentKey } from "./documents";
 import { choicesFor, requiredNoticeKeys, type PurposeChoice } from "./chain";
@@ -15,7 +14,8 @@ import {
   requestMeta,
   type ConsentEntry,
 } from "./record";
-import { DATA_REQUEST_DAYS, DATA_REQUEST_TYPES, dataRequestDueDate } from "./requests";
+import { createDataRequest } from "./data-requests";
+import { ACCOUNT_DELETION_PREFIX, DATA_REQUEST_DAYS, DATA_REQUEST_TYPES } from "./requests";
 
 /**
  * Consent and data-rights actions for signed-in people, and the
@@ -232,16 +232,18 @@ export async function withdrawAllConsentAction(input: {
   return { ok: true, message: "Your consent is withdrawn and you've been signed out." };
 }
 
-const requestSchema = z.object({
-  type: z.enum(DATA_REQUEST_TYPES),
-  details: z
-    .string()
-    .trim()
-    .min(10, "Tell us a little more, so we can act on it.")
-    .max(2000, "Please keep this under 2000 characters."),
-});
+const requestSchema = z
+  .object({
+    type: z.enum([...DATA_REQUEST_TYPES, "ACCOUNT_DELETION"]),
+    details: z.string().trim().max(2000, "Please keep this under 2000 characters."),
+  })
+  // Deleting the whole account needs no explanation; everything else does.
+  .refine((r) => r.type === "ACCOUNT_DELETION" || r.details.length >= 10, {
+    message: "Tell us a little more, so we can act on it.",
+    path: ["details"],
+  });
 
-/** Access / correction / erasure / grievance, answered within 90 days. */
+/** Access / correction / erasure / account deletion / grievance, answered within 90 days. */
 export async function submitDataRequestAction(
   input: z.input<typeof requestSchema>,
 ): Promise<Result> {
@@ -253,57 +255,21 @@ export async function submitDataRequestAction(
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the request." };
   }
-  const due = await createDataRequest({ ...parsed.data, session });
+  const { type, details } = parsed.data;
+  const { dueAt: due } = await createDataRequest(
+    type === "ACCOUNT_DELETION"
+      ? {
+          type: "ERASURE",
+          details: `${ACCOUNT_DELETION_PREFIX} on the FlowHRMS website.${details ? `\n\nReason given: ${details}` : ""}`,
+          session,
+        }
+      : { type, details, session },
+  );
   return {
     ok: true,
     message: "Your request is recorded.",
     detail: `We'll respond by ${new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: session.tenant.timezone }).format(due)} at the latest (${DATA_REQUEST_DAYS} days). You'll hear from ${CONTROLLER.email}.`,
   };
-}
-
-async function createDataRequest(input: {
-  type: (typeof DATA_REQUEST_TYPES)[number];
-  details: string;
-  session: NonNullable<Awaited<ReturnType<typeof getAppSession>>>;
-}): Promise<Date> {
-  const dueAt = dataRequestDueDate(new Date());
-  const row = await getDb().dataRequest.create({
-    data: {
-      userId: input.session.user.id,
-      email: input.session.user.email ?? "",
-      tenantId: input.session.tenant.id,
-      tenantName: input.session.tenant.name,
-      type: input.type,
-      details: input.details,
-      dueAt,
-    },
-  });
-  await recordAuditEvent(input.session, {
-    action: "data_request.created",
-    entityType: "data_request",
-    entityId: row.id,
-    metadata: { type: input.type },
-  });
-  if (emailConfigured() && process.env.SMTP_USER) {
-    const lines = [
-      `Type:    ${input.type}`,
-      `From:    ${input.session.user.displayName} <${input.session.user.email ?? "no email"}>`,
-      `Company: ${input.session.tenant.name}`,
-      `Due by:  ${dueAt.toISOString().slice(0, 10)}`,
-      "",
-      input.details,
-    ];
-    await sendMail({
-      to: process.env.SMTP_USER,
-      subject: `FlowHRMS data request (${input.type}) — ${input.session.tenant.name}`,
-      text: lines.join("\n"),
-      html: `<pre style="font:14px ui-monospace,monospace">${lines
-        .join("\n")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")}</pre>`,
-    });
-  }
-  return dueAt;
 }
 
 // ------------------------------------------------------------ Flowacord side

@@ -58,7 +58,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "FlowHRMS needs access to your photos to upload receipts and documentation."
+          "photosPermission": "FlowHRMS needs access to your photos to upload receipts and documentation.",
+          "microphonePermission": false
         }
       ],
       "expo-sharing"

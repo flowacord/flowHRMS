@@ -30,6 +30,7 @@ import {
   FileText,
   Sparkles,
   UserCheck,
+  Trash2,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import { getTheme } from '@/constants/Theme';
@@ -290,10 +291,16 @@ export function NavigationHub({
         },
         {
           title: 'DPDP Privacy & Consent',
-          subtitle: 'Statutory compliance & data processing rights',
+          subtitle: 'What you agreed to, and your data rights',
           icon: ShieldCheck,
           route: '/consent',
           onPress: onConsentPress || (() => router.push('/consent')),
+        },
+        {
+          title: 'Delete Account',
+          subtitle: 'Ask for your account and data to be deleted',
+          icon: Trash2,
+          route: '/delete-account',
         },
         {
           title: 'Help & Knowledge Base',
@@ -364,6 +371,12 @@ export function NavigationHub({
           icon: ShieldCheck,
           route: '/consent',
           onPress: onConsentPress || (() => router.push('/consent')),
+        },
+        {
+          title: 'Delete Account',
+          subtitle: 'Ask for your account and data to be deleted',
+          icon: Trash2,
+          route: '/delete-account',
         },
         {
           title: 'Help & Support',

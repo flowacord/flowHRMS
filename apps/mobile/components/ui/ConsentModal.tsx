@@ -194,7 +194,7 @@ export function ConsentModal({
             </Text>
             {alreadyAccepted
               ? ', your DPDP Act 2023 data governance affirmations are active on record. You can review your consent scope below.'
-              : ', please read how your personal data is used in FlowHRMS and give your consent. You can withdraw it later from Account → Privacy & consent.'}
+              : ', please read how your personal data is used in FlowHRMS and give your consent. You can withdraw it later on the FlowHRMS website (Account → Privacy & consent), or ask for your account to be deleted from Menu → Delete Account in this app.'}
           </Text>
 
           {/* Already Accepted Status Banner vs Trust Reassurance Banner */}

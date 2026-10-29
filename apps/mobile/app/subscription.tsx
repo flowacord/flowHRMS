@@ -161,8 +161,7 @@ export default function SubscriptionScreen() {
       <body>
         <div class="inv-header">
           <div>
-            <h1 class="brand-title">FLOWHRMS TECHNOLOGIES</h1>
-            <p class="brand-sub">GSTIN: 27AACCF1234F1Z5 • State: Maharashtra (27)</p>
+            <h1 class="brand-title">Flowacord</h1>
             <p class="brand-sub">Enterprise Cloud HRMS & Workforce Infrastructure</p>
           </div>
           <div class="inv-tag">
@@ -197,7 +196,7 @@ export default function SubscriptionScreen() {
           </thead>
           <tbody>
             <tr>
-              <td><strong>FlowHRMS PRO Subscription</strong><br/><span style="font-size: 11px; color: #64748B;">Multi-branch attendance, payroll automation, biometric geofencing (50 Users)</span></td>
+              <td><strong>FlowHRMS PRO Subscription</strong><br/><span style="font-size: 11px; color: #64748B;">Multi-branch attendance, payroll inputs, location-checked check-in (50 Users)</span></td>
               <td>998313</td>
               <td>1 mo</td>
               <td>₹2,999.00</td>
@@ -638,7 +637,7 @@ export default function SubscriptionScreen() {
                 <View style={styles.featureItem}>
                   <Check size={14} color={t.colors.accentPositive} />
                   <Text style={[styles.featureText, { color: t.colors.textSecondary }]}>
-                    Custom payroll integrations & biometric sync
+                    Custom payroll integrations
                   </Text>
                 </View>
               </View>

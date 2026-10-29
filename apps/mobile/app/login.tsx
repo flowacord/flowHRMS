@@ -28,7 +28,6 @@ import {
   Phone,
   CheckCircle2,
   ArrowRight,
-  Fingerprint,
   X,
   Sparkles,
 } from 'lucide-react-native';
@@ -38,6 +37,8 @@ import { ConsentModal } from '@/components/ui/ConsentModal';
 import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/lib/auth-context';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
+import { supabase } from '@/lib/supabase';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 
 type AuthMode = 'sign-in' | 'sign-up';
 const SAVED_EMAIL_KEY = '@flowhrms_saved_email';
@@ -91,6 +92,7 @@ export default function LoginScreen() {
   // Modals
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotSending, setForgotSending] = useState(false);
   const [consentModalVisible, setConsentModalVisible] = useState(false);
 
   const scrollViewRef = useRef<ScrollView>(null);
@@ -232,12 +234,35 @@ export default function LoginScreen() {
     }
   };
 
-  const handleSendResetLink = () => {
-    if (!forgotEmail.trim() || !forgotEmail.includes('@')) {
+  /**
+   * The same reset the website's Forgot password page sends: Supabase emails
+   * a link that opens the website's /reset page to choose a new password.
+   * The message is the same whether or not the address has an account, so
+   * this screen can't be used to find out who does.
+   */
+  const handleSendResetLink = async () => {
+    const email = forgotEmail.trim();
+    if (!email || !email.includes('@')) {
       toast.error('Please enter a valid registered email address.');
       return;
     }
-    toast.success(`Password reset instructions sent to ${forgotEmail}.`);
+    setForgotSending(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: LEGAL_URLS.passwordReset,
+    });
+    setForgotSending(false);
+    if (error && /rate|limit|too many/i.test(error.message)) {
+      toast.error('Too many attempts', 'Please wait a few minutes before asking for another link.');
+      return;
+    }
+    if (error && /network|fetch/i.test(error.message)) {
+      toast.error('Unable to connect. Please check your internet connection.');
+      return;
+    }
+    toast.success(
+      'Check your email',
+      `If ${email} has a FlowHRMS account, a reset link is on its way. It opens the FlowHRMS website.`,
+    );
     setForgotModalVisible(false);
   };
 
@@ -426,6 +451,20 @@ export default function LoginScreen() {
                   </View>
                   <Text style={[styles.rememberText, { color: t.colors.textSecondary }]}>
                     Remember my email on this device
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Forgot password — the reset modal was unreachable without this */}
+                <TouchableOpacity
+                  style={styles.forgotRow}
+                  onPress={() => {
+                    setForgotEmail(email.trim());
+                    setForgotModalVisible(true);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.forgotLink, { color: FlowTheme.colors.brandPrimary }]}>
+                    Forgot password?
                   </Text>
                 </TouchableOpacity>
 
@@ -701,10 +740,32 @@ export default function LoginScreen() {
               </View>
             )}
 
-            {/* Footer security note */}
+            {/* Footer: the policies, reachable before signing in */}
             <View style={styles.securityFooter}>
               <Text style={[styles.securityText, { color: t.colors.textTertiary }]}>
-                🔒 256-bit encrypted • Tenant isolated • DPDP Act 2023 compliant
+                <Text
+                  style={{ color: FlowTheme.colors.brandPrimary, fontWeight: '600' }}
+                  onPress={() => openWebPage(LEGAL_URLS.privacyPolicy)}
+                  accessibilityRole="link"
+                >
+                  Privacy Policy
+                </Text>
+                {'  •  '}
+                <Text
+                  style={{ color: FlowTheme.colors.brandPrimary, fontWeight: '600' }}
+                  onPress={() => openWebPage(LEGAL_URLS.terms)}
+                  accessibilityRole="link"
+                >
+                  Terms
+                </Text>
+                {'  •  '}
+                <Text
+                  style={{ color: FlowTheme.colors.brandPrimary, fontWeight: '600' }}
+                  onPress={() => openWebPage(LEGAL_URLS.deleteAccount)}
+                  accessibilityRole="link"
+                >
+                  Delete account
+                </Text>
               </Text>
             </View>
           </View>
@@ -756,10 +817,19 @@ export default function LoginScreen() {
             </View>
 
             <TouchableOpacity
-              style={[styles.primaryButton, { backgroundColor: FlowTheme.colors.brandPrimary }]}
+              style={[
+                styles.primaryButton,
+                { backgroundColor: FlowTheme.colors.brandPrimary },
+                forgotSending && { opacity: 0.8 },
+              ]}
               onPress={handleSendResetLink}
+              disabled={forgotSending}
             >
-              <Text style={styles.primaryButtonText}>Send Reset Link</Text>
+              {forgotSending ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryButtonText}>Send Reset Link</Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>
@@ -884,6 +954,10 @@ const styles = StyleSheet.create({
   forgotLink: {
     fontSize: 13,
     fontWeight: '600',
+  },
+  forgotRow: {
+    alignSelf: 'flex-end',
+    paddingVertical: 6,
   },
   rememberRow: {
     flexDirection: 'row',

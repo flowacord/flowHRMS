@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
-import { DATA_REQUEST_LABEL, daysUntilDue } from "@/lib/consent/requests";
+import { daysUntilDue, requestLabel } from "@/lib/consent/requests";
 import { RequestControls } from "./RequestControls";
 
 export const metadata: Metadata = { title: "Data requests" };
@@ -56,7 +56,7 @@ export default async function DataRequestsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h2 className="font-heading text-h3 text-text-primary">
-                      {DATA_REQUEST_LABEL[r.type]} · {r.email}
+                      {requestLabel(r)} · {r.email}
                     </h2>
                     <p className="mt-0.5 text-secondary text-text-secondary">
                       {r.tenantName ?? "No company"} · received{" "}
