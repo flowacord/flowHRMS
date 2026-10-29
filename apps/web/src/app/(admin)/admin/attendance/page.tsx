@@ -16,8 +16,10 @@ import {
   formatClockTime,
   formatDistance,
   formatDuration,
+  isAutoCheckedOut,
   workDateInTimezone,
 } from "@/lib/attendance/policy";
+import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import { ExceptionQueue } from "./ExceptionQueue";
 import { membersOffOn } from "@/lib/attendance/work-calendar";
 import { BranchFilter } from "@/components/filters/BranchFilter";
@@ -69,6 +71,12 @@ export default async function AdminAttendancePage({
     ...(visible ? { membershipId: { in: visible } } : {}),
   };
   const peopleWhere = branchFilter ? { branchId: branchFilter } : {};
+
+  // So nobody whose shift the auto check-out rule has ended is still
+  // counted as in. A no-op unless the company has the rule on.
+  if (!devFixtureOffline()) {
+    await settleAutoCheckOuts({ tenantId: session.tenant.id, timezone: tz, now: new Date() });
+  }
 
   const [records, exceptions, headcount] = devFixtureOffline()
     ? [[], [], 0]
@@ -287,7 +295,7 @@ export default async function AdminAttendancePage({
                           : "—"}{" "}
                         · Out{" "}
                         {record.checkOutAt
-                          ? formatClockTime(record.checkOutAt, tz)
+                          ? `${formatClockTime(record.checkOutAt, tz)}${isAutoCheckedOut(record) ? " (auto)" : ""}`
                           : "—"}{" "}
                         · {worked != null ? formatDuration(worked) : "—"}
                       </p>
@@ -354,7 +362,7 @@ export default async function AdminAttendancePage({
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono text-data tabular-nums">
                           {record.checkOutAt
-                            ? formatClockTime(record.checkOutAt, tz)
+                            ? `${formatClockTime(record.checkOutAt, tz)}${isAutoCheckedOut(record) ? " (auto)" : ""}`
                             : "—"}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono text-data tabular-nums">

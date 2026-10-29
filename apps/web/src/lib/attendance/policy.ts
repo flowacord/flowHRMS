@@ -95,7 +95,9 @@ export function hasUnrecordedCheckOut(
  * recorded, is the honest answer. Nothing fills in the real time later:
  * the missed-punch correction flow was taken out in hardening batch 5
  * (ATTENDANCE.missed_punch_correction is `built: false`), so those hours
- * stay uncounted.
+ * stay uncounted. The one exception is a company's own auto check-out rule
+ * (autoCheckOutTime below): that closes the visit at the shift end, and
+ * the hours count up to it.
  */
 export function workedMinutes(punches: readonly WorkedPunch[], now: Date): number {
   let total = 0;
@@ -554,6 +556,29 @@ export interface AttendanceSnapshot {
   consequenceSentence?: string | null;
   /** Phase 3 shape kept for old rows. */
   radiusM?: number | null;
+  /**
+   * Set when the company's auto check-out rule closed the day, not the
+   * person (lib/attendance/auto-checkout.ts). `at` is the check-out it wrote.
+   */
+  autoCheckOut?: { at: string; afterMinutes: number; policyVersion: number };
+}
+
+/**
+ * Was this record's check-out written by the auto check-out rule? Only
+ * while the check-out it wrote is still the record's: a later visit and a
+ * real check-out (multiple punch) make the day the person's own again.
+ */
+export function isAutoCheckedOut(record: {
+  checkOutAt: Date | null;
+  policySnapshot?: unknown;
+}): boolean {
+  const auto = (record.policySnapshot as AttendanceSnapshot | null | undefined)
+    ?.autoCheckOut;
+  return (
+    auto != null &&
+    record.checkOutAt != null &&
+    auto.at === record.checkOutAt.toISOString()
+  );
 }
 
 export interface RecordDescription {
@@ -660,6 +685,125 @@ export function formatShiftTime(minutes: number): string {
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+/** How far a moment in `timeZone` is ahead of UTC, in milliseconds. */
+function timezoneOffsetMs(at: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(new Date(at));
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? "0");
+  const wallClockAsUtc = Date.UTC(
+    part("year"),
+    part("month") - 1,
+    part("day"),
+    part("hour"),
+    part("minute"),
+    part("second"),
+  );
+  return wallClockAsUtc - Math.floor(at / 1000) * 1000;
+}
+
+/** The moment `minutes` past midnight on local date `key` (YYYY-MM-DD) in `timeZone`. */
+export function momentInTimezone(key: string, minutes: number, timeZone: string): Date {
+  const [year, month, day] = key.split("-").map(Number);
+  const wallClock = Date.UTC(year, month - 1, day) + minutes * 60_000;
+  // Twice, so a moment either side of a clock change lands on the right offset.
+  const first = wallClock - timezoneOffsetMs(wallClock, timeZone);
+  return new Date(wallClock - timezoneOffsetMs(first, timeZone));
+}
+
+/* ------------------------------------------------------------------------
+ * Auto check-out.
+ *
+ * Off unless a company switches it on (Attendance settings). FlowHRMS
+ * otherwise never writes a check-out nobody gave it (DECISIONS.md D-P6-04);
+ * with it on, the COMPANY has given one — the end of the shift — and the
+ * record says the check-out was automatic rather than passing it off as a
+ * tap (isAutoCheckedOut).
+ * --------------------------------------------------------------------- */
+
+/** The auto check-out part of the attendance policy. */
+export interface AutoCheckOutPolicy {
+  autoCheckOut?: boolean;
+  /** Minutes after the shift ends; 0 checks out exactly at the shift end. */
+  autoCheckOutAfterMinutes?: number;
+  /** When it was switched on. Visits that began earlier are left as they are. */
+  autoCheckOutSince?: string | null;
+}
+
+/** The longest an admin can leave after the shift end — room for overtime. */
+export const MAX_AUTO_CHECK_OUT_DELAY_MINUTES = 240;
+
+/**
+ * The auto check-out settings to store, given the ones in force. The start
+ * date is kept while the rule stays on and set afresh when it is switched
+ * on, so switching it on never reaches back over days already recorded.
+ */
+export function nextAutoCheckOutPolicy(
+  previous: AutoCheckOutPolicy | null | undefined,
+  next: { autoCheckOut: boolean; autoCheckOutAfterMinutes: number },
+  now: Date,
+): Required<AutoCheckOutPolicy> {
+  const since = next.autoCheckOut
+    ? previous?.autoCheckOut && previous.autoCheckOutSince
+      ? previous.autoCheckOutSince
+      : now.toISOString()
+    : null;
+  return {
+    autoCheckOut: next.autoCheckOut,
+    autoCheckOutAfterMinutes: next.autoCheckOutAfterMinutes,
+    autoCheckOutSince: since,
+  };
+}
+
+/**
+ * When the auto check-out rule closes a visit left open: the first end of
+ * the person's shift after they checked in, plus the company's delay.
+ *
+ * Null when the rule does not cover the visit — it is off, the visit began
+ * before it was switched on, or the closing time would be further than
+ * MAX_OPEN_VISIT_HOURS from the check-in (someone who checked in after
+ * their shift had already ended has no shift end to be closed at).
+ */
+export function autoCheckOutTime(input: {
+  checkInAt: Date;
+  shiftEndMinutes: number;
+  timezone: string;
+  policy: AutoCheckOutPolicy | null | undefined;
+}): Date | null {
+  const { checkInAt, shiftEndMinutes, timezone, policy } = input;
+  if (!policy?.autoCheckOut) return null;
+
+  if (policy.autoCheckOutSince) {
+    const since = new Date(policy.autoCheckOutSince);
+    if (!Number.isNaN(since.getTime()) && checkInAt < since) return null;
+  }
+
+  const checkInDay = workDateInTimezone(checkInAt, timezone);
+  let shiftEnd = momentInTimezone(dateKey(checkInDay), shiftEndMinutes, timezone);
+  if (shiftEnd <= checkInAt) {
+    // A night shift, or a check-in after today's end: the next one.
+    const nextDay = new Date(checkInDay.getTime() + 24 * 3_600_000);
+    shiftEnd = momentInTimezone(dateKey(nextDay), shiftEndMinutes, timezone);
+  }
+
+  const delay = Math.min(
+    MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
+    Math.max(0, Math.round(policy.autoCheckOutAfterMinutes ?? 0)),
+  );
+  const at = new Date(shiftEnd.getTime() + delay * 60_000);
+  if (at.getTime() - checkInAt.getTime() > MAX_OPEN_VISIT_HOURS * 3_600_000) {
+    return null;
+  }
+  return at;
 }
 
 /** A queued action older than this is refused rather than back-dated. */

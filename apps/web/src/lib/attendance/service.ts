@@ -8,6 +8,7 @@ import { getPolicy, getPolicyVersion } from "@/lib/policies";
 import { dateKey, offDayOn, personWeeklyOff } from "./calendar";
 import { loadWorkCalendar } from "./work-calendar";
 import { BUILT_IN_SHIFT } from "./shifts";
+import { settleAutoCheckOuts } from "./auto-checkout";
 import {
   candidateBranches,
   effectiveRadiusM,
@@ -136,7 +137,17 @@ export async function loadAttendanceContext(
   const workCalendar = await loadWorkCalendar(session.tenant.id);
   const personOff = personWeeklyOff(workCalendar, membership ?? null);
 
-  const workDate = workDateInTimezone(new Date(), session.tenant.timezone);
+  // Before reading the day, so a visit the company's auto check-out rule
+  // has already ended is shown — and judged by check-in — as closed.
+  const now = new Date();
+  await settleAutoCheckOuts({
+    tenantId: session.tenant.id,
+    timezone: session.tenant.timezone,
+    now,
+    membershipId: session.membership.id,
+  });
+
+  const workDate = workDateInTimezone(now, session.tenant.timezone);
   const record = await db.attendanceRecord.findUnique({
     where: {
       tenantId_membershipId_workDate: {

@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Alert,
+  Switch,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -27,6 +28,7 @@ import {
   X,
   Shield,
   LocateFixed,
+  LogOut,
 } from 'lucide-react-native';
 import { Modal } from 'react-native';
 import { getTheme } from '@/constants/Theme';
@@ -50,6 +52,8 @@ const DAYS_OF_WEEK = [
 const GRACE_PRESETS = [5, 10, 15, 30];
 const LATE_PRESETS = [2, 3, 4, 5];
 const RADIUS_PRESETS = [100, 300, 500];
+/** Minutes after the shift end; 0 is exactly at the end. */
+const AUTO_CHECK_OUT_PRESETS = [0, 30, 60, 120];
 
 interface LiveBranch {
   id: string;
@@ -85,6 +89,8 @@ export default function AttendanceRulesScreen() {
   const [geofenceRadius, setGeofenceRadius] = useState(300);
   const [branches, setBranches] = useState<LiveBranch[]>([]);
   const [policyVersion, setPolicyVersion] = useState(1);
+  const [autoCheckOut, setAutoCheckOut] = useState(false);
+  const [autoCheckOutAfter, setAutoCheckOutAfter] = useState(0);
 
   // Branch Edit Modal State (Strictly Admin / Owner)
   const [editingBranch, setEditingBranch] = useState<LiveBranch | null>(null);
@@ -128,6 +134,12 @@ export default function AttendanceRulesScreen() {
         if (typeof data.version === 'number') {
           setPolicyVersion(data.version);
         }
+        if (typeof data.autoCheckOut === 'boolean') {
+          setAutoCheckOut(data.autoCheckOut);
+        }
+        if (typeof data.autoCheckOutAfterMinutes === 'number') {
+          setAutoCheckOutAfter(data.autoCheckOutAfterMinutes);
+        }
       }
       setHasChanges(false);
     } catch (err: unknown) {
@@ -166,6 +178,8 @@ export default function AttendanceRulesScreen() {
         weeklyOff,
         latePenaltyDays: lateDeductionDays,
         geofenceRadiusMeters: geofenceRadius,
+        autoCheckOut,
+        autoCheckOutAfterMinutes: autoCheckOutAfter,
       });
 
       if (res && res.ok) {
@@ -461,6 +475,86 @@ export default function AttendanceRulesScreen() {
                   })}
                 </View>
               </View>
+            </View>
+
+            {/* Section 1b: Auto Check-Out at the end of the shift */}
+            <View
+              style={[
+                styles.sectionCard,
+                {
+                  backgroundColor: t.colors.surfaceDefault,
+                  borderColor: t.colors.borderDefault,
+                },
+              ]}
+            >
+              <View style={styles.sectionTitleRow}>
+                <LogOut size={16} color={t.colors.brandPrimary} />
+                <Text style={[styles.sectionHeading, { color: t.colors.textPrimary, flex: 1 }]}>
+                  Auto Check-Out
+                </Text>
+                <Switch
+                  value={autoCheckOut}
+                  onValueChange={(on) => {
+                    setAutoCheckOut(on);
+                    setHasChanges(true);
+                  }}
+                  trackColor={{ true: t.colors.brandPrimary, false: t.colors.borderDefault }}
+                  accessibilityLabel="Check people out automatically at the end of their shift"
+                />
+              </View>
+
+              <Text style={[styles.hintText, { color: t.colors.textTertiary }]}>
+                {autoCheckOut
+                  ? `Anyone still checked in is checked out ${autoCheckOutAfter > 0 ? `${autoCheckOutAfter} minutes after` : 'at'} the end of their shift. The record shows it was automatic. Applies to check-ins from when you turn it on.`
+                  : 'Off: a forgotten check-out stays open and its hours are not counted.'}
+              </Text>
+
+              {autoCheckOut && (
+                <View style={[styles.subFieldBlock, { marginTop: 12 }]}>
+                  <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary }]}>
+                    Check out after the shift ends
+                  </Text>
+                  <View style={styles.chipsRow}>
+                    {AUTO_CHECK_OUT_PRESETS.map((m) => {
+                      const isSelected = autoCheckOutAfter === m;
+                      return (
+                        <TouchableOpacity
+                          key={m}
+                          style={[
+                            styles.presetChip,
+                            {
+                              backgroundColor: isSelected
+                                ? t.colors.brandPrimarySubtle
+                                : t.colors.surfaceCanvas,
+                              borderColor: isSelected
+                                ? t.colors.brandPrimary
+                                : t.colors.borderDefault,
+                            },
+                          ]}
+                          onPress={() => {
+                            setAutoCheckOutAfter(m);
+                            setHasChanges(true);
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.presetChipText,
+                              {
+                                color: isSelected
+                                  ? t.colors.brandPrimary
+                                  : t.colors.textPrimary,
+                                fontWeight: isSelected ? '700' : '500',
+                              },
+                            ]}
+                          >
+                            {m === 0 ? 'At shift end' : `+${m} mins`}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
             </View>
 
             {/* Section 2: Weekly Off Days */}

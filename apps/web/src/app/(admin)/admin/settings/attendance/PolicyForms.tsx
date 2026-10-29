@@ -16,6 +16,7 @@ import {
 } from "@/lib/policies/actions";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { BUILT_IN_SHIFT, formatShiftRange } from "@/lib/attendance/shifts";
+import { MAX_AUTO_CHECK_OUT_DELAY_MINUTES } from "@/lib/attendance/policy";
 
 /**
  * Policy editors. Each states the effect of its rule in plain words so an
@@ -56,6 +57,8 @@ export function PolicyForms({
     graceMinutes: number;
     radiusM: number;
     requireReasonOutsideArea: boolean;
+    autoCheckOut: boolean;
+    autoCheckOutAfterMinutes: number;
   };
   attendanceVersion: number;
   locationsUsingDefault: number;
@@ -73,6 +76,11 @@ export function PolicyForms({
   const [requireReason, setRequireReason] = useState(
     attendance.requireReasonOutsideArea,
   );
+  const [autoCheckOut, setAutoCheckOut] = useState(attendance.autoCheckOut);
+  const [autoAfter, setAutoAfter] = useState(
+    String(attendance.autoCheckOutAfterMinutes),
+  );
+  const autoAfterMinutes = Number(autoAfter || 0);
 
   const [lates, setLates] = useState(String(payroll.latesPerDeductedDay));
   const [deductAbsent, setDeductAbsent] = useState(payroll.deductAbsentDays);
@@ -119,6 +127,35 @@ export function PolicyForms({
               helper="Employees can always check in; the reason goes to their manager."
             />
           </div>
+          <div className="mt-2">
+            <Checkbox
+              checked={autoCheckOut}
+              onChange={(e) => setAutoCheckOut(e.target.checked)}
+              label="Check people out automatically at the end of their shift"
+              helper={
+                attendance.autoCheckOut
+                  ? "Anyone still checked in then is checked out at that time, and the record shows it was automatic."
+                  : "Anyone still checked in then is checked out at that time, and the record shows it was automatic. Applies to check-ins from when you save; days already recorded stay as they are."
+              }
+            />
+          </div>
+          {autoCheckOut && (
+            <Input
+              label="Check out this long after the shift ends"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={MAX_AUTO_CHECK_OUT_DELAY_MINUTES}
+              suffix="minutes"
+              helper={
+                autoAfterMinutes > 0
+                  ? `Someone on a shift ending at 18:30 is checked out at ${toTime((18 * 60 + 30 + autoAfterMinutes) % (24 * 60))} if they haven't checked out themselves. Their hours count up to then.`
+                  : "0 checks people out exactly at the shift end. Allow longer if people often work late — anyone still working then is checked out too."
+              }
+              value={autoAfter}
+              onChange={(e) => setAutoAfter(e.target.value)}
+            />
+          )}
         </div>
         <div className="mt-4">
           <Button
@@ -129,6 +166,8 @@ export function PolicyForms({
                   graceMinutes: Number(grace || 0),
                   radiusM: Number(radius || 300),
                   requireReasonOutsideArea: requireReason,
+                  autoCheckOut,
+                  autoCheckOutAfterMinutes: autoAfterMinutes,
                 });
                 if (result.ok) {
                   show({ variant: "success", message: result.message });

@@ -11,8 +11,10 @@ import {
   describeAttendanceRecord,
   formatClockTime,
   formatDuration,
+  isAutoCheckedOut,
   workDateInTimezone,
 } from "@/lib/attendance/policy";
+import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import {
   AttendanceCalendar,
   type CalendarDay,
@@ -30,6 +32,15 @@ export default async function EmployeeAttendancePage() {
   const monthStart = new Date(
     Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1),
   );
+
+  if (!devFixtureOffline()) {
+    await settleAutoCheckOuts({
+      tenantId: session.tenant.id,
+      timezone: tz,
+      now: new Date(),
+      membershipId: session.membership.id,
+    });
+  }
 
   const records = devFixtureOffline()
     ? []
@@ -67,7 +78,7 @@ export default async function EmployeeAttendancePage() {
         status: statusFor(record),
         detail: [
           `In ${record.checkInAt ? formatClockTime(record.checkInAt, tz) : "—"}`,
-          `Out ${record.checkOutAt ? formatClockTime(record.checkOutAt, tz) : "—"}`,
+          `Out ${record.checkOutAt ? `${formatClockTime(record.checkOutAt, tz)}${isAutoCheckedOut(record) ? " (auto)" : ""}` : "—"}`,
           worked != null ? formatDuration(worked) : null,
         ]
           .filter(Boolean)
@@ -158,7 +169,7 @@ export default async function EmployeeAttendancePage() {
                         <dt>Out</dt>
                         <dd className="text-text-primary">
                           {record.checkOutAt
-                            ? formatClockTime(record.checkOutAt, tz)
+                            ? `${formatClockTime(record.checkOutAt, tz)}${isAutoCheckedOut(record) ? " (auto)" : ""}`
                             : "—"}
                         </dd>
                       </div>
