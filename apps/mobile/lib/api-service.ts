@@ -685,6 +685,45 @@ export const auditService = {
   getAuditLogs: featureService.getAuditLogs,
 };
 
+export interface DataRequestItem {
+  id: string;
+  type: string;
+  label: string;
+  accountDeletion: boolean;
+  status: 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'REJECTED';
+  createdAt: string;
+  dueAt: string;
+  response: string | null;
+}
+
+// 13. Data requests — the in-app account deletion pathway.
+// The server records the request; Flowacord staff carry out the deletion.
+export const dataRequestService = {
+  async list(): Promise<{ ok: boolean; requests: DataRequestItem[]; error?: string }> {
+    const res = await apiClient<any>('/data-requests', { method: 'GET' });
+    if (res.data?.ok) {
+      return { ok: true, requests: (res.data.data ?? []) as DataRequestItem[] };
+    }
+    return { ok: false, requests: [], error: res.error || res.data?.error || 'Could not load your requests.' };
+  },
+
+  async requestAccountDeletion(reason?: string) {
+    const res = await apiClient<any>('/data-requests', {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason?.trim() || undefined }),
+    });
+    if (res.data?.ok) {
+      return {
+        ok: true,
+        existing: Boolean(res.data.existing),
+        message: res.data.message as string,
+        dueAt: res.data.data?.dueAt as string | undefined,
+      };
+    }
+    return { ok: false, error: res.error || res.data?.error || 'Could not send your request.' };
+  },
+};
+
 export interface WorkspaceItem {
   id: string;
   name: string;

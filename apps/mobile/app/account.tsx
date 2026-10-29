@@ -41,7 +41,10 @@ import {
   Check,
   Plus,
   X,
+  FileText,
+  Trash2,
 } from 'lucide-react-native';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
@@ -848,7 +851,7 @@ export default function AccountScreen() {
             </View>
           </Card>
 
-          {/* Card 3: Privacy & DPDP Compliance Link */}
+          {/* Card 3: Privacy — consent, the policy, and account deletion */}
           <Card style={styles.cardSpacing}>
             <TouchableOpacity
               style={styles.navRow}
@@ -869,7 +872,46 @@ export default function AccountScreen() {
                     Privacy & DPDP Consent
                   </Text>
                   <Text style={[styles.navRowDesc, { color: t.colors.textTertiary }]}>
-                    Data protection records, workplace terms & audit rights
+                    What you agreed to, and the notices behind it
+                  </Text>
+                </View>
+              </View>
+              <ChevronRight size={18} color={t.colors.textTertiary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.navRow, styles.navRowDivider, { borderTopColor: t.colors.borderSubtle }]}
+              onPress={() => openWebPage(LEGAL_URLS.privacyPolicy)}
+              activeOpacity={0.7}
+              accessibilityRole="link"
+            >
+              <View style={styles.navRowLeft}>
+                <View style={[styles.iconWrap, { backgroundColor: t.colors.brandPrimarySubtle }]}>
+                  <FileText size={18} color={t.colors.brandPrimary} />
+                </View>
+                <View style={styles.navRowTextWrap}>
+                  <Text style={[styles.navRowTitle, { color: t.colors.textPrimary }]}>Privacy Policy</Text>
+                  <Text style={[styles.navRowDesc, { color: t.colors.textTertiary }]}>
+                    How FlowHRMS handles your data
+                  </Text>
+                </View>
+              </View>
+              <ChevronRight size={18} color={t.colors.textTertiary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.navRow, styles.navRowDivider, { borderTopColor: t.colors.borderSubtle }]}
+              onPress={() => router.push('/delete-account')}
+              activeOpacity={0.7}
+            >
+              <View style={styles.navRowLeft}>
+                <View style={[styles.iconWrap, { backgroundColor: t.colors.status.error.bg }]}>
+                  <Trash2 size={18} color={t.colors.status.error.fg} />
+                </View>
+                <View style={styles.navRowTextWrap}>
+                  <Text style={[styles.navRowTitle, { color: t.colors.status.error.fg }]}>Delete account</Text>
+                  <Text style={[styles.navRowDesc, { color: t.colors.textTertiary }]}>
+                    Ask for your account and data to be deleted
                   </Text>
                 </View>
               </View>
@@ -1296,6 +1338,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  navRowDivider: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
   },
   navRowLeft: {
     flexDirection: 'row',

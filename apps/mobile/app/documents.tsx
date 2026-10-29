@@ -222,7 +222,7 @@ export default function DocumentsScreen() {
         setSelectedFileUri(null);
         toast.success(
           'Document Uploaded',
-          'File encrypted and safely stored in your company vault.'
+          'File uploaded and stored privately for your company.'
         );
       } else {
         toast.error('Upload Failed', res.error || 'Could not upload document.');
@@ -248,7 +248,7 @@ export default function DocumentsScreen() {
               const res = await featureService.deleteDocument(id);
               if (res.success) {
                 setDocuments((prev) => prev.filter((d) => d.id !== id));
-                toast.success('Document Removed', 'File deleted from encrypted vault.');
+                toast.success('Document Removed', 'Document removed from your vault.');
               } else {
                 toast.error('Error', res.error || 'Failed to delete document.');
               }
@@ -299,7 +299,7 @@ export default function DocumentsScreen() {
             Document Vault
           </Text>
           <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
-            Corporate KYC & Encrypted Records
+            Employee documents, stored privately
           </Text>
         </View>
 
@@ -330,7 +330,7 @@ export default function DocumentsScreen() {
         <View style={styles.trustLeft}>
           <Lock size={12} color="#059669" />
           <Text style={[styles.trustText, { color: t.colors.textSecondary }]}>
-            AES-256 Encrypted • Restricted Role Access
+            Private storage • Role-based access
           </Text>
         </View>
         <Text style={[styles.vaultCountText, { color: t.colors.brandPrimary }]}>
@@ -578,7 +578,7 @@ export default function DocumentsScreen() {
                   Upload to Vault
                 </Text>
                 <Text style={[styles.modalSub, { color: t.colors.textSecondary }]}>
-                  Encrypted corporate employee storage
+                  Private storage for employee documents
                 </Text>
               </View>
 
@@ -725,7 +725,7 @@ export default function DocumentsScreen() {
                 ) : (
                   <>
                     <UploadCloud size={16} color="#FFFFFF" strokeWidth={2.5} />
-                    <Text style={styles.submitUploadBtnText}>Encrypt & Upload</Text>
+                    <Text style={styles.submitUploadBtnText}>Upload</Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -806,7 +806,7 @@ export default function DocumentsScreen() {
               <View style={styles.previewMetaItem}>
                 <Text style={[styles.metaLabel, { color: t.colors.textTertiary }]}>Security</Text>
                 <Text style={[styles.metaValue, { color: t.colors.textPrimary }]}>
-                  AES-256 Bit Encrypted Storage
+                  Private; opens via short-lived link
                 </Text>
               </View>
             </View>

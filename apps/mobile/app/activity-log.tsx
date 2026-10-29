@@ -271,11 +271,11 @@ export default function ActivityLogScreen() {
             </View>
             <View style={styles.bannerText}>
               <Text style={[styles.bannerTitle, { color: t.colors.textPrimary }]}>
-                Immutable Compliance Ledger
+                Activity log
               </Text>
               <Text style={[styles.bannerDesc, { color: t.colors.textSecondary }]}>
-                Under DPDP Act 2023 regulations, system events are append-only. Each entry
-                cryptographically seals who acted, coordinates, and before/after changes.
+                FlowHRMS records who did what and when, with the before and after values
+                of each change. Entries are added, never edited.
               </Text>
             </View>
           </View>

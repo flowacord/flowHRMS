@@ -18,7 +18,8 @@
     "setup-storage": "tsx --tsconfig scripts/tsconfig.json scripts/setup-storage.ts",
     "backup": "tsx --tsconfig scripts/tsconfig.json scripts/backup.ts",
     "backup-rehearse": "tsx --tsconfig scripts/tsconfig.json scripts/backup-rehearse.ts",
-    "backup-open": "tsx --tsconfig scripts/tsconfig.json scripts/backup-open.ts"
+    "backup-open": "tsx --tsconfig scripts/tsconfig.json scripts/backup-open.ts",
+    "backup-prune": "tsx --tsconfig scripts/tsconfig.json scripts/backup-prune.ts"
   },
   "dependencies": {
     "@flowhrms/types": "*",
