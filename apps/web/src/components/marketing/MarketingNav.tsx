@@ -94,13 +94,13 @@ export function MarketingNav() {
           </Link>
         </div>
 
-        <div className="flex items-center gap-2 md:hidden">
+        <div className="m-nav-phone flex items-center gap-2 md:hidden">
           {/* Someone with an account is not browsing — they are trying to
               get in. Sign in sits in the bar, outlined so it never competes
               with the trial button beside it. */}
           <Link
             href="/sign-in"
-            className="whitespace-nowrap rounded-[11px] border-[1.5px] border-[color:var(--m-navy)] bg-white px-3 py-[9px] text-sm font-semibold text-[color:var(--m-navy)]"
+            className="m-nav-phone-signin whitespace-nowrap rounded-[11px] border-[1.5px] border-[color:var(--m-navy)] bg-white px-3 py-[9px] text-sm font-semibold text-[color:var(--m-navy)]"
           >
             Sign in
           </Link>

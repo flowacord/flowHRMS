@@ -329,3 +329,21 @@ html:has([data-surface="marketing"]) { scroll-behavior: smooth; }
   transition: color 0.15s ease;
 }
 .m-footer-link:hover { color: #fff; text-decoration: underline; }
+
+/* ------------------------------------------------- header on phones */
+/* The bar carries the wordmark, Sign in, Free trial and the menu. The
+   gutter above would push the menu past the edge, so phones get a
+   tighter bar; under 370 px Sign in moves to the menu alone. */
+@media (max-width: 480px) {
+  [data-surface="marketing"] .m-nav,
+  [data-surface="marketing"] .m-nav[data-scrolled="true"] {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  [data-surface="marketing"] .m-nav > a svg { width: auto; height: 21px; }
+  .m-nav-phone { gap: 6px; }
+  .m-nav-phone > a { padding-inline: 10px; }
+}
+@media (max-width: 369px) {
+  .m-nav-phone-signin { display: none; }
+}
