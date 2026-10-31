@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { fieldErrors, signInSchema } from "@flowhrms/validation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getDb } from "@/lib/db";
 import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
@@ -62,21 +63,28 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json().catch(() => ({}));
-    const { email, password } = body;
-
-    if (!email || !password || typeof email !== "string") {
-      console.log("❌ Missing email or password — returning 400");
+    // The shared sign-in rules (@flowhrms/validation signInSchema): a valid
+    // email, and any non-empty password — never the new-password rules, so
+    // an older password still signs in.
+    const parsed = signInSchema.safeParse(body);
+    if (!parsed.success) {
+      console.log("❌ Missing or malformed email or password — returning 400");
       return NextResponse.json(
-        { ok: false, error: "Email and password are required." },
+        {
+          ok: false,
+          error: parsed.error.issues[0]?.message ?? "Email and password are required.",
+          fieldErrors: fieldErrors(parsed.error),
+        },
         { status: 400 }
       );
     }
+    const { email, password } = parsed.data;
 
     // Per account as well as per address: the address can be made up, the
     // account being guessed at can't (lib/security/rate-limiter.ts).
     const accountLimit = await checkRateLimit(req, {
       action: "auth:sign-in:account",
-      identifier: email.trim(),
+      identifier: email,
       maxRequests: 10,
       windowSeconds: 15 * 60,
     });

@@ -1,6 +1,7 @@
 import "server-only";
 import { v2 as cloudinary } from "cloudinary";
 import { parseOurCloudinaryUrl, type CloudinaryFolder } from "./ref";
+import { keyHint, uploadLog } from "./log";
 
 /**
  * FlowHRMS Cloudinary Integration
@@ -38,6 +39,53 @@ export function isCloudinaryConfigured(): boolean {
   return Boolean(cloudName && apiKey && apiSecret);
 }
 
+/**
+ * Which settings the server is using, by name only, for the logs. A key
+ * taken from NEXT_PUBLIC_CLOUDINARY_API_KEY next to a newer secret is the
+ * usual cause of "Invalid Signature".
+ */
+export function cloudinaryConfigSummary() {
+  return {
+    cloudName: cloudName || "(none)",
+    cloudNameFrom: process.env.CLOUDINARY_CLOUD_NAME
+      ? "CLOUDINARY_CLOUD_NAME"
+      : process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME
+        ? "NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME"
+        : "(missing)",
+    key: keyHint(apiKey),
+    keyFrom: process.env.CLOUDINARY_API_KEY
+      ? "CLOUDINARY_API_KEY"
+      : process.env.NEXT_PUBLIC_CLOUDINARY_API_KEY
+        ? "NEXT_PUBLIC_CLOUDINARY_API_KEY"
+        : "(missing)",
+    secret: apiSecret ? "set" : "(missing)",
+  };
+}
+
+let credentialCheck: Promise<void> | null = null;
+
+/**
+ * Once per server start, ask Cloudinary whether the key and secret belong
+ * together, and log the answer. Does not hold up the upload that triggers
+ * it. A "failed" line here means every upload will get "Invalid Signature"
+ * until the two settings on the host are a matching pair.
+ */
+export function checkCloudinaryCredentialsOnce(): void {
+  if (credentialCheck || !isCloudinaryConfigured()) return;
+  credentialCheck = cloudinary.api
+    .ping()
+    .then(() => uploadLog("info", "credentials:ok", cloudinaryConfigSummary()))
+    .catch((err: unknown) => {
+      const e = err as { error?: { message?: string; http_code?: number }; message?: string };
+      uploadLog("error", "credentials:failed", {
+        ...cloudinaryConfigSummary(),
+        httpCode: e?.error?.http_code ?? null,
+        reason: e?.error?.message ?? e?.message ?? String(err),
+        hint: "The API key and secret on the host are not a matching pair, or the cloud name is wrong.",
+      });
+    });
+}
+
 export function getCloudinaryPublicConfig() {
   return {
     cloudName,
@@ -48,6 +96,7 @@ export function getCloudinaryPublicConfig() {
 
 export {
   CLOUDINARY_FOLDERS,
+  explainCloudinaryRefMismatch,
   isCloudinaryFolder,
   parseOurCloudinaryUrl,
   cloudinaryRefInTenant,
@@ -78,7 +127,11 @@ export function cloudinaryDeliveryUrl(url: string, ttlSeconds: number): string |
       type: ref.deliveryType,
       expires_at: Math.floor(Date.now() / 1000) + ttlSeconds,
     });
-  } catch {
+  } catch (err: unknown) {
+    uploadLog("error", "view-link:failed", {
+      publicId: ref.publicId,
+      reason: err instanceof Error ? err.message : String(err),
+    });
     return null;
   }
 }
@@ -143,7 +196,10 @@ export function generateUploadSignature(
       type: DELIVERY_TYPE,
     };
   } catch (err: unknown) {
-    console.error("[CLOUDINARY_SIGN_FAILED]", err);
+    uploadLog("error", "sign:exception", {
+      folder,
+      reason: err instanceof Error ? err.message : String(err),
+    });
     return { ok: false, error: "Upload couldn't be prepared. Try again." };
   }
 }

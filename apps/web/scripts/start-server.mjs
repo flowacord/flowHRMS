@@ -38,10 +38,22 @@ try {
   process.exit(1);
 }
 
+// Next.js calls itself at http://localhost:PORT to forward a Server Action
+// to the page that owns it, and to stream the page an action redirects to.
+// Node resolves "localhost" to ::1 first; on a host without IPv6 loopback
+// that call fails ("failed to forward action response: fetch failed") and
+// the forwarded action never runs. IPv4 first makes it 127.0.0.1.
+const nodeOptions = [process.env.NODE_OPTIONS, "--dns-result-order=ipv4first"]
+  .filter(Boolean)
+  .join(" ");
+
 const child = spawn(
   process.execPath,
   [nextBin, "start", "--keepAliveTimeout", "70000"],
-  { stdio: ["inherit", "inherit", "pipe"], env: process.env },
+  {
+    stdio: ["inherit", "inherit", "pipe"],
+    env: { ...process.env, NODE_OPTIONS: nodeOptions },
+  },
 );
 
 // The whole point: stderr becomes stdout so the platform's log viewer

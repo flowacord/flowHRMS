@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
+import { designationSchema } from "@flowhrms/validation";
 import { privilegeRank } from "@/lib/catalog";
 
 /**
@@ -22,14 +23,10 @@ export type DesignationResult =
   | { ok: true; message: string; detail?: string; id?: string }
   | { ok: false; error: string };
 
-const schema = z.object({
-  id: z.string().uuid().optional(),
-  name: z.string().trim().min(2, "Name the designation, e.g. Delivery Executive.").max(60),
-  roleId: z.string().uuid("Choose what this designation can access."),
-});
+// The rules live in @flowhrms/validation (organisation.ts), shared with the app.
 
-export async function saveDesignationAction(input: z.input<typeof schema>): Promise<DesignationResult> {
-  const parsed = schema.safeParse(input);
+export async function saveDesignationAction(input: z.input<typeof designationSchema>): Promise<DesignationResult> {
+  const parsed = designationSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the details." };
   const data = parsed.data;
 

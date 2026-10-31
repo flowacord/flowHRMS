@@ -81,10 +81,10 @@ export default function ConsentScreen() {
           router.back();
         }, 500);
       } else {
-        toast.error('Record Notice', res.error || 'Failed to submit consent to server.');
+        toast.error('Record Notice', res.error || 'Could not save your consent. Please try again.');
       }
     } catch (e: any) {
-      toast.error('Network Warning', 'Could not communicate with consent registry.');
+      toast.error('Network Warning', 'Could not save your consent. Check your connection and try again.');
     }
   };
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { LeaveStatus } from "@/generated/prisma/client";
-import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
+import { appLeaveRequestSchema, fieldErrors, leaveDecisionSchema } from "@flowhrms/validation";
+import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 import { recordAuditEvent } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
 import { awardForLeaveApproval } from "@/lib/performance/award";
@@ -34,10 +35,6 @@ interface TeamLeaveRequestRow {
   status: LeaveStatus;
   appliedOn: string;
 }
-
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const DECISIONS = ["APPROVED", "REJECTED", "DETAILS_REQUESTED"] as const;
-type Decision = (typeof DECISIONS)[number];
 
 type LeaveTypeEnum = "FULL_DAY" | "HALF_DAY" | "EMERGENCY";
 
@@ -296,44 +293,26 @@ export async function POST(req: NextRequest) {
     const db = auth.db;
     const session = auth.session;
     const body = await req.json().catch(() => ({}));
-    const { leaveType, leaveCategory, startDate, endDate, reason, isHalfDay } = body;
-
-    if (!startDate || !endDate) {
+    // The shared rules (@flowhrms/validation appLeaveRequestSchema): real
+    // dates, in order, and a reason of at most 500 characters.
+    const parsed = appLeaveRequestSchema.safeParse(body);
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "Start date and end date are required." },
+        {
+          ok: false,
+          error: parsed.error.issues[0]?.message ?? "Check the dates and reason.",
+          fieldErrors: fieldErrors(parsed.error),
+        },
         { status: 400 }
       );
     }
-    if (!DATE_ONLY.test(String(startDate)) || !DATE_ONLY.test(String(endDate))) {
-      return NextResponse.json(
-        { ok: false, error: "Use a date like 2026-08-12." },
-        { status: 400 }
-      );
-    }
-    if (endDate < startDate) {
-      return NextResponse.json(
-        { ok: false, error: "The end date cannot be before the start date." },
-        { status: 400 }
-      );
-    }
-    if (typeof reason === "string" && reason.trim().length > 500) {
-      return NextResponse.json(
-        { ok: false, error: "Keep the reason under 500 characters." },
-        { status: 400 }
-      );
-    }
+    const { leaveType, leaveCategory, startDate, endDate, reason, isHalfDay } = parsed.data;
 
     const start = new Date(`${startDate}T00:00:00.000Z`);
     const end = new Date(`${endDate}T00:00:00.000Z`);
-    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-      return NextResponse.json(
-        { ok: false, error: "Use a date like 2026-08-12." },
-        { status: 400 }
-      );
-    }
 
     // Normalize type and category
-    let normalizedType: LeaveTypeEnum = normalizeLeaveType(leaveType);
+    let normalizedType: LeaveTypeEnum = normalizeLeaveType(leaveType ?? undefined);
     if (leaveCategory === "Sick Leave" || leaveType === "EMERGENCY") {
       normalizedType = "EMERGENCY";
     } else if (isHalfDay || leaveType === "HALF_DAY") {
@@ -365,7 +344,7 @@ export async function POST(req: NextRequest) {
 
     const daysCount = calculateDays(startDate, endDate, Boolean(isHalfDay || normalizedType === "HALF_DAY"));
 
-    let finalReason = (typeof reason === "string" ? reason : "").trim() || "Applied via FlowHRMS Mobile";
+    let finalReason = reason || "Applied via FlowHRMS Mobile";
     if (leaveCategory && !finalReason.startsWith(`[${leaveCategory}]`)) {
       finalReason = `[${leaveCategory}] ${finalReason}`;
     }
@@ -451,17 +430,26 @@ export async function PATCH(req: NextRequest) {
     const db = auth.db;
     const session = auth.session;
     const body = await req.json().catch(() => ({}));
-    const requestId = body.requestId || body.id;
-    const decision = String(body.decision || body.status || "").toUpperCase() as Decision;
-
-    if (!isUuid(requestId) || !(DECISIONS as readonly string[]).includes(decision)) {
+    // The web's rules (@flowhrms/validation leaveDecisionSchema); the app
+    // may call the id "id" and the decision "status", in any case.
+    const parsed = leaveDecisionSchema.safeParse({
+      requestId: body.requestId || body.id,
+      decision: String(body.decision || body.status || "").toUpperCase(),
+      paid: typeof body.paid === "boolean" ? body.paid : undefined,
+      reason: typeof body.reason === "string" ? body.reason : undefined,
+    });
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "requestId (or id) and decision (APPROVED | REJECTED | DETAILS_REQUESTED) are required." },
+        {
+          ok: false,
+          error: parsed.error.issues[0]?.message ?? "That decision could not be read. Try again.",
+          fieldErrors: fieldErrors(parsed.error),
+        },
         { status: 400 }
       );
     }
-
-    const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) || undefined : undefined;
+    const { requestId, decision } = parsed.data;
+    const reason = parsed.data.reason || undefined;
     if (decision === "REJECTED" && !reason) {
       return NextResponse.json({ ok: false, error: "Rejecting needs a reason." }, { status: 400 });
     }
@@ -499,7 +487,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Paid or unpaid is an explicit choice — no silent default.
-    const paid = decision === "APPROVED" ? body.paid === true : null;
+    const paid = decision === "APPROVED" ? parsed.data.paid === true : null;
     const before = { status: request.status, unpaidDays: request.unpaidDays };
 
     // Conditional on the request still being open: of two approvers pressing

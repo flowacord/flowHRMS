@@ -4,7 +4,7 @@ import { canManageBilling } from "@/lib/billing/policy";
 import { isGstin } from "@/lib/billing/pricing";
 import { mediaPathOk } from "@/lib/media/bucket";
 import { mediaUrl } from "@/lib/media/urls";
-import { TIMEZONES } from "@/lib/settings/constants";
+import { companyDetailsSchema, fieldErrors } from "@flowhrms/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -110,12 +110,6 @@ export async function GET(req: NextRequest) {
   }
 }
 
-function text(v: unknown, max: number): string | undefined | null {
-  if (v === undefined) return undefined;
-  const s = String(v ?? "").trim();
-  return s.length > max ? null : s;
-}
-
 /** Same guard as the web's settings actions: EMPLOYEES module + settings.manage. */
 export async function PUT(req: NextRequest) {
   try {
@@ -127,34 +121,38 @@ export async function PUT(req: NextRequest) {
     const tenantId = session.tenant.id;
 
     const body = await req.json().catch(() => ({}));
-    const { splashAnimationEnabled, showAnimation } = body;
-
-    const brandName = text(body.brandName, 160);
-    const legalName = text(body.legalName, 120);
-    const gstinRaw = text(body.gstin, 15);
-    const gstin = typeof gstinRaw === "string" ? gstinRaw.toUpperCase() : gstinRaw;
-    const address = text(body.address, 300);
-    const city = text(body.city, 80);
-    const state = text(body.state, 80);
-    const pincode = text(body.pincode, 6);
-    const country = text(body.country, 80);
-    const industry = text(body.industry, 80);
-    const timezone = text(body.timezone, 60);
-
-    if ([brandName, legalName, gstin, address, city, state, pincode, country, industry, timezone].includes(null)) {
-      return NextResponse.json({ ok: false, error: "One of the details is too long." }, { status: 400 });
-    }
-    if (gstin && !isGstin(gstin)) {
+    // The shared rules (@flowhrms/validation companyDetailsSchema): lengths,
+    // a 6-digit pincode, a supported time zone. The GSTIN by billing's rule.
+    const parsed = companyDetailsSchema.safeParse(body);
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "That GSTIN doesn't look right. Check it, or leave it empty." },
+        {
+          ok: false,
+          error: parsed.error.issues[0]?.message ?? "Check the company details.",
+          fieldErrors: fieldErrors(parsed.error),
+        },
         { status: 400 }
       );
     }
-    if (pincode && !/^[1-9][0-9]{5}$/.test(pincode)) {
-      return NextResponse.json({ ok: false, error: "Enter a 6-digit pincode." }, { status: 400 });
-    }
-    if (timezone !== undefined && !(TIMEZONES as readonly string[]).includes(timezone ?? "")) {
-      return NextResponse.json({ ok: false, error: "Choose a supported time zone." }, { status: 400 });
+    const {
+      brandName,
+      legalName,
+      gstin,
+      address,
+      city,
+      state,
+      pincode,
+      country,
+      industry,
+      timezone,
+      splashAnimationEnabled,
+      showAnimation,
+    } = parsed.data;
+    if (gstin && !isGstin(gstin)) {
+      return NextResponse.json(
+        { ok: false, error: "That GSTIN doesn't look right. Check it, or leave it empty.", fieldErrors: { gstin: "That GSTIN doesn't look right. Check it, or leave it empty." } },
+        { status: 400 }
+      );
     }
 
     const splashVal =

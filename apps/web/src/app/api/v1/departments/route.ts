@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { departmentSchema, fieldErrors } from "@flowhrms/validation";
 import { recordAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -96,13 +97,15 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const { name, headId, lead } = body;
 
-    const trimmedName = typeof name === "string" ? name.trim() : "";
-    if (!trimmedName || trimmedName.length > 80) {
+    // The web's name rule (@flowhrms/validation departmentSchema).
+    const named = departmentSchema.pick({ name: true }).safeParse({ name });
+    if (!named.success) {
       return NextResponse.json(
-        { ok: false, error: "Department name is required." },
+        { ok: false, error: named.error.issues[0]?.message, fieldErrors: fieldErrors(named.error) },
         { status: 400 }
       );
     }
+    const trimmedName = named.data.name;
 
     // The head must be an active person in this company.
     let resolvedHeadId: string | null = null;

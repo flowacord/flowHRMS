@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
+import { departmentSchema } from "@flowhrms/validation";
 import { DECIDING_PERMISSION } from "@/lib/actions/audience";
 
 /**
@@ -23,17 +24,12 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string; id?: string }
   | { ok: false; error: string };
 
-const schema = z.object({
-  id: z.string().uuid().optional(),
-  name: z.string().trim().min(1, "Give the department a name.").max(80),
-  headId: z.string().uuid().nullable().optional(),
-  isActive: z.boolean().default(true),
-});
+// The rules live in @flowhrms/validation (organisation.ts), shared with the app.
 
 export async function saveDepartmentAction(
-  input: z.input<typeof schema>,
+  input: z.input<typeof departmentSchema>,
 ): Promise<ActionResult> {
-  const parsed = schema.safeParse(input);
+  const parsed = departmentSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the details." };
   }

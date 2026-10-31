@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { fieldErrors, proofNote, taskDetailsSchema } from "@flowhrms/validation";
 import { resolveApiAuth, apiAuthError, isUuid } from "@/lib/auth/api-auth";
 import type { AppSession } from "@/lib/auth/types";
 import { recordAuditEvent } from "@/lib/audit";
@@ -12,7 +13,13 @@ import { evaluateAccess } from "@/lib/authz/flags";
 import { awardForTaskCompletion } from "@/lib/performance/award";
 import { proofPathOk } from "@/lib/storage/paths";
 import { signPrivateFile } from "@/lib/storage/sign";
-import { cloudinaryDeliveryUrl, cloudinaryRefForRecord } from "@/lib/cloudinary/server";
+import {
+  cloudinaryDeliveryUrl,
+  cloudinaryRefForRecord,
+  explainCloudinaryRefMismatch,
+  parseOurCloudinaryUrl,
+} from "@/lib/cloudinary/server";
+import { uploadLog } from "@/lib/cloudinary/log";
 import { PROOF_BUCKET } from "@/lib/tasks/bucket";
 import { proofReviewRefusal, REVIEWABLE_PROOF_DECISIONS } from "@/lib/tasks/review";
 
@@ -221,20 +228,21 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const { title, description, priority, dueDate, proofRequirement, assigneeId, assignedTo, location } = body;
 
-    const cleanTitle = typeof title === "string" ? title.trim() : "";
-    if (!cleanTitle) {
-      return NextResponse.json({ ok: false, error: "Give the task a title." }, { status: 400 });
+    // Title, description and due date by the web's rules
+    // (@flowhrms/validation taskDetailsSchema, part of createTaskSchema).
+    const details = taskDetailsSchema.safeParse({ title, description, dueDate });
+    if (!details.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: details.error.issues[0]?.message ?? "Check the task details.",
+          fieldErrors: fieldErrors(details.error),
+        },
+        { status: 400 }
+      );
     }
-    if (cleanTitle.length > 200) {
-      return NextResponse.json({ ok: false, error: "Keep the title under 200 characters." }, { status: 400 });
-    }
-    const cleanDescription = typeof description === "string" ? description.trim() : "";
-    if (cleanDescription.length > 2000) {
-      return NextResponse.json({ ok: false, error: "Keep the description under 2000 characters." }, { status: 400 });
-    }
-    if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(String(dueDate))) {
-      return NextResponse.json({ ok: false, error: "Use a due date like 2026-08-12." }, { status: 400 });
-    }
+    const cleanTitle = details.data.title;
+    const cleanDescription = details.data.description ?? "";
 
     const upperPriority = typeof priority === "string" ? priority.toUpperCase() : "";
     const validPriority: TaskPriorityEnum =
@@ -303,7 +311,7 @@ export async function POST(req: NextRequest) {
         title: cleanTitle,
         description: cleanDescription || null,
         priority: validPriority,
-        dueDate: dueDate ? new Date(`${dueDate}T00:00:00.000Z`) : null,
+        dueDate: details.data.dueDate ? new Date(`${details.data.dueDate}T00:00:00.000Z`) : null,
         proofRequirement: validProof,
         status: "NOT_STARTED",
       },
@@ -536,8 +544,12 @@ export async function PATCH(req: NextRequest) {
 
     // ---- Send proof -------------------------------------------------------
     if (lowerStatus === "submitted_for_review" || lowerStatus === "in_review" || cleanNote) {
-      if (cleanNote.length > 1000) {
-        return NextResponse.json({ ok: false, error: "Keep the note under 1000 characters." }, { status: 400 });
+      const noteCheck = proofNote.safeParse(cleanNote);
+      if (!noteCheck.success) {
+        return NextResponse.json(
+          { ok: false, error: noteCheck.error.issues[0]?.message, fieldErrors: { note: noteCheck.error.issues[0]?.message } },
+          { status: 400 }
+        );
       }
       // The app uploaded the photo itself, so the link is untrusted: it must
       // be a file on our Cloudinary account, in this company's task-proof
@@ -548,6 +560,13 @@ export async function PATCH(req: NextRequest) {
           typeof photoUrl !== "string" ||
           !cloudinaryRefForRecord(photoUrl, session.tenant.id, "task-proofs", task.id)
         ) {
+          uploadLog("warn", "save:refused", {
+            route: "tasks",
+            company: session.tenant.id,
+            member: session.membership.id,
+            task: task.id,
+            why: explainCloudinaryRefMismatch(photoUrl, session.tenant.id, "task-proofs", task.id),
+          });
           return NextResponse.json({ ok: false, error: BAD_PHOTO }, { status: 400 });
         }
         photo = photoUrl;
@@ -555,6 +574,13 @@ export async function PATCH(req: NextRequest) {
 
       // A task requiring proof cannot be sent without proof on file.
       if (task.proofRequirement !== "NONE" && !photo) {
+        uploadLog("warn", "save:refused", {
+          route: "tasks",
+          company: session.tenant.id,
+          member: session.membership.id,
+          task: task.id,
+          why: `proof required (${task.proofRequirement}) but no file link sent`,
+        });
         return NextResponse.json(
           {
             ok: false,
@@ -593,6 +619,17 @@ export async function PATCH(req: NextRequest) {
             : undefined,
         },
       });
+
+      if (photo) {
+        uploadLog("info", "save:ok", {
+          route: "tasks",
+          company: session.tenant.id,
+          member: session.membership.id,
+          task: task.id,
+          proof: proof.id,
+          publicId: parseOurCloudinaryUrl(photo)?.publicId ?? null,
+        });
+      }
 
       // No proof requirement and no file: completing directly is allowed.
       const nextStatus = task.proofRequirement === "NONE" && !photo ? "COMPLETED" : "SUBMITTED_FOR_REVIEW";

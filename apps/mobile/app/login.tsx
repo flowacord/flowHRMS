@@ -39,6 +39,9 @@ import { useAuth } from '@/lib/auth-context';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
 import { supabase } from '@/lib/supabase';
 import { LEGAL_URLS, openWebPage } from '@/lib/legal';
+import { appSignUpSchema, forgotPasswordSchema, PASSWORD_RULE, signInSchema } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError, FieldHint } from '@/components/ui/FieldError';
 
 type AuthMode = 'sign-in' | 'sign-up';
 const SAVED_EMAIL_KEY = '@flowhrms_saved_email';
@@ -97,6 +100,11 @@ export default function LoginScreen() {
   const [forgotSending, setForgotSending] = useState(false);
   const [consentModalVisible, setConsentModalVisible] = useState(false);
 
+  // Messages next to the fields, from the shared schemas or the server's 400.
+  const signInErrors = useFieldErrors();
+  const signUpErrors = useFieldErrors();
+  const forgotErrors = useFieldErrors();
+
   const scrollViewRef = useRef<ScrollView>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
 
@@ -149,13 +157,15 @@ export default function LoginScreen() {
   };
 
   const handleSignIn = async () => {
-    const trimmedEmail = email.trim();
-    const trimmedPassword = password.trim();
-
-    if (!trimmedEmail || !trimmedPassword) {
-      toast.error('Please enter your work email and password.');
+    // A password is sent exactly as typed: spaces can be part of it.
+    // signInSchema only checks it is not empty, never the new-password rules.
+    const checked = validateForm(signInSchema, { email, password });
+    if (!checked.ok) {
+      signInErrors.setErrors(checked.errors);
       return;
     }
+    signInErrors.resetErrors();
+    const trimmedEmail = checked.data.email;
 
     setLoading(true);
     try {
@@ -166,12 +176,15 @@ export default function LoginScreen() {
         await SecureStore.deleteItemAsync(SAVED_EMAIL_KEY).catch(() => {});
       }
 
-      const res = await signIn(trimmedEmail, trimmedPassword);
+      const res = await signIn(trimmedEmail, password);
       setLoading(false);
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['email', 'password']);
 
       if (res.ok) {
         toast.success('Welcome back!');
         router.replace('/(tabs)');
+      } else if (serverErrors) {
+        signInErrors.setErrors(serverErrors);
       } else {
         toast.error(res.error || 'Invalid email or password. Please verify and try again.');
       }
@@ -182,26 +195,20 @@ export default function LoginScreen() {
   };
 
   const handleSignUp = async () => {
-    if (!companyName.trim()) {
-      toast.error('Please enter your company or organization name.');
+    const checked = validateForm(appSignUpSchema, {
+      companyName,
+      fullName,
+      email: workEmail,
+      mobileNumber,
+      password: newPassword,
+      teamSize,
+      industry: 'General Enterprise',
+    });
+    if (!checked.ok) {
+      signUpErrors.setErrors(checked.errors);
       return;
     }
-    if (!fullName.trim()) {
-      toast.error('Please enter your full name.');
-      return;
-    }
-    if (!workEmail.trim() || !workEmail.includes('@')) {
-      toast.error('Please enter a valid work email address.');
-      return;
-    }
-    if (!mobileNumber.trim() || mobileNumber.length < 10) {
-      toast.error('Please enter a valid 10-digit mobile number.');
-      return;
-    }
-    if (!newPassword || newPassword.length < 8) {
-      toast.error('Password must be at least 8 characters long.');
-      return;
-    }
+    signUpErrors.resetErrors();
     if (!consentAgreed) {
       toast.error('Please review and agree to DPDP Act 2023 terms to proceed.');
       return;
@@ -210,24 +217,34 @@ export default function LoginScreen() {
     setLoading(true);
     try {
       const res = await signUp({
-        companyName: companyName.trim(),
-        fullName: fullName.trim(),
-        email: workEmail.trim(),
-        mobileNumber: mobileNumber.trim(),
+        companyName: checked.data.companyName,
+        fullName: checked.data.fullName,
+        email: checked.data.email,
+        mobileNumber: checked.data.mobileNumber,
         password: newPassword,
         teamSize,
-        industry: 'General Enterprise',
+        industry: checked.data.industry,
         dpdpConsent: consentAgreed,
       });
       setLoading(false);
+      const serverErrors = shownFieldErrors(res.fieldErrors, [
+        'companyName',
+        'fullName',
+        'email',
+        'mobileNumber',
+        'password',
+        'teamSize',
+      ]);
 
       if (res.ok && res.needsSignIn) {
         toast.success('Company workspace created! Please sign in with your new email and password.');
-        setEmail(workEmail.trim());
+        setEmail(checked.data.email);
         setMode('sign-in');
       } else if (res.ok) {
         toast.success('Company workspace created! Welcome to FlowHRMS.');
         router.replace('/(tabs)');
+      } else if (serverErrors) {
+        signUpErrors.setErrors(serverErrors);
       } else {
         toast.error(res.error || 'Failed to create workspace. Please try again.');
       }
@@ -244,11 +261,13 @@ export default function LoginScreen() {
    * this screen can't be used to find out who does.
    */
   const handleSendResetLink = async () => {
-    const email = forgotEmail.trim();
-    if (!email || !email.includes('@')) {
-      toast.error('Please enter a valid registered email address.');
+    const checked = validateForm(forgotPasswordSchema, { email: forgotEmail });
+    if (!checked.ok) {
+      forgotErrors.setErrors(checked.errors);
       return;
     }
+    forgotErrors.resetErrors();
+    const email = checked.data.email;
     setForgotSending(true);
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
       redirectTo: LEGAL_URLS.passwordReset,
@@ -371,14 +390,16 @@ export default function LoginScreen() {
                 {/* Email or Employee Code */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    Work Email or Employee ID
+                    Work Email
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'email' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signInErrors.errors.email
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'email' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -388,7 +409,10 @@ export default function LoginScreen() {
                       placeholder="name@company.com"
                       placeholderTextColor={t.colors.textTertiary}
                       value={email}
-                      onChangeText={setEmail}
+                      onChangeText={(v) => {
+                        setEmail(v);
+                        signInErrors.clearError('email');
+                      }}
                       keyboardType="email-address"
                       autoCapitalize="none"
                       autoCorrect={false}
@@ -396,6 +420,7 @@ export default function LoginScreen() {
                       onBlur={() => setFocusedInput(null)}
                     />
                   </View>
+                  <FieldError message={signInErrors.errors.email} />
                 </View>
 
                 {/* Password */}
@@ -408,7 +433,9 @@ export default function LoginScreen() {
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'password' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signInErrors.errors.password
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'password' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -418,7 +445,10 @@ export default function LoginScreen() {
                       placeholder="Enter your password"
                       placeholderTextColor={t.colors.textTertiary}
                       value={password}
-                      onChangeText={setPassword}
+                      onChangeText={(v) => {
+                        setPassword(v);
+                        signInErrors.clearError('password');
+                      }}
                       secureTextEntry={!showPassword}
                       onFocus={() => handleInputFocus('password')}
                       onBlur={() => setFocusedInput(null)}
@@ -435,6 +465,7 @@ export default function LoginScreen() {
                       )}
                     </TouchableOpacity>
                   </View>
+                  <FieldError message={signInErrors.errors.password} />
                 </View>
 
                 {/* Remember Me Option */}
@@ -462,6 +493,7 @@ export default function LoginScreen() {
                   style={styles.forgotRow}
                   onPress={() => {
                     setForgotEmail(email.trim());
+                    forgotErrors.resetErrors();
                     setForgotModalVisible(true);
                   }}
                   accessibilityRole="button"
@@ -515,7 +547,9 @@ export default function LoginScreen() {
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'company' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signUpErrors.errors.companyName
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'company' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -525,11 +559,15 @@ export default function LoginScreen() {
                       placeholder="e.g. Acme Logistics Pvt Ltd"
                       placeholderTextColor={t.colors.textTertiary}
                       value={companyName}
-                      onChangeText={setCompanyName}
+                      onChangeText={(v) => {
+                        setCompanyName(v);
+                        signUpErrors.clearError('companyName');
+                      }}
                       onFocus={() => handleInputFocus('company')}
                       onBlur={() => setFocusedInput(null)}
                     />
                   </View>
+                  <FieldError message={signUpErrors.errors.companyName} />
                 </View>
 
                 {/* Full Name */}
@@ -542,7 +580,9 @@ export default function LoginScreen() {
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'fullName' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signUpErrors.errors.fullName
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'fullName' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -552,11 +592,15 @@ export default function LoginScreen() {
                       placeholder="e.g. Rahul Sharma"
                       placeholderTextColor={t.colors.textTertiary}
                       value={fullName}
-                      onChangeText={setFullName}
+                      onChangeText={(v) => {
+                        setFullName(v);
+                        signUpErrors.clearError('fullName');
+                      }}
                       onFocus={() => handleInputFocus('fullName')}
                       onBlur={() => setFocusedInput(null)}
                     />
                   </View>
+                  <FieldError message={signUpErrors.errors.fullName} />
                 </View>
 
                 {/* Work Email */}
@@ -569,7 +613,9 @@ export default function LoginScreen() {
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'workEmail' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signUpErrors.errors.email
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'workEmail' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -579,13 +625,17 @@ export default function LoginScreen() {
                       placeholder="admin@company.com"
                       placeholderTextColor={t.colors.textTertiary}
                       value={workEmail}
-                      onChangeText={setWorkEmail}
+                      onChangeText={(v) => {
+                        setWorkEmail(v);
+                        signUpErrors.clearError('email');
+                      }}
                       keyboardType="email-address"
                       autoCapitalize="none"
                       onFocus={() => handleInputFocus('workEmail')}
                       onBlur={() => setFocusedInput(null)}
                     />
                   </View>
+                  <FieldError message={signUpErrors.errors.email} />
                 </View>
 
                 {/* Mobile Number */}
@@ -598,7 +648,9 @@ export default function LoginScreen() {
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'mobile' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signUpErrors.errors.mobileNumber
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'mobile' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -609,13 +661,17 @@ export default function LoginScreen() {
                       placeholder="98765 43210"
                       placeholderTextColor={t.colors.textTertiary}
                       value={mobileNumber}
-                      onChangeText={setMobileNumber}
+                      onChangeText={(v) => {
+                        setMobileNumber(v);
+                        signUpErrors.clearError('mobileNumber');
+                      }}
                       keyboardType="phone-pad"
-                      maxLength={10}
+                      maxLength={14}
                       onFocus={() => handleInputFocus('mobile')}
                       onBlur={() => setFocusedInput(null)}
                     />
                   </View>
+                  <FieldError message={signUpErrors.errors.mobileNumber} />
                 </View>
 
                 {/* Create Password */}
@@ -628,7 +684,9 @@ export default function LoginScreen() {
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: focusedInput === 'newPassword' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                        borderColor: signUpErrors.errors.password
+                          ? t.colors.status.error.fg
+                          : focusedInput === 'newPassword' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
@@ -638,7 +696,10 @@ export default function LoginScreen() {
                       placeholder="At least 8 characters"
                       placeholderTextColor={t.colors.textTertiary}
                       value={newPassword}
-                      onChangeText={setNewPassword}
+                      onChangeText={(v) => {
+                        setNewPassword(v);
+                        signUpErrors.clearError('password');
+                      }}
                       secureTextEntry={!showNewPassword}
                       onFocus={() => handleInputFocus('newPassword')}
                       onBlur={() => setFocusedInput(null)}
@@ -654,6 +715,8 @@ export default function LoginScreen() {
                       )}
                     </TouchableOpacity>
                   </View>
+                  <FieldError message={signUpErrors.errors.password} />
+                  <FieldHint text={PASSWORD_RULE} />
                 </View>
 
                 {/* Team Size Pills */}
@@ -675,7 +738,10 @@ export default function LoginScreen() {
                                 : t.colors.surfaceSunken,
                           },
                         ]}
-                        onPress={() => setTeamSize(sz)}
+                        onPress={() => {
+                          setTeamSize(sz);
+                          signUpErrors.clearError('teamSize');
+                        }}
                       >
                         <Text
                           style={[
@@ -691,6 +757,7 @@ export default function LoginScreen() {
                       </TouchableOpacity>
                     ))}
                   </View>
+                  <FieldError message={signUpErrors.errors.teamSize} />
                 </View>
 
                 {/* DPDP Consent Checkbox */}
@@ -802,8 +869,8 @@ export default function LoginScreen() {
                 styles.inputWrapper,
                 {
                   backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                  borderColor: t.colors.borderDefault,
-                  marginVertical: 16,
+                  borderColor: forgotErrors.errors.email ? t.colors.status.error.fg : t.colors.borderDefault,
+                  marginTop: 16,
                 },
               ]}
             >
@@ -813,11 +880,17 @@ export default function LoginScreen() {
                 placeholder="name@company.com"
                 placeholderTextColor={t.colors.textTertiary}
                 value={forgotEmail}
-                onChangeText={setForgotEmail}
+                onChangeText={(v) => {
+                  setForgotEmail(v);
+                  forgotErrors.clearError('email');
+                }}
                 keyboardType="email-address"
                 autoCapitalize="none"
+                autoCorrect={false}
               />
             </View>
+            <FieldError message={forgotErrors.errors.email} />
+            <View style={{ height: 16 }} />
 
             <TouchableOpacity
               style={[

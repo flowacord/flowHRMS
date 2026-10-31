@@ -7,14 +7,7 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import {
-  StyleSheet,
-  View,
-  Text,
-  TouchableOpacity,
-  Animated,
-  Platform,
-} from 'react-native';
+import { StyleSheet, View, Text, TouchableOpacity, Animated } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   CheckCircle2,
@@ -23,7 +16,6 @@ import {
   Clock,
   Info,
   WifiOff,
-  X,
 } from 'lucide-react-native';
 
 export type ToastVariant = 'neutral' | 'success' | 'info' | 'error' | 'offline' | 'warning' | 'pending';
@@ -70,7 +62,7 @@ export function useToast(): ToastContextValue {
 }
 
 const DEFAULT_DURATIONS: Record<ToastVariant, number> = {
-  success: 3200,
+  success: 3000,
   neutral: 3200,
   info: 3600,
   offline: 4000,
@@ -80,124 +72,67 @@ const DEFAULT_DURATIONS: Record<ToastVariant, number> = {
 };
 
 /**
- * Strips technical stack traces, error codes, and database/server jargon,
- * transforming them into clear, friendly guidance for non-technical users.
+ * One colour per meaning: green for done, red for failed, amber for
+ * caution or waiting, indigo (the brand) for information, slate for offline.
+ * The disc is solid with a white icon; the button is a soft tint of it.
  */
-function humanizeNotification(
-  rawTitle: string,
-  rawDesc?: string
-): { title: string; description?: string } {
+const VARIANTS: Record<
+  ToastVariant,
+  { disc: string; tint: string; tintText: string; Icon: typeof Info }
+> = {
+  success: { disc: '#16A34A', tint: '#E8F7EE', tintText: '#15803D', Icon: CheckCircle2 },
+  error: { disc: '#DC2626', tint: '#FDECEC', tintText: '#B91C1C', Icon: AlertCircle },
+  warning: { disc: '#D97706', tint: '#FEF3E2', tintText: '#B45309', Icon: AlertTriangle },
+  pending: { disc: '#D97706', tint: '#FEF3E2', tintText: '#B45309', Icon: Clock },
+  offline: { disc: '#64748B', tint: '#F1F5F9', tintText: '#334155', Icon: WifiOff },
+  info: { disc: '#6366F1', tint: '#EEF0FF', tintText: '#4F46E5', Icon: Info },
+  neutral: { disc: '#6366F1', tint: '#EEF0FF', tintText: '#4F46E5', Icon: Info },
+};
+
+const includesAny = (text: string, words: string[]) => words.some((w) => text.includes(w));
+
+const CONNECTION_WORDS = [
+  'network', 'internet', 'offline', 'connection', 'connect to', 'reach server', 'reach the server',
+  'could not reach', 'failed to fetch', 'econnrefused', 'enotfound', 'socket hang up', 'timed out', 'timeout',
+];
+const SESSION_WORDS = ['unauthorized', 'unauthorised', 'jwt', 'token expired', 'session expired', 'not signed in'];
+const ACCESS_WORDS = ['forbidden', 'status 403', 'error 403', 'not permitted'];
+const RATE_WORDS = ['rate limit', 'status 429', 'error 429'];
+/** Signs a message was written for developers, not for the person using the app. */
+const TECHNICAL_WORDS = [
+  'exception', 'typeerror', 'referenceerror', 'syntaxerror', 'rangeerror', 'undefined', 'null', 
+  'stack', 'prisma', 'sql', 'database', 'supabase', 'cloudinary', 'jwt', 'json', 'unexpected token',
+  'constraint', 'violates', 'foreign key', 'p2002', 'p2025', 'status code', 'http',
+  'internal server', 'status 500', 'error 500', 'status 502', 'status 503', 'status 504',
+  '[object', '{', '}', '=>', '.ts:', '.js:', 'server rejected', 'signature', 'string to sign', 'stale request',
+];
+
+/**
+ * The one short line a toast shows. Errors and warnings never reach the
+ * person in technical words: anything that reads like a developer message
+ * becomes a plain, generic sentence.
+ */
+function friendlyMessage(variant: ToastVariant, rawTitle: string, rawDesc?: string): string {
   let title = (rawTitle || '').trim();
   let desc = (rawDesc || '').trim();
-
-  // If there's an embedded separator like ' • ' or ': '
   if (!desc && title.includes(' • ')) {
-    const parts = title.split(' • ');
-    title = parts[0].trim();
-    desc = parts.slice(1).join(' • ').trim();
+    const [head, ...rest] = title.split(' • ');
+    title = head.trim();
+    desc = rest.join(' • ').trim();
   }
 
-  const combined = `${title} ${desc}`.toLowerCase();
-
-  // Never alter positive confirmation messages
-  if (
-    combined.includes('success') ||
-    combined.includes('submitted') ||
-    combined.includes('created') ||
-    combined.includes('completed') ||
-    combined.includes('approved')
-  ) {
-    return { title, description: desc || undefined };
+  if (variant !== 'success' && variant !== 'info' && variant !== 'neutral') {
+    const text = `${title} ${desc}`.toLowerCase();
+    if (includesAny(text, CONNECTION_WORDS)) return "You're offline or the connection dropped. Please try again.";
+    if (includesAny(text, SESSION_WORDS)) return 'Your session has ended. Please sign in again.';
+    if (includesAny(text, ACCESS_WORDS)) return "You don't have access to do this.";
+    if (includesAny(text, RATE_WORDS)) return 'Too many tries. Please wait a moment and try again.';
+    if (includesAny(text, TECHNICAL_WORDS)) return 'Something went wrong. Please try again.';
   }
 
-  // 1. Network / Server Connection errors
-  if (
-    combined.includes('econnrefused') ||
-    combined.includes('network request failed') ||
-    combined.includes('failed to fetch') ||
-    combined.includes('could not reach server') ||
-    combined.includes('backend server connection') ||
-    combined.includes('check connection to server') ||
-    combined.includes('check your connection') ||
-    combined.includes('check your server connection') ||
-    combined.includes('network connection error') ||
-    combined.includes('connection error') ||
-    combined.includes('network error') ||
-    combined.includes('enotfound') ||
-    combined.includes('socket hang up') ||
-    combined.includes('timed out')
-  ) {
-    title = 'Connection Issue';
-    desc = 'Please check your internet connection and try again.';
-  }
-  // 2. Database / Internal server errors / Prisma
-  else if (
-    combined.includes('prisma') ||
-    combined.includes('database') ||
-    combined.includes('sql') ||
-    combined.includes('syntaxerror') ||
-    combined.includes('null pointer') ||
-    combined.includes('internal server error') ||
-    combined.includes('status code 500') ||
-    combined.includes('status 500') ||
-    combined.includes('500 internal') ||
-    combined.includes('query failed')
-  ) {
-    title = 'Something Went Wrong';
-    desc = 'We hit a temporary snag. Please try again in a moment.';
-  }
-  // 3. Authentication / Session expiration
-  else if (
-    combined.includes('unauthorized') ||
-    combined.includes('jwt') ||
-    combined.includes('token expired') ||
-    combined.includes('session expired') ||
-    combined.includes('invalid credentials')
-  ) {
-    if (combined.includes('invalid credentials')) {
-      title = 'Sign In Failed';
-      desc = 'Please check your email and password and try again.';
-    } else {
-      title = 'Session Expired';
-      desc = 'Please sign in again to continue.';
-    }
-  }
-  // 4. Permissions
-  else if (
-    combined.includes('forbidden') ||
-    combined.includes('403') ||
-    combined.includes('not permitted')
-  ) {
-    title = 'Access Restricted';
-    desc = "You don't have permission to perform this action.";
-  }
-  // 5. (Removed: any message containing "aes" or "crypto" -- errors included --
-  // used to be rewritten as "Password Updated", reporting a success that never happened.)
-  // 6. Trial registration or role technical jargon
-  else if (
-    combined.includes('role: admin') ||
-    combined.includes('opening admin dashboard')
-  ) {
-    title = 'Workspace Ready';
-    desc = 'Opening your dashboard now...';
-  }
-
-  // Remove redundant description if it repeats title
-  if (desc && desc.toLowerCase() === title.toLowerCase()) {
-    desc = '';
-  }
-
-  // Remove leading title from description if formatted as "Title: description"
-  if (desc && desc.toLowerCase().startsWith(title.toLowerCase() + ':')) {
-    desc = desc.substring(title.length + 1).trim();
-  }
-
-  // Clean and cap description length for sleek UI
-  if (desc.length > 85) {
-    desc = desc.substring(0, 82) + '...';
-  }
-
-  return { title, description: desc || undefined };
+  // The description is the sentence; the title is the fallback.
+  const message = desc || title || (variant === 'success' ? 'Done.' : 'Something went wrong. Please try again.');
+  return message.length > 120 ? `${message.slice(0, 117).trimEnd()}…` : message;
 }
 
 function ToastMessageItem({
@@ -208,217 +143,62 @@ function ToastMessageItem({
   onDismiss: (id: number) => void;
 }) {
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const translateY = useRef(new Animated.Value(-24)).current;
-  const scaleAnim = useRef(new Animated.Value(0.92)).current;
+  const translateY = useRef(new Animated.Value(-20)).current;
 
   React.useEffect(() => {
     Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 220,
-        useNativeDriver: true,
-      }),
-      Animated.spring(translateY, {
-        toValue: 0,
-        friction: 8,
-        tension: 45,
-        useNativeDriver: true,
-      }),
-      Animated.spring(scaleAnim, {
-        toValue: 1,
-        friction: 8,
-        tension: 45,
-        useNativeDriver: true,
-      }),
+      Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
+      Animated.spring(translateY, { toValue: 0, friction: 9, tension: 60, useNativeDriver: true }),
     ]).start();
-  }, [fadeAnim, translateY, scaleAnim]);
+  }, [fadeAnim, translateY]);
 
   const handleDismiss = () => {
     Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 0,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-      Animated.timing(translateY, {
-        toValue: -16,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-      Animated.timing(scaleAnim, {
-        toValue: 0.94,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-    ]).start(() => {
-      onDismiss(toast.id);
-    });
+      Animated.timing(fadeAnim, { toValue: 0, duration: 150, useNativeDriver: true }),
+      Animated.timing(translateY, { toValue: -12, duration: 150, useNativeDriver: true }),
+    ]).start(() => onDismiss(toast.id));
   };
 
-  const getVariantConfig = () => {
-    switch (toast.variant) {
-      case 'success':
-        return {
-          cardBg: '#F0FDF4',
-          cardBorder: '#BBF7D0',
-          iconBg: '#DCFCE7',
-          iconColor: '#16A34A',
-          titleColor: '#14532D',
-          descColor: '#166534',
-          shadowColor: '#16A34A',
-          actionBg: '#DCFCE7',
-          actionText: '#14532D',
-          closeColor: '#16A34A',
-          icon: <CheckCircle2 size={17} color="#16A34A" strokeWidth={2.4} />,
-        };
-      case 'error':
-        return {
-          cardBg: '#FEF2F2',
-          cardBorder: '#FECACA',
-          iconBg: '#FEE2E2',
-          iconColor: '#DC2626',
-          titleColor: '#7F1D1D',
-          descColor: '#991B1B',
-          shadowColor: '#DC2626',
-          actionBg: '#FEE2E2',
-          actionText: '#7F1D1D',
-          closeColor: '#DC2626',
-          icon: <AlertCircle size={17} color="#DC2626" strokeWidth={2.4} />,
-        };
-      case 'warning':
-        return {
-          cardBg: '#FFFBEB',
-          cardBorder: '#FDE68A',
-          iconBg: '#FEF3C7',
-          iconColor: '#D97706',
-          titleColor: '#78350F',
-          descColor: '#92400E',
-          shadowColor: '#D97706',
-          actionBg: '#FEF3C7',
-          actionText: '#78350F',
-          closeColor: '#D97706',
-          icon: <AlertTriangle size={17} color="#D97706" strokeWidth={2.4} />,
-        };
-      case 'pending':
-        return {
-          cardBg: '#FFFBEB',
-          cardBorder: '#FDE68A',
-          iconBg: '#FEF3C7',
-          iconColor: '#D97706',
-          titleColor: '#78350F',
-          descColor: '#92400E',
-          shadowColor: '#D97706',
-          actionBg: '#FEF3C7',
-          actionText: '#78350F',
-          closeColor: '#D97706',
-          icon: <Clock size={17} color="#D97706" strokeWidth={2.4} />,
-        };
-      case 'offline':
-        return {
-          cardBg: '#FFFBEB',
-          cardBorder: '#FDE68A',
-          iconBg: '#FEF3C7',
-          iconColor: '#D97706',
-          titleColor: '#78350F',
-          descColor: '#92400E',
-          shadowColor: '#D97706',
-          actionBg: '#FEF3C7',
-          actionText: '#78350F',
-          closeColor: '#D97706',
-          icon: <WifiOff size={17} color="#D97706" strokeWidth={2.4} />,
-        };
-      case 'info':
-      case 'neutral':
-      default:
-        return {
-          cardBg: '#EEF2FF',
-          cardBorder: '#C7D2FE',
-          iconBg: '#E0E7FF',
-          iconColor: '#4F46E5',
-          titleColor: '#312E81',
-          descColor: '#3730A3',
-          shadowColor: '#4F46E5',
-          actionBg: '#E0E7FF',
-          actionText: '#312E81',
-          closeColor: '#4F46E5',
-          icon: <Info size={17} color="#4F46E5" strokeWidth={2.4} />,
-        };
-    }
-  };
-
-  const cfg = getVariantConfig();
-  const displayTitle = toast.title || toast.message;
-  const displayDesc = toast.description;
+  const v = VARIANTS[toast.variant] ?? VARIANTS.info;
+  const Icon = v.Icon;
+  // Success toasts leave on their own; the rest offer an explicit "Got it".
+  const buttonLabel = toast.action?.label ?? (toast.variant === 'success' ? null : 'Got it');
 
   return (
     <Animated.View
-      style={[
-        styles.toastWrapper,
-        {
-          opacity: fadeAnim,
-          transform: [{ translateY }, { scale: scaleAnim }],
-        },
-      ]}
+      style={[styles.toastWrapper, { opacity: fadeAnim, transform: [{ translateY }] }]}
     >
       <TouchableOpacity
-        activeOpacity={0.94}
+        activeOpacity={0.95}
         onPress={handleDismiss}
-        style={[
-          styles.toastCard,
-          {
-            backgroundColor: cfg.cardBg,
-            borderColor: cfg.cardBorder,
-            shadowColor: cfg.shadowColor,
-          },
-        ]}
+        style={styles.toastCard}
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        accessibilityLabel={toast.message}
       >
-        {/* Leading Accent Icon */}
-        <View style={[styles.iconBadge, { backgroundColor: cfg.iconBg }]}>
-          {cfg.icon}
+        <View style={[styles.disc, { backgroundColor: v.disc }]}>
+          <Icon size={18} color="#FFFFFF" strokeWidth={2.2} />
         </View>
 
-        {/* Content */}
-        <View style={styles.textContainer}>
-          <Text
-            style={[styles.titleText, { color: cfg.titleColor }]}
-            numberOfLines={2}
-          >
-            {displayTitle}
-          </Text>
-          {displayDesc ? (
-            <Text
-              style={[styles.descText, { color: cfg.descColor }]}
-              numberOfLines={2}
-            >
-              {displayDesc}
-            </Text>
-          ) : null}
-        </View>
+        <Text style={styles.messageText} numberOfLines={2}>
+          {toast.message}
+        </Text>
 
-        {/* Action Button (optional) */}
-        {toast.action && (
+        {buttonLabel ? (
           <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: cfg.actionBg }]}
+            style={[styles.button, { backgroundColor: v.tint }]}
             onPress={() => {
               toast.action?.onClick();
               handleDismiss();
             }}
             activeOpacity={0.7}
+            hitSlop={{ top: 8, bottom: 8, left: 4, right: 8 }}
           >
-            <Text style={[styles.actionBtnText, { color: cfg.actionText }]}>
-              {toast.action.label}
+            <Text style={[styles.buttonText, { color: v.tintText }]}>
+              {buttonLabel.toUpperCase()}
             </Text>
           </TouchableOpacity>
-        )}
-
-        {/* Dismiss Button */}
-        <TouchableOpacity
-          style={styles.closeBtn}
-          onPress={handleDismiss}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-        >
-          <X size={15} color={cfg.closeColor} />
-        </TouchableOpacity>
+        ) : null}
       </TouchableOpacity>
     </Animated.View>
   );
@@ -440,7 +220,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const show = useCallback(
     (input: ToastInput) => {
       const id = nextId.current++;
-      setToasts((prev) => [...prev.slice(-1), { ...input, id }]); // maximum 2 active for minimal clutter
+      const message = friendlyMessage(input.variant, input.title || input.message, input.description);
+      setToasts((prev) => [...prev.slice(-1), { ...input, message, id }]); // at most 2 on screen
 
       const duration = input.duration ?? DEFAULT_DURATIONS[input.variant];
       if (duration > 0) {
@@ -458,28 +239,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const makeToastFn = useCallback(
     (variant: ToastVariant): ToastFn =>
       (titleOrMessage: string, descOrAction?: string | ToastAction, action?: ToastAction) => {
-        let actionObj: ToastAction | undefined;
-        let rawDesc: string | undefined;
-
-        if (typeof descOrAction === 'string') {
-          rawDesc = descOrAction;
-          actionObj = action;
-        } else if (descOrAction && typeof descOrAction === 'object') {
-          actionObj = descOrAction;
-        }
-
-        const isErrorVariant = variant === 'error';
-        const { title, description } = isErrorVariant
-          ? humanizeNotification(titleOrMessage, rawDesc)
-          : { title: (titleOrMessage || '').trim(), description: rawDesc ? String(rawDesc).trim() : undefined };
-
-        show({
-          variant,
-          title,
-          description,
-          message: description ? `${title}: ${description}` : title,
-          action: actionObj,
-        });
+        const description = typeof descOrAction === 'string' ? descOrAction : undefined;
+        const actionObj = typeof descOrAction === 'object' ? descOrAction : action;
+        show({ variant, title: titleOrMessage, description, message: titleOrMessage, action: actionObj });
       },
     [show]
   );
@@ -501,12 +263,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <View
         pointerEvents="box-none"
-        style={[
-          styles.container,
-          {
-            top: Math.max(insets.top + 8, 16),
-          },
-        ]}
+        style={[styles.container, { top: Math.max(insets.top + 8, 16) }]}
       >
         {toasts.map((toast) => (
           <ToastMessageItem key={toast.id} toast={toast} onDismiss={dismiss} />
@@ -522,65 +279,55 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
     zIndex: 9999,
-    gap: 8,
+    gap: 10,
     alignItems: 'center',
-    pointerEvents: 'box-none',
   },
   toastWrapper: {
+    maxWidth: 440,
     width: '100%',
-    maxWidth: 420,
     alignItems: 'center',
   },
   toastCard: {
-    width: '100%',
+    maxWidth: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: 16,
-    borderWidth: 1.2,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    elevation: 5,
+    gap: 12,
+    paddingVertical: 8,
+    paddingLeft: 8,
+    paddingRight: 8,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(15, 23, 42, 0.08)',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.1,
+    shadowRadius: 16,
+    elevation: 6,
   },
-  iconBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+  disc: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 10,
   },
-  textContainer: {
-    flex: 1,
-    paddingRight: 6,
-    justifyContent: 'center',
+  messageText: {
+    flexShrink: 1,
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 19,
+    color: '#1F2937',
+    paddingRight: 4,
   },
-  titleText: {
-    fontSize: 13,
-    fontWeight: '600',
-    letterSpacing: -0.15,
-    lineHeight: 18,
+  button: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 999,
   },
-  descText: {
-    fontSize: 11.5,
-    fontWeight: '400',
-    lineHeight: 15,
-    marginTop: 2,
-  },
-  actionBtn: {
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-    marginRight: 6,
-  },
-  actionBtnText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-  },
-  closeBtn: {
-    padding: 4,
-    opacity: 0.8,
+  buttonText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    letterSpacing: 0.4,
   },
 });

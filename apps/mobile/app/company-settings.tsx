@@ -38,6 +38,24 @@ import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useAuth } from '@/lib/auth-context';
+import { companyDetailsSchema, companySettingsSchema } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** The company profile as the server checks it; this screen always asks for a brand name. */
+const companyFormSchema = companyDetailsSchema.extend({ brandName: companySettingsSchema.shape.name });
+const COMPANY_FIELDS = [
+  'brandName',
+  'legalName',
+  'gstin',
+  'address',
+  'city',
+  'state',
+  'pincode',
+  'country',
+  'industry',
+  'timezone',
+];
 
 interface CompanySettingsData {
   tenantId?: string;
@@ -83,6 +101,7 @@ export default function CompanySettingsScreen() {
   const [industry, setIndustry] = useState('');
   const [timezone, setTimezone] = useState('Asia/Kolkata');
   const [showAnimation, setShowAnimation] = useState(false);
+  const formErrors = useFieldErrors();
 
   // Metadata / Stats
   const [slug, setSlug] = useState('');
@@ -132,33 +151,52 @@ export default function CompanySettingsScreen() {
   }, [loadSettings]);
 
   const handleSave = async () => {
-    if (!brandName.trim()) {
-      toast.error('Validation', 'Brand name is required.');
+    // The shared rules the server checks (companyDetailsSchema): lengths,
+    // the pincode and a supported time zone.
+    const checked = validateForm(companyFormSchema, {
+      brandName,
+      legalName,
+      gstin,
+      address,
+      city,
+      state,
+      pincode,
+      country,
+      industry,
+      timezone,
+      splashAnimationEnabled: showAnimation,
+    });
+    if (!checked.ok) {
+      formErrors.setErrors(checked.errors);
       return;
     }
+    formErrors.resetErrors();
 
     setIsSaving(true);
     try {
       const res = await settingsService.updateCompanySettings({
-        brandName: brandName.trim(),
-        legalName: legalName.trim(),
-        gstin: gstin.trim().toUpperCase(),
-        address: address.trim(),
-        city: city.trim(),
-        state: state.trim(),
-        pincode: pincode.trim(),
-        country: country.trim(),
-        industry: industry.trim(),
-        timezone: timezone.trim(),
+        brandName: checked.data.brandName,
+        legalName: checked.data.legalName,
+        gstin: checked.data.gstin,
+        address: checked.data.address,
+        city: checked.data.city,
+        state: checked.data.state,
+        pincode: checked.data.pincode,
+        country: checked.data.country,
+        industry: checked.data.industry,
+        timezone: checked.data.timezone,
         splashAnimationEnabled: showAnimation,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, COMPANY_FIELDS);
 
       if (res.ok || res.success) {
-        updateTenantName(brandName.trim());
+        updateTenantName(checked.data.brandName);
         toast.success(
           'Settings Saved',
           'Company profile and registration details saved.'
         );
+      } else if (serverErrors) {
+        formErrors.setErrors(serverErrors);
       } else {
         toast.error('Save Failed', res.error || 'Failed to update company settings.');
       }
@@ -389,15 +427,19 @@ export default function CompanySettingsScreen() {
                     styles.input,
                     {
                       backgroundColor: t.colors.surfaceDefault,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.brandName ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={brandName}
-                  onChangeText={setBrandName}
+                  onChangeText={(v) => {
+                    setBrandName(v);
+                    formErrors.clearError('brandName');
+                  }}
                   placeholder="e.g. Acme Corp"
                   placeholderTextColor={t.colors.textTertiary}
                 />
+                <FieldError message={formErrors.errors.brandName} />
               </View>
 
               <View style={styles.formGroup}>
@@ -409,15 +451,19 @@ export default function CompanySettingsScreen() {
                     styles.input,
                     {
                       backgroundColor: t.colors.surfaceDefault,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.legalName ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={legalName}
-                  onChangeText={setLegalName}
+                  onChangeText={(v) => {
+                    setLegalName(v);
+                    formErrors.clearError('legalName');
+                  }}
                   placeholder="e.g. Acme Technologies Private Limited"
                   placeholderTextColor={t.colors.textTertiary}
                 />
+                <FieldError message={formErrors.errors.legalName} />
               </View>
 
               <View style={styles.twoColumnRow}>
@@ -430,15 +476,19 @@ export default function CompanySettingsScreen() {
                       styles.input,
                       {
                         backgroundColor: t.colors.surfaceDefault,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: formErrors.errors.industry ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={industry}
-                    onChangeText={setIndustry}
+                    onChangeText={(v) => {
+                      setIndustry(v);
+                      formErrors.clearError('industry');
+                    }}
                     placeholder="e.g. Logistics & Trade"
                     placeholderTextColor={t.colors.textTertiary}
                   />
+                  <FieldError message={formErrors.errors.industry} />
                 </View>
 
                 <View style={[styles.formGroup, styles.flex1]}>
@@ -450,15 +500,19 @@ export default function CompanySettingsScreen() {
                       styles.input,
                       {
                         backgroundColor: t.colors.surfaceDefault,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: formErrors.errors.timezone ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={timezone}
-                    onChangeText={setTimezone}
+                    onChangeText={(v) => {
+                      setTimezone(v);
+                      formErrors.clearError('timezone');
+                    }}
                     placeholder="Asia/Kolkata"
                     placeholderTextColor={t.colors.textTertiary}
                   />
+                  <FieldError message={formErrors.errors.timezone} />
                 </View>
               </View>
             </View>
@@ -495,17 +549,21 @@ export default function CompanySettingsScreen() {
                     styles.input,
                     {
                       backgroundColor: t.colors.surfaceDefault,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.gstin ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={gstin}
-                  onChangeText={(val) => setGstin(val.toUpperCase())}
+                  onChangeText={(val) => {
+                    setGstin(val.toUpperCase());
+                    formErrors.clearError('gstin');
+                  }}
                   placeholder="e.g. 07AAAAA0000A1Z5"
                   placeholderTextColor={t.colors.textTertiary}
                   autoCapitalize="characters"
                   maxLength={15}
                 />
+                <FieldError message={formErrors.errors.gstin} />
               </View>
 
               <View style={styles.formGroup}>
@@ -517,17 +575,21 @@ export default function CompanySettingsScreen() {
                     styles.inputMultiline,
                     {
                       backgroundColor: t.colors.surfaceDefault,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.address ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   multiline
                   numberOfLines={2}
                   value={address}
-                  onChangeText={setAddress}
+                  onChangeText={(v) => {
+                    setAddress(v);
+                    formErrors.clearError('address');
+                  }}
                   placeholder="e.g. Plot 42, Sitapura Industrial Area, Tonk Road"
                   placeholderTextColor={t.colors.textTertiary}
                 />
+                <FieldError message={formErrors.errors.address} />
               </View>
 
               <View style={styles.twoColumnRow}>
@@ -540,15 +602,19 @@ export default function CompanySettingsScreen() {
                       styles.input,
                       {
                         backgroundColor: t.colors.surfaceDefault,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: formErrors.errors.city ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={city}
-                    onChangeText={setCity}
+                    onChangeText={(v) => {
+                      setCity(v);
+                      formErrors.clearError('city');
+                    }}
                     placeholder="e.g. Jaipur"
                     placeholderTextColor={t.colors.textTertiary}
                   />
+                  <FieldError message={formErrors.errors.city} />
                 </View>
 
                 <View style={[styles.formGroup, styles.flex1]}>
@@ -560,15 +626,19 @@ export default function CompanySettingsScreen() {
                       styles.input,
                       {
                         backgroundColor: t.colors.surfaceDefault,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: formErrors.errors.state ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={state}
-                    onChangeText={setState}
+                    onChangeText={(v) => {
+                      setState(v);
+                      formErrors.clearError('state');
+                    }}
                     placeholder="e.g. Rajasthan"
                     placeholderTextColor={t.colors.textTertiary}
                   />
+                  <FieldError message={formErrors.errors.state} />
                 </View>
               </View>
 
@@ -582,17 +652,21 @@ export default function CompanySettingsScreen() {
                       styles.input,
                       {
                         backgroundColor: t.colors.surfaceDefault,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: formErrors.errors.pincode ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     keyboardType="numeric"
                     value={pincode}
-                    onChangeText={setPincode}
+                    onChangeText={(v) => {
+                      setPincode(v);
+                      formErrors.clearError('pincode');
+                    }}
                     placeholder="e.g. 302022"
                     placeholderTextColor={t.colors.textTertiary}
                     maxLength={10}
                   />
+                  <FieldError message={formErrors.errors.pincode} />
                 </View>
 
                 <View style={[styles.formGroup, styles.flex1]}>
@@ -604,15 +678,19 @@ export default function CompanySettingsScreen() {
                       styles.input,
                       {
                         backgroundColor: t.colors.surfaceDefault,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: formErrors.errors.country ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={country}
-                    onChangeText={setCountry}
+                    onChangeText={(v) => {
+                      setCountry(v);
+                      formErrors.clearError('country');
+                    }}
                     placeholder="India"
                     placeholderTextColor={t.colors.textTertiary}
                   />
+                  <FieldError message={formErrors.errors.country} />
                 </View>
               </View>
             </View>

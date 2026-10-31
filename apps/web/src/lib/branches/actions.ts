@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
+import { branchSchema } from "@flowhrms/validation";
 
 /**
  * Company locations (branches) — MODULES.md puts these under Tenant
@@ -20,23 +21,12 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string; id?: string }
   | { ok: false; error: string };
 
-const schema = z.object({
-  branchId: z.string().uuid().optional(),
-  name: z.string().trim().min(1, "Name the location.").max(120),
-  address: z.string().trim().max(300).optional(),
-  lat: z.number().min(-90).max(90).nullable(),
-  lng: z.number().min(-180).max(180).nullable(),
-  /** Null = inherit the tenant's permitted-area radius. */
-  radiusM: z.number().int().min(50).max(5000).nullable(),
-  isActive: z.boolean(),
-  /** Required when deactivating a location people are assigned to. */
-  reason: z.string().trim().max(500).optional(),
-});
+// The rules live in @flowhrms/validation (organisation.ts), shared with the app.
 
 export async function saveBranchAction(
-  input: z.input<typeof schema>,
+  input: z.input<typeof branchSchema>,
 ): Promise<ActionResult> {
-  const parsed = schema.safeParse(input);
+  const parsed = branchSchema.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,

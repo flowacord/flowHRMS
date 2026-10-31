@@ -31,6 +31,12 @@ import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { orgService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { designationSchema } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** The title and access level, by the website's rules (the server checks the name). */
+const designationFormSchema = designationSchema.pick({ name: true, roleId: true });
 
 export interface Role {
   id: string;
@@ -79,6 +85,7 @@ export default function DesignationsScreen() {
   const [formName, setFormName] = useState<string>('');
   const [formRoleId, setFormRoleId] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const formErrors = useFieldErrors();
 
   const fetchDesignations = useCallback(async (isPull = false) => {
     if (isPull) setRefreshing(true);
@@ -110,6 +117,7 @@ export default function DesignationsScreen() {
     setFormName('');
     const employeeRole = roles.find((r) => r.key === 'EMPLOYEE');
     setFormRoleId(employeeRole?.id || roles[0]?.id || '');
+    formErrors.resetErrors();
     setIsModalOpen(true);
   };
 
@@ -117,6 +125,7 @@ export default function DesignationsScreen() {
     setEditingId(d.id);
     setFormName(d.name);
     setFormRoleId(d.roleId);
+    formErrors.resetErrors();
     setIsModalOpen(true);
   };
 
@@ -151,28 +160,28 @@ export default function DesignationsScreen() {
   };
 
   const handleSave = async () => {
-    const trimmed = formName.trim();
-    if (!trimmed) {
-      toast.error('Please enter a designation title.');
+    const checked = validateForm(designationFormSchema, { name: formName, roleId: formRoleId });
+    if (!checked.ok) {
+      formErrors.setErrors(checked.errors);
       return;
     }
-    if (!formRoleId) {
-      toast.error('Please select an access level.');
-      return;
-    }
+    formErrors.resetErrors();
 
     setSubmitting(true);
     try {
       const res = await orgService.saveDesignation({
         id: editingId ?? undefined,
-        name: trimmed,
-        roleId: formRoleId,
+        name: checked.data.name,
+        roleId: checked.data.roleId,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['name', 'roleId']);
 
       if (res.ok) {
         toast.success(editingId ? `Designation updated.` : `Designation created.`);
         setIsModalOpen(false);
         fetchDesignations();
+      } else if (serverErrors) {
+        formErrors.setErrors(serverErrors);
       } else {
         toast.error(res.error || 'Failed to save');
       }
@@ -533,7 +542,7 @@ export default function DesignationsScreen() {
                   style={[
                     styles.modalInput,
                     {
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.name ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                       backgroundColor: t.colors.surfaceCanvas,
                     },
@@ -541,9 +550,13 @@ export default function DesignationsScreen() {
                   placeholder="e.g. Operations Lead, Delivery Partner"
                   placeholderTextColor={t.colors.textTertiary}
                   value={formName}
-                  onChangeText={setFormName}
+                  onChangeText={(v) => {
+                    setFormName(v);
+                    formErrors.clearError('name');
+                  }}
                   autoFocus
                 />
+                <FieldError message={formErrors.errors.name} />
               </View>
 
               {/* Inherited Role Picker */}
@@ -569,7 +582,10 @@ export default function DesignationsScreen() {
                               : t.colors.borderDefault,
                           },
                         ]}
-                        onPress={() => setFormRoleId(role.id)}
+                        onPress={() => {
+                          setFormRoleId(role.id);
+                          formErrors.clearError('roleId');
+                        }}
                       >
                         <View style={styles.roleChipContent}>
                           <Text
@@ -599,6 +615,7 @@ export default function DesignationsScreen() {
                     );
                   })}
                 </View>
+                <FieldError message={formErrors.errors.roleId} />
               </View>
 
               {/* Buttons */}

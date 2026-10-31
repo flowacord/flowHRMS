@@ -38,6 +38,12 @@ import { useToast } from '@/components/ui/Toast';
 import { attendanceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition } from '@/lib/location';
+import { branchUpdateSchema } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** A typed coordinate as a number for the schema to check; blank = not given. */
+const coordinate = (text: string) => (text.trim() === '' ? undefined : Number(text.trim()));
 
 const DAYS_OF_WEEK = [
   { short: 'Sun', full: 'Sunday', index: 0 },
@@ -101,6 +107,7 @@ export default function AttendanceRulesScreen() {
   const [branchRadiusInput, setBranchRadiusInput] = useState(300);
   const [acquiringGps, setAcquiringGps] = useState(false);
   const [savingBranch, setSavingBranch] = useState(false);
+  const branchErrors = useFieldErrors();
 
   const fetchRules = useCallback(async (isPull = false) => {
     if (isPull) setRefreshing(true);
@@ -209,6 +216,7 @@ export default function AttendanceRulesScreen() {
     setBranchLatInput(branch.lat != null ? String(branch.lat) : '');
     setBranchLngInput(branch.lng != null ? String(branch.lng) : '');
     setBranchRadiusInput(branch.radiusM || 300);
+    branchErrors.resetErrors();
   };
 
   const handleUseCurrentGps = async () => {
@@ -218,6 +226,7 @@ export default function AttendanceRulesScreen() {
       if (accurate.position) {
         setBranchLatInput(accurate.position.latitude.toFixed(6));
         setBranchLngInput(accurate.position.longitude.toFixed(6));
+        branchErrors.clearError('lat', 'lng');
         toast.success(
           'Location Captured',
           `GPS coordinates set (${accurate.position.latitude.toFixed(4)}, ${accurate.position.longitude.toFixed(4)})`
@@ -239,35 +248,44 @@ export default function AttendanceRulesScreen() {
       return;
     }
 
-    const latNum = parseFloat(branchLatInput);
-    const lngNum = parseFloat(branchLngInput);
-
-    if (isNaN(latNum) || latNum < -90 || latNum > 90) {
-      toast.error('Invalid Latitude', 'Please provide a valid latitude between -90 and 90.');
+    // The shared location rules the server checks (branchUpdateSchema):
+    // coordinates in range and as a pair, radius 50-5000 m, name and
+    // address within their limits. A blank name or address keeps the saved one.
+    const checked = validateForm(branchUpdateSchema, {
+      branchId: editingBranch.id,
+      name: branchNameInput,
+      address: branchAddressInput.trim() === '' ? undefined : branchAddressInput,
+      lat: coordinate(branchLatInput),
+      lng: coordinate(branchLngInput),
+      radiusM: branchRadiusInput,
+    });
+    if (!checked.ok) {
+      branchErrors.setErrors(checked.errors);
+      if (checked.errors.branchId) toast.error('Update Failed', checked.errors.branchId);
       return;
     }
-    if (isNaN(lngNum) || lngNum < -180 || lngNum > 180) {
-      toast.error('Invalid Longitude', 'Please provide a valid longitude between -180 and 180.');
-      return;
-    }
+    branchErrors.resetErrors();
 
     setSavingBranch(true);
     try {
       const res = await attendanceService.updateBranchLocation({
-        branchId: editingBranch.id,
-        name: branchNameInput.trim() || editingBranch.name,
-        address: branchAddressInput.trim() || editingBranch.address,
-        lat: latNum,
-        lng: lngNum,
-        radiusM: branchRadiusInput,
+        branchId: checked.data.branchId,
+        name: checked.data.name,
+        address: checked.data.address,
+        lat: checked.data.lat,
+        lng: checked.data.lng,
+        radiusM: checked.data.radiusM ?? undefined,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['name', 'address', 'lat', 'lng', 'radiusM']);
 
       if (res.ok) {
         toast.success('Location Updated', 'Office location and permitted area saved.');
         setEditingBranch(null);
         await fetchRules();
+      } else if (serverErrors) {
+        branchErrors.setErrors(serverErrors);
       } else {
-        toast.error('Update Failed', res.error || 'Server rejected branch update.');
+        toast.error('Update Failed', res.error || 'Could not save the location. Please try again.');
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to update branch';
@@ -871,15 +889,19 @@ export default function AttendanceRulesScreen() {
                     styles.modalTextInput,
                     {
                       backgroundColor: t.colors.surfaceCanvas,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: branchErrors.errors.name ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={branchNameInput}
-                  onChangeText={setBranchNameInput}
+                  onChangeText={(v) => {
+                    setBranchNameInput(v);
+                    branchErrors.clearError('name');
+                  }}
                   placeholder="e.g. Headquarters Office"
                   placeholderTextColor={t.colors.textTertiary}
                 />
+                <FieldError message={branchErrors.errors.name} />
               </View>
 
               {/* Branch Address Input */}
@@ -892,15 +914,19 @@ export default function AttendanceRulesScreen() {
                     styles.modalTextInput,
                     {
                       backgroundColor: t.colors.surfaceCanvas,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: branchErrors.errors.address ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={branchAddressInput}
-                  onChangeText={setBranchAddressInput}
+                  onChangeText={(v) => {
+                    setBranchAddressInput(v);
+                    branchErrors.clearError('address');
+                  }}
                   placeholder="e.g. Building 4B, Cyber City"
                   placeholderTextColor={t.colors.textTertiary}
                 />
+                <FieldError message={branchErrors.errors.address} />
               </View>
 
               {/* Live GPS Auto-Capture Button */}
@@ -941,16 +967,20 @@ export default function AttendanceRulesScreen() {
                       styles.modalTextInput,
                       {
                         backgroundColor: t.colors.surfaceCanvas,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: branchErrors.errors.lat ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={branchLatInput}
-                    onChangeText={setBranchLatInput}
+                    onChangeText={(v) => {
+                      setBranchLatInput(v);
+                      branchErrors.clearError('lat');
+                    }}
                     placeholder="e.g. 19.0760"
                     placeholderTextColor={t.colors.textTertiary}
                     keyboardType="numeric"
                   />
+                  <FieldError message={branchErrors.errors.lat} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
@@ -961,16 +991,20 @@ export default function AttendanceRulesScreen() {
                       styles.modalTextInput,
                       {
                         backgroundColor: t.colors.surfaceCanvas,
-                        borderColor: t.colors.borderDefault,
+                        borderColor: branchErrors.errors.lng ? t.colors.status.error.fg : t.colors.borderDefault,
                         color: t.colors.textPrimary,
                       },
                     ]}
                     value={branchLngInput}
-                    onChangeText={setBranchLngInput}
+                    onChangeText={(v) => {
+                      setBranchLngInput(v);
+                      branchErrors.clearError('lng');
+                    }}
                     placeholder="e.g. 72.8777"
                     placeholderTextColor={t.colors.textTertiary}
                     keyboardType="numeric"
                   />
+                  <FieldError message={branchErrors.errors.lng} />
                 </View>
               </View>
 
@@ -996,7 +1030,10 @@ export default function AttendanceRulesScreen() {
                               : t.colors.borderDefault,
                           },
                         ]}
-                        onPress={() => setBranchRadiusInput(r)}
+                        onPress={() => {
+                          setBranchRadiusInput(r);
+                          branchErrors.clearError('radiusM');
+                        }}
                       >
                         <Text
                           style={[
@@ -1013,6 +1050,7 @@ export default function AttendanceRulesScreen() {
                     );
                   })}
                 </View>
+                <FieldError message={branchErrors.errors.radiusM} />
               </View>
             </ScrollView>
 

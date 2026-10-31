@@ -5,22 +5,19 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import type { z } from "zod";
+import { signInSchema } from "@flowhrms/validation";
 import { safeNextPath } from "@/lib/auth/safe-next";
 import {
   createSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/lib/supabase/client";
 
-const schema = z.object({
-  email: z
-    .string()
-    .min(1, "Enter your email to sign in.")
-    .email("Check the email address — it doesn't look complete."),
-  password: z.string().min(8, "Passwords have at least 8 characters."),
-});
-
-type FormValues = z.infer<typeof schema>;
+// The shared sign-in rules (@flowhrms/validation): a valid email and any
+// non-empty password — never the new-password rules, so a password set
+// before those rules still signs in.
+type FormInput = z.input<typeof signInSchema>;
+type FormValues = z.output<typeof signInSchema>;
 
 /**
  * The sign-in form, in the marketing design language.
@@ -49,7 +46,7 @@ export function SignInForm() {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<FormValues>({ resolver: zodResolver(schema) });
+  } = useForm<FormInput, unknown, FormValues>({ resolver: zodResolver(signInSchema) });
 
   const supabaseReady = isSupabaseConfigured();
 

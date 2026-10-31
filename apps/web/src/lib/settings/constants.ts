@@ -16,13 +16,9 @@
  * resets that setting for every tenant — change labels freely, keys never.
  */
 
-/** Timezones a tenant may choose. Storage is always UTC. */
-export const TIMEZONES = [
-  "Asia/Kolkata",
-  "Asia/Dubai",
-  "Asia/Singapore",
-  "UTC",
-] as const;
+/** Timezones a tenant may choose. Storage is always UTC. Defined in
+ * @flowhrms/validation, which checks them for the app and the API too. */
+export { TIMEZONES } from "@flowhrms/validation";
 
 /** Notification settings (screen A18): event × channel, plus quiet hours. */
 export const NOTIFICATION_EVENTS = [

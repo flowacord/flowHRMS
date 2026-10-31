@@ -1,38 +1,26 @@
-import { z } from "zod";
-
 /**
- * Shared Auth validation schema
+ * @flowhrms/validation — one set of zod schemas for the website, the mobile
+ * app and the API routes, so all three accept and reject the same input
+ * with the same messages.
+ *
+ *   primitives    email, Indian mobile, passwords, names, pincode, dates
+ *   catalog       fixed option lists (industries, states, blood groups, …)
+ *   auth          sign in, forgot password, set and change password, invitations
+ *   signup        start a free trial (website steps, app sign-up)
+ *   employees     add a person, edit their record
+ *   profile       a person editing their own details
+ *   leave         ask for leave, decide on it
+ *   tasks         assign a task, proof notes, review proof
+ *   organisation  departments, designations, locations
+ *   company       company name, time zone, brand and registration details
  */
-export const signInSchema = z.object({
-  email: z.string().email("Please enter a valid email address"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
-});
-
-export type SignInInput = z.infer<typeof signInSchema>;
-
-/**
- * Attendance punch validation schema
- * FlowHRMS policy requires GPS accuracy < 200m
- */
-export const attendancePunchSchema = z.object({
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180),
-  accuracy: z.number().max(200, "GPS accuracy must be 200 meters or better"),
-  photoUrl: z.string().url().optional(),
-  note: z.string().max(500).optional(),
-});
-
-export type AttendancePunchInput = z.infer<typeof attendancePunchSchema>;
-
-/**
- * Leave application validation schema
- */
-export const applyLeaveSchema = z.object({
-  leaveType: z.string().min(1, "Please select a leave type"),
-  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD"),
-  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD"),
-  reason: z.string().min(5, "Please provide a reason (at least 5 characters)").max(500),
-  isHalfDay: z.boolean().default(false),
-});
-
-export type ApplyLeaveInput = z.infer<typeof applyLeaveSchema>;
+export * from "./primitives";
+export * from "./catalog";
+export * from "./auth";
+export * from "./signup";
+export * from "./employees";
+export * from "./profile";
+export * from "./leave";
+export * from "./tasks";
+export * from "./organisation";
+export * from "./company";

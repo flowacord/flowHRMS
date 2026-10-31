@@ -1,13 +1,17 @@
+import { changePasswordSchema, PASSWORD_MAX, PASSWORD_MIN } from "@flowhrms/validation";
+
 /**
  * Password-change rules. Pure, so the wording and the limits are tested
  * rather than discovered by the first owner who tries to change theirs.
  *
- * The limits match the invitation page (src/lib/invites/accept.ts): one
- * rule for "what is an acceptable password", stated once.
+ * The rules themselves are @flowhrms/validation's changePasswordSchema —
+ * the same new-password rule as the invitation and reset pages and the
+ * app, stated once. The current password is only checked for being there:
+ * it is proved by signing in with it, never held to the new rules.
  */
 
-export const MIN_PASSWORD_LENGTH = 8;
-export const MAX_PASSWORD_LENGTH = 200;
+export const MIN_PASSWORD_LENGTH = PASSWORD_MIN;
+export const MAX_PASSWORD_LENGTH = PASSWORD_MAX;
 
 export interface PasswordChangeInput {
   currentPassword: string;
@@ -22,32 +26,23 @@ export interface PasswordChangeProblem {
   message: string;
 }
 
-/** First problem with the input, or null when it can be sent. */
+/**
+ * First problem with the input, or null when it can be sent. Fields are
+ * checked in order — current, new, confirmation — so the first problem
+ * named is the real one.
+ */
 export function validatePasswordChange(
   input: PasswordChangeInput,
 ): PasswordChangeProblem | null {
-  if (!input.currentPassword) {
-    return { field: "currentPassword", message: "Enter your current password." };
+  const result = changePasswordSchema.safeParse(input);
+  if (result.success) return null;
+  const order: PasswordChangeField[] = ["currentPassword", "newPassword", "confirmPassword"];
+  const issues = result.error.issues;
+  for (const field of order) {
+    const issue = issues.find((i) => i.path[0] === field);
+    if (issue) return { field, message: issue.message };
   }
-  if (input.newPassword.length < MIN_PASSWORD_LENGTH) {
-    return {
-      field: "newPassword",
-      message: `Use at least ${MIN_PASSWORD_LENGTH} characters.`,
-    };
-  }
-  if (input.newPassword.length > MAX_PASSWORD_LENGTH) {
-    return { field: "newPassword", message: "That password is too long." };
-  }
-  if (input.newPassword === input.currentPassword) {
-    return {
-      field: "newPassword",
-      message: "Choose a password that is different from your current one.",
-    };
-  }
-  if (input.confirmPassword !== input.newPassword) {
-    return { field: "confirmPassword", message: "Both passwords must match." };
-  }
-  return null;
+  return { field: "newPassword", message: issues[0]?.message ?? "Check the new password." };
 }
 
 /**

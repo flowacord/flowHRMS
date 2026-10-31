@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
+import Constants from 'expo-constants';
 import { apiClient } from './api';
 
 export interface CloudinaryUploadOptions {
@@ -27,6 +28,41 @@ export interface CloudinaryUploadResult {
 }
 
 
+type UploadStage = 'sign' | 'upload-json' | 'upload-stream' | 'upload-web' | 'exception';
+
+/**
+ * The upload goes straight to Cloudinary, so the server never sees its
+ * answer. This tells the server, which writes it to its log as
+ * "[upload] app:ok" / "[upload] app:failed" next to its own "[upload] sign:"
+ * line with the same uploadId. Fire and forget: it never holds up or fails
+ * the upload.
+ */
+function reportUpload(report: {
+  uploadId?: string;
+  outcome: 'ok' | 'failed';
+  stage: UploadStage;
+  folderCategory?: string;
+  resourceType?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  httpStatus?: number;
+  message?: string;
+  publicId?: string;
+  startedAt: number;
+}): void {
+  const { startedAt, ...rest } = report;
+  apiClient('/cloudinary/report', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...rest,
+      message: rest.message?.slice(0, 500),
+      durationMs: Math.max(0, Date.now() - startedAt),
+      platform: Platform.OS,
+      appVersion: Constants.expoConfig?.version,
+    }),
+  }).catch(() => undefined);
+}
+
 /**
  * Upload a local file directly to Cloudinary.
  *
@@ -48,6 +84,13 @@ export async function uploadToCloudinary(
     (name && name.toLowerCase().endsWith('.pdf'));
 
   const resourceType = isPdf ? 'raw' : 'auto';
+  const startedAt = Date.now();
+  let uploadId: string | undefined;
+  let stage: UploadStage = 'sign';
+  let httpStatus: number | undefined;
+  // When the JSON upload fails and the streamed one is tried, both reasons.
+  let firstError = '';
+  const approxBytes = providedBase64 ? Math.floor((providedBase64.length * 3) / 4) : undefined;
 
   let signature = '';
   let timestamp = 0;
@@ -69,6 +112,7 @@ export async function uploadToCloudinary(
         cloudName: string;
         folder: string;
         type: string;
+        uploadId?: string;
       };
     }>('/cloudinary/sign', {
       method: 'POST',
@@ -82,15 +126,29 @@ export async function uploadToCloudinary(
       cloudName = signRes.data.data.cloudName;
       folder = signRes.data.data.folder;
       deliveryType = signRes.data.data.type;
+      uploadId = signRes.data.data.uploadId;
+    } else {
+      httpStatus = signRes.status;
+      firstError = signRes.error || 'no signature in the reply';
     }
-  } catch {
-    // Reported below as "could not generate credentials".
+  } catch (signErr: unknown) {
+    firstError = signErr instanceof Error ? signErr.message : String(signErr);
   }
 
   if (!signature || !cloudName || !apiKey || !deliveryType) {
+    reportUpload({
+      uploadId,
+      outcome: 'failed',
+      stage: 'sign',
+      folderCategory,
+      resourceType,
+      httpStatus,
+      message: firstError || 'the sign reply was missing a field',
+      startedAt,
+    });
     return {
       ok: false,
-      error: 'Could not generate Cloudinary upload credentials.',
+      error: 'Could not upload the file. Please try again.',
     };
   }
 
@@ -122,6 +180,7 @@ export async function uploadToCloudinary(
             ? base64Payload
             : `data:${mimeType};base64,${base64Payload}`;
 
+          stage = 'upload-json';
           console.log(`📱 [Cloudinary] Direct JSON upload starting to ${uploadEndpoint}`);
 
           const uploadResponse = await fetch(uploadEndpoint, {
@@ -140,19 +199,23 @@ export async function uploadToCloudinary(
             }),
           });
 
+          httpStatus = uploadResponse.status;
           responseJson = await uploadResponse.json();
           if (!responseJson?.error) {
             uploadedViaJson = true;
           } else {
+            firstError = String(responseJson.error?.message ?? responseJson.error);
             console.warn('📱 [Cloudinary] JSON upload returned error, trying native FileSystem streaming:', responseJson.error);
           }
         } catch (jsonErr) {
+          firstError = jsonErr instanceof Error ? jsonErr.message : String(jsonErr);
           console.warn('📱 [Cloudinary] JSON upload exception, falling back to native stream:', jsonErr);
         }
       }
 
       // 2B. Native Streaming Fallback (handles full-res camera photos, large files, no-base64 URIs)
       if (!uploadedViaJson) {
+        stage = 'upload-stream';
         console.log(`📱 [Cloudinary] Native FileSystem.uploadAsync streaming to ${uploadEndpoint}`);
         const uploadResult = await FileSystem.uploadAsync(uploadEndpoint, uri, {
           httpMethod: 'POST',
@@ -171,6 +234,7 @@ export async function uploadToCloudinary(
           },
         });
 
+        httpStatus = uploadResult.status;
         if (uploadResult.body) {
           try {
             responseJson = JSON.parse(uploadResult.body);
@@ -183,6 +247,7 @@ export async function uploadToCloudinary(
       }
     } else {
       // 2C. Web / Browser Environment
+      stage = 'upload-web';
       if (base64Payload) {
         const dataUri = base64Payload.startsWith('data:')
           ? base64Payload
@@ -203,6 +268,7 @@ export async function uploadToCloudinary(
             type: deliveryType,
           }),
         });
+        httpStatus = uploadResponse.status;
         responseJson = await uploadResponse.json();
       } else {
         const formData = new FormData();
@@ -222,18 +288,46 @@ export async function uploadToCloudinary(
             Accept: 'application/json',
           },
         });
+        httpStatus = uploadResponse.status;
         responseJson = await uploadResponse.json();
       }
     }
 
     if (responseJson.error) {
-      const msg = responseJson.error?.message || 'Upload to Cloudinary failed.';
+      // The raw reason ("Invalid Signature …", "Stale request …") is for the
+      // logs; the person sees a plain sentence.
       console.warn('📱 [Cloudinary] Upload failed response:', responseJson);
-      return { ok: false, error: msg };
+      const reason = String(responseJson.error?.message ?? responseJson.error);
+      reportUpload({
+        uploadId,
+        outcome: 'failed',
+        stage,
+        folderCategory,
+        resourceType,
+        mimeType,
+        sizeBytes: approxBytes,
+        httpStatus,
+        message: firstError && firstError !== reason ? `${reason} (first try: ${firstError})` : reason,
+        startedAt,
+      });
+      return { ok: false, error: 'Could not upload the file. Please try again.' };
     }
 
     const secureUrl = responseJson.secure_url || responseJson.url;
     console.log('📱 [Cloudinary] Upload SUCCESS! URL:', secureUrl);
+    reportUpload({
+      uploadId,
+      outcome: 'ok',
+      stage,
+      folderCategory,
+      resourceType,
+      mimeType,
+      sizeBytes: responseJson.bytes || approxBytes,
+      httpStatus,
+      publicId: responseJson.public_id,
+      message: firstError ? `first try failed: ${firstError}` : undefined,
+      startedAt,
+    });
 
     return {
       ok: true,
@@ -243,9 +337,18 @@ export async function uploadToCloudinary(
       format: responseJson.format || (isPdf ? 'pdf' : 'jpg'),
     };
   } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Network error during Cloudinary upload.';
     console.error('📱 [Cloudinary] Upload exception:', err);
-    return { ok: false, error: message };
+    reportUpload({
+      uploadId,
+      outcome: 'failed',
+      stage: 'exception',
+      folderCategory,
+      resourceType,
+      sizeBytes: approxBytes,
+      httpStatus,
+      message: `during ${stage}: ${err instanceof Error ? err.message : String(err)}`,
+      startedAt,
+    });
+    return { ok: false, error: 'Could not upload the file. Check your connection and try again.' };
   }
 }

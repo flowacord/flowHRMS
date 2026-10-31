@@ -104,6 +104,32 @@ export function cloudinaryRefForRecord(
   );
 }
 
+/**
+ * Why cloudinaryRefForRecord() refused a link, for the logs. Shows no more
+ * of the link than its folder.
+ */
+export function explainCloudinaryRefMismatch(
+  url: unknown,
+  tenantId: string,
+  folder: CloudinaryFolder,
+  ownerId: string,
+): string {
+  if (typeof url !== "string" || !url) return "no link";
+  let host = "";
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return "not a link";
+  }
+  if (host !== "res.cloudinary.com") return `not Cloudinary (host ${host})`;
+  const ref = parseOurCloudinaryUrl(url);
+  if (!ref) return "not a file on our Cloudinary account (other cloud name, kind or path)";
+  if (!ownerId) return "no record to file it under";
+  if (cloudinaryRefForRecord(url, tenantId, folder, ownerId)) return "ok";
+  const filedUnder = ref.publicId.split("/").slice(0, -1).join("/");
+  return `filed under ${filedUnder}/, expected flowhrms/${tenantId}/${folder}/${ownerId}/`;
+}
+
 /** Is this a file in this company's own folder (and category) on our account? */
 export function cloudinaryRefInTenant(
   url: string,

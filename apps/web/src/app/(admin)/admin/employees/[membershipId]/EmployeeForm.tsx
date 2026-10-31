@@ -9,6 +9,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { useToast } from "@/components/ui/Toast";
+import { employeeProfileSchema, fieldErrors, type EmployeeProfileInput } from "@flowhrms/validation";
 import { saveEmployeeAction } from "@/lib/employees/actions";
 import { describeWeekdays, WEEKDAYS } from "@/lib/attendance/calendar";
 import { BLOOD_GROUPS } from "@/lib/employees/profile";
@@ -65,6 +66,8 @@ export function EmployeeForm({
   const { show } = useToast();
   const [pending, startTransition] = useTransition();
   const [form, setForm] = useState(member);
+  /** First problem per field, from the same rules the server applies. */
+  const [problems, setProblems] = useState<Record<string, string>>({});
   // Grows as departments, locations and shifts are added inline.
   const [opts, setOpts] = useState(options);
   const add = (list: "departments" | "branches" | "shifts") => (option: { value: string; label: string }) =>
@@ -97,6 +100,7 @@ export function EmployeeForm({
           disabled={!canManage}
           value={form.displayName}
           onChange={(e) => set("displayName", e.target.value)}
+          error={problems.displayName}
         />
         <Input
           label="Employee code"
@@ -104,6 +108,7 @@ export function EmployeeForm({
           disabled={!canManage}
           value={form.employeeCode ?? ""}
           onChange={(e) => set("employeeCode", e.target.value)}
+          error={problems.employeeCode}
         />
         <InlineCreateSelect
           label="Department"
@@ -139,6 +144,7 @@ export function EmployeeForm({
           disabled={!canManage}
           value={form.joinedOn}
           onChange={(e) => set("joinedOn", e.target.value)}
+          error={problems.joinedOn}
         />
         <Input
           label="Phone"
@@ -313,35 +319,43 @@ export function EmployeeForm({
                   ? "Leave them at least one working day in the week."
                   : undefined
             }
-            onClick={() =>
+            onClick={() => {
+              const input: EmployeeProfileInput = {
+                membershipId: form.id,
+                displayName: form.displayName.trim(),
+                employeeCode: form.employeeCode?.trim() || undefined,
+                departmentId: form.departmentId,
+                bloodGroup: (form.bloodGroup || null) as "A+" | null,
+                joinedOn: form.joinedOn || undefined,
+                branchId: form.branchId,
+                shiftId: form.shiftId,
+                reportingToId: form.reportingToId,
+                canCheckInAtAnyBranch: form.canCheckInAtAnyBranch,
+                status: form.status as
+                  | "ACTIVE"
+                  | "SUSPENDED"
+                  | "DEACTIVATED"
+                  | "INVITED",
+                hasOwnWeeklyOff: form.hasOwnWeeklyOff,
+                weeklyOffDays: form.weeklyOffDays,
+              };
+              // The same rules the server applies, named before a round trip.
+              const checked = employeeProfileSchema.safeParse(input);
+              setProblems(checked.success ? {} : fieldErrors(checked.error));
+              if (!checked.success) {
+                show({ variant: "error", message: checked.error.issues[0]?.message ?? "Check the employee details." });
+                return;
+              }
               startTransition(async () => {
-                const result = await saveEmployeeAction({
-                  membershipId: form.id,
-                  displayName: form.displayName.trim(),
-                  employeeCode: form.employeeCode?.trim() || undefined,
-                  departmentId: form.departmentId,
-                  bloodGroup: (form.bloodGroup || null) as "A+" | null,
-                  joinedOn: form.joinedOn || undefined,
-                  branchId: form.branchId,
-                  shiftId: form.shiftId,
-                  reportingToId: form.reportingToId,
-                  canCheckInAtAnyBranch: form.canCheckInAtAnyBranch,
-                  status: form.status as
-                    | "ACTIVE"
-                    | "SUSPENDED"
-                    | "DEACTIVATED"
-                    | "INVITED",
-                  hasOwnWeeklyOff: form.hasOwnWeeklyOff,
-                  weeklyOffDays: form.weeklyOffDays,
-                });
+                const result = await saveEmployeeAction(input);
                 if (result.ok) {
                   show({ variant: "success", message: result.message });
                   router.refresh();
                 } else {
                   show({ variant: "error", message: result.error });
                 }
-              })
-            }
+              });
+            }}
           >
             Save changes
           </Button>

@@ -7,6 +7,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
 import { clearActionRequest, raiseTaskProof, SUBJECT } from "@/lib/actions/raise";
 import { checkAccess } from "@/lib/authz/guard";
+import { createTaskSchema, proofNote, proofReviewSchema } from "@flowhrms/validation";
 import { ALREADY_DECIDED } from "@/lib/authz/approvals";
 import { canSee, OUTSIDE_TEAM } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
@@ -30,23 +31,13 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string }
   | { ok: false; error: string };
 
-const createSchema = z.object({
-  title: z.string().trim().min(1, "Give the task a title.").max(200),
-  description: z.string().trim().max(2000).optional(),
-  assigneeId: z.string().uuid("Choose who this is for."),
-  priority: z.enum(["HIGH", "MEDIUM", "LOW"]),
-  dueDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional()
-    .or(z.literal("")),
-  proofRequirement: z.enum(["NONE", "PHOTO", "FILE"]),
-});
+// Creating, proof notes and review share their rules with the app through
+// @flowhrms/validation (tasks.ts).
 
 export async function createTaskAction(
-  input: z.input<typeof createSchema>,
+  input: z.input<typeof createTaskSchema>,
 ): Promise<ActionResult> {
-  const parsed = createSchema.safeParse(input);
+  const parsed = createTaskSchema.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,
@@ -178,7 +169,7 @@ export async function startTaskAction(
 
 const submitSchema = z.object({
   taskId: z.string().uuid(),
-  note: z.string().trim().max(1000).optional(),
+  note: proofNote,
   /** Idempotency key + original time for proof queued offline. */
   clientRequestId: z.string().uuid().optional(),
   clientCapturedAt: z.string().datetime().optional(),
@@ -352,16 +343,10 @@ export async function submitProofAction(
       };
 }
 
-const reviewSchema = z.object({
-  taskId: z.string().uuid(),
-  decision: z.enum(["APPROVED", "REJECTED", "DETAILS_REQUESTED"]),
-  reason: z.string().trim().max(500).optional(),
-});
-
 export async function reviewProofAction(
-  input: z.input<typeof reviewSchema>,
+  input: z.input<typeof proofReviewSchema>,
 ): Promise<ActionResult> {
-  const parsed = reviewSchema.safeParse(input);
+  const parsed = proofReviewSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "That decision could not be read." };
 
   const { session, decision: access } = await checkAccess({
