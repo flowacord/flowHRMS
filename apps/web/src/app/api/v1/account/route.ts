@@ -5,10 +5,16 @@ import { emailConfigured, sendMail } from "@/lib/email/send";
 import { passwordChangedEmail } from "@/lib/email/templates";
 import { mediaExists, mediaUrl, removeMedia } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
-import { cloudinaryRefForRecord } from "@/lib/cloudinary/ref";
+import {
+  cloudinaryRefForRecord,
+  explainCloudinaryRefMismatch,
+  parseOurCloudinaryUrl,
+} from "@/lib/cloudinary/ref";
+import { uploadLog } from "@/lib/cloudinary/log";
 import { recordAuditEvent } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
-import { describeClash, normaliseMobile } from "@/lib/invites/policy";
+import { fieldErrors, ownProfileSchema } from "@flowhrms/validation";
+import { describeClash } from "@/lib/invites/policy";
 import {
   PasswordAttemptLimiter,
   describeRetryWait,
@@ -177,6 +183,14 @@ export async function PUT(req: NextRequest) {
         !/^https?:\/\//.test(path) ||
         cloudinaryRefForRecord(path, tenantId, "profiles", activeMembership.id);
       if (path && (!ownFolder || !mediaPathOk(path, tenantId, "photos") || !(await mediaExists(path)))) {
+        uploadLog("warn", "save:refused", {
+          route: "account/photo",
+          company: tenantId,
+          member: activeMembership.id,
+          why: /^https?:\/\//.test(path)
+            ? explainCloudinaryRefMismatch(path, tenantId, "profiles", activeMembership.id)
+            : "not a file in this company's photos folder, or the file isn't there",
+        });
         return NextResponse.json(
           { ok: false, error: "The photo didn't upload properly. Try again." },
           { status: 400 }
@@ -195,10 +209,20 @@ export async function PUT(req: NextRequest) {
         entityId: activeMembership.id,
         metadata: { employee: dbUser.displayName, own: true },
       });
+      const photoUrl = path ? await mediaUrl(path) : null;
+      if (path) {
+        uploadLog(photoUrl ? "info" : "warn", "save:ok", {
+          route: "account/photo",
+          company: tenantId,
+          member: activeMembership.id,
+          publicId: parseOurCloudinaryUrl(path)?.publicId ?? path,
+          viewLink: photoUrl ? "made" : "could not be made (photo saved, but won't show)",
+        });
+      }
       return NextResponse.json({
         ok: true,
         message: path ? "Profile avatar successfully updated." : "Profile photo removed.",
-        photoUrl: path ? await mediaUrl(path) : null,
+        photoUrl,
       });
     }
 
@@ -298,21 +322,34 @@ export async function PUT(req: NextRequest) {
     }
 
     // Handle personal info update (displayName, phone)
-    const updateData: { displayName?: string; phone?: string | null; phoneVerifiedAt?: null } = {};
-    if (body.name && typeof body.name === "string" && body.name.trim()) {
-      const nextName = body.name.trim();
-      if (nextName.length > 120) {
-        return NextResponse.json({ ok: false, error: "That name is too long." }, { status: 400 });
-      }
-      updateData.displayName = nextName;
+    // The shared rules (@flowhrms/validation ownProfileSchema): a name of
+    // 2–120 characters, and an Indian mobile stored as +91XXXXXXXXXX. The
+    // number already saved — or the "+91 (Not set)" GET shows for none —
+    // may come back unchanged even if it predates the Indian-only rule; it
+    // is then simply kept.
+    const sentPhone = typeof body.phone === "string" ? body.phone.trim() : body.phone;
+    const shownBack = sentPhone && sentPhone === (dbUser.phone || "+91 (Not set)");
+    const parsed = ownProfileSchema.safeParse({
+      name: typeof body.name === "string" ? body.name : undefined,
+      phone: shownBack ? undefined : sentPhone,
+    });
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: parsed.error.issues[0]?.message ?? "Check your details.",
+          fieldErrors: fieldErrors(parsed.error),
+        },
+        { status: 400 }
+      );
     }
-    if (body.phone !== undefined) {
-      let nextPhone: string | null = null;
-      if (typeof body.phone === "string" && body.phone.trim()) {
-        const mobile = normaliseMobile(body.phone);
-        if (!mobile.ok) return NextResponse.json({ ok: false, error: mobile.error }, { status: 400 });
-        nextPhone = mobile.value;
-      }
+
+    const updateData: { displayName?: string; phone?: string | null; phoneVerifiedAt?: null } = {};
+    if (parsed.data.name) {
+      updateData.displayName = parsed.data.name;
+    }
+    if (parsed.data.phone !== undefined) {
+      const nextPhone = parsed.data.phone;
       if (nextPhone !== dbUser.phone) {
         if (nextPhone) {
           const holder = await db.user.findFirst({

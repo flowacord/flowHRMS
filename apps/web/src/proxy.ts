@@ -122,6 +122,21 @@ export default async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // The mobile API. A request carrying its own session (Bearer) is checked
+  // by the route against that token (src/lib/auth/api-auth.ts), and sign-in
+  // and sign-up have no session yet. The phone still keeps the cookie an
+  // earlier sign-in set; refreshing it here once that session has been
+  // replaced only fails ("Refresh Token Not Found") and costs a round trip
+  // to Supabase on every call. Older app builds send no Bearer, so they
+  // still get the cookie refresh below.
+  if (
+    pathname.startsWith("/api/v1/") &&
+    (pathname.startsWith("/api/v1/auth/") ||
+      /^Bearer\s+\S/i.test(request.headers.get("authorization") ?? ""))
+  ) {
+    return NextResponse.next();
+  }
+
   let response = NextResponse.next({ request });
   const supabase = createServerClient(url, key, {
     cookies: {

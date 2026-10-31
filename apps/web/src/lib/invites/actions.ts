@@ -8,7 +8,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { privilegeRank } from "@/lib/catalog";
-import { BLOOD_GROUPS } from "@/lib/employees/profile";
+import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
 import { deliverInvite, type InviteDelivery } from "./deliver";
@@ -19,9 +19,7 @@ import {
   invitationsHeld,
   canResendInvite,
   describeClash,
-  normaliseEmail,
   normaliseEmployeeCode,
-  normaliseMobile,
 } from "./policy";
 
 /**
@@ -45,42 +43,15 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string; inviteLink?: string }
   | { ok: false; error: string; inviteLink?: string };
 
-const EMPLOYMENT_TYPES = [
-  "FULL_TIME",
-  "PART_TIME",
-  "CONTRACT",
-  "TEMPORARY",
-  "APPRENTICE",
-] as const;
-
-const inviteSchema = z.object({
-  displayName: z.string().trim().min(1, "Enter the person's name.").max(120),
-  mobile: z.string().trim().min(1, "Enter a mobile number."),
-  email: z.string().trim().max(200).optional().or(z.literal("")),
-  employeeCode: z.string().trim().max(40).optional().or(z.literal("")),
-  departmentId: z.string().uuid().nullable().optional(),
-  reportingToId: z.string().uuid().nullable().optional(),
-  joinedOn: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-08-10.")
-    .optional()
-    .or(z.literal("")),
-  employmentType: z.enum(EMPLOYMENT_TYPES),
-  /** The designation decides both the job title and the access level. */
-  designationId: z.string().uuid("Choose a designation."),
-  branchId: z.string().uuid().nullable().optional(),
-  shiftId: z.string().uuid().nullable().optional(),
-  /** Uploaded by the browser to company-media/<tenant>/photos/ first. */
-  photoPath: z.string().max(200).nullable().optional(),
-  bloodGroup: z.enum(BLOOD_GROUPS).nullable().optional(),
-});
+// The invitation form's rules (name, Indian mobile, optional email, dates)
+// live in @flowhrms/validation (employees.ts): inviteEmployeeSchema.
 
 // --------------------------------------------------------------- invite
 
 export async function inviteEmployeeAction(
-  input: z.input<typeof inviteSchema>,
+  input: InviteEmployeeInput,
 ): Promise<ActionResult> {
-  const parsed = inviteSchema.safeParse(input);
+  const parsed = inviteEmployeeSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the details." };
   }
@@ -94,12 +65,9 @@ export async function inviteEmployeeAction(
     return { ok: false, error: decision.message ?? "You don't have access to this." };
   }
 
-  const mobile = normaliseMobile(data.mobile);
-  if (!mobile.ok) return { ok: false, error: mobile.error };
-  const email = data.email ? normaliseEmail(data.email) : null;
-  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-    return { ok: false, error: "That email address doesn't look right." };
-  }
+  // Already "+91XXXXXXXXXX" and lower-cased by the schema.
+  const mobile = data.mobile;
+  const email = data.email ?? null;
   const employeeCode = data.employeeCode
     ? normaliseEmployeeCode(data.employeeCode)
     : null;
@@ -162,7 +130,7 @@ export async function inviteEmployeeAction(
 
   for (const [field, value] of [
     ["email", email],
-    ["mobile", mobile.value],
+    ["mobile", mobile],
   ] as const) {
     if (!value) continue;
     const holder = await db.user.findFirst({
@@ -221,7 +189,7 @@ export async function inviteEmployeeAction(
       data: {
         authUserId,
         email,
-        phone: mobile.value,
+        phone: mobile,
         displayName: data.displayName,
         status: "INVITED",
       },

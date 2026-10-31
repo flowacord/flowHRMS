@@ -212,10 +212,10 @@ export default function AttendanceScreen() {
         );
         await loadAttendance();
       } else {
-        toast.error('Punch Failed', res.error || 'Server rejected punch.');
+        toast.error('Punch Failed', res.error || 'Could not record your attendance. Please try again.');
       }
     } catch {
-      toast.error('Network Error', 'Could not communicate with the server.');
+      toast.error('Network Error', 'Could not reach server.');
     } finally {
       setPunching(false);
     }

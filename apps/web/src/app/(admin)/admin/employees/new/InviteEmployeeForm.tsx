@@ -17,6 +17,7 @@ import {
   NewLocationForm,
   NewShiftForm,
 } from "@/components/employees/QuickCreate";
+import { fieldErrors, inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { inviteEmployeeAction } from "@/lib/invites/actions";
 import { describeSignInReadiness } from "@/lib/invites/policy";
 import { BLOOD_GROUPS } from "@/lib/employees/profile";
@@ -62,6 +63,8 @@ export function InviteEmployeeForm({
   const toast = useToast();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  /** First problem per field, from the same rules the server applies. */
+  const [problems, setProblems] = useState<Record<string, string>>({});
   const [link, setLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   // Grows as the admin adds departments, designations, locations and shifts inline.
@@ -102,26 +105,39 @@ export function InviteEmployeeForm({
     event.preventDefault();
     setError(null);
     setLink(null);
+    setProblems({});
     if (!form.designationId) {
       setError("Choose a designation — it decides what they can see in the app.");
       return;
     }
+    const input: InviteEmployeeInput = {
+      displayName: form.displayName,
+      mobile: form.mobile,
+      email: form.email || undefined,
+      employeeCode: form.employeeCode || undefined,
+      departmentId: form.departmentId || null,
+      reportingToId: form.reportingToId || null,
+      joinedOn: form.joinedOn || undefined,
+      employmentType: form.employmentType as "FULL_TIME",
+      designationId: form.designationId,
+      branchId: form.branchId || null,
+      shiftId: form.shiftId || null,
+      photoPath,
+      bloodGroup: (form.bloodGroup || null) as "A+" | null,
+    };
+    // Named next to each field before a round trip; the server checks again.
+    const checked = inviteEmployeeSchema.safeParse(input);
+    if (!checked.success) {
+      const found = fieldErrors(checked.error);
+      setProblems(found);
+      const shownInline = ["displayName", "mobile", "email", "employeeCode", "joinedOn"];
+      if (!Object.keys(found).some((k) => shownInline.includes(k))) {
+        setError(Object.values(found)[0] ?? "Check the details.");
+      }
+      return;
+    }
     startTransition(async () => {
-      const result = await inviteEmployeeAction({
-        displayName: form.displayName,
-        mobile: form.mobile,
-        email: form.email || undefined,
-        employeeCode: form.employeeCode || undefined,
-        departmentId: form.departmentId || null,
-        reportingToId: form.reportingToId || null,
-        joinedOn: form.joinedOn || undefined,
-        employmentType: form.employmentType as "FULL_TIME",
-        designationId: form.designationId,
-        branchId: form.branchId || null,
-        shiftId: form.shiftId || null,
-        photoPath,
-        bloodGroup: (form.bloodGroup || null) as "A+" | null,
-      });
+      const result = await inviteEmployeeAction(input);
 
       if (!result.ok) {
         setError(result.error);
@@ -189,6 +205,7 @@ export function InviteEmployeeForm({
             value={form.displayName}
             onChange={(e) => set("displayName")(e.target.value)}
             placeholder="Ravi Kumar"
+            error={problems.displayName}
           />
           <Input
             label="Mobile number"
@@ -200,6 +217,7 @@ export function InviteEmployeeForm({
             onChange={(e) => set("mobile")(e.target.value)}
             placeholder="98765 43210"
             helper="How you'll reach them. Used to find them in search."
+            error={problems.mobile}
           />
           <Input
             label="Email"
@@ -210,6 +228,7 @@ export function InviteEmployeeForm({
             onChange={(e) => set("email")(e.target.value)}
             placeholder="ravi@company.example"
             helper={readiness.note}
+            error={problems.email}
           />
           <Select
             label="Blood group"
@@ -296,6 +315,7 @@ export function InviteEmployeeForm({
             onChange={(e) => set("employeeCode")(e.target.value)}
             placeholder="STF001"
             helper="Your own numbering, if you use one. Must be unique in your company."
+            error={problems.employeeCode}
           />
           <Select
             label="Reporting manager"
@@ -311,6 +331,7 @@ export function InviteEmployeeForm({
             type="date"
             value={form.joinedOn}
             onChange={(e) => set("joinedOn")(e.target.value)}
+            error={problems.joinedOn}
           />
           <Select
             label="Employment type"

@@ -10,7 +10,7 @@ import { loadRecordScope } from "@/lib/authz/record-scope";
 import { privilegeRank } from "@/lib/catalog";
 import { isSimpleStructure } from "@/lib/payroll/simple";
 import { describeWeekdays, normaliseWeekdays } from "@/lib/attendance/calendar";
-import { BLOOD_GROUPS } from "@/lib/employees/profile";
+import { changeDesignationSchema, employeeProfileSchema } from "@flowhrms/validation";
 import { mediaPathOk } from "@/lib/media/bucket";
 import { mediaExists, removeMedia } from "@/lib/media/urls";
 import { createsReportingLoop, statusChangeRefusal } from "./guard";
@@ -31,35 +31,13 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string }
   | { ok: false; error: string };
 
-const profileSchema = z.object({
-  membershipId: z.string().uuid(),
-  displayName: z.string().trim().min(1, "Give the person a name.").max(120),
-  employeeCode: z.string().trim().max(40).optional(),
-  departmentId: z.string().uuid().nullable().optional(),
-  bloodGroup: z.enum(BLOOD_GROUPS).nullable().optional(),
-  joinedOn: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional()
-    .or(z.literal("")),
-  branchId: z.string().uuid().nullable(),
-  shiftId: z.string().uuid().nullable(),
-  reportingToId: z.string().uuid().nullable(),
-  canCheckInAtAnyBranch: z.boolean(),
-  // INVITED is only ever kept, never chosen: it is what someone is until
-  // they accept their invitation.
-  status: z.enum(["ACTIVE", "SUSPENDED", "DEACTIVATED", "INVITED"]),
-  hasOwnWeeklyOff: z.boolean().optional(),
-  weeklyOffDays: z
-    .array(z.number().int().min(0).max(6))
-    .max(6, "Leave them at least one working day in the week.")
-    .optional(),
-});
+// The rules for each form live in @flowhrms/validation (employees.ts),
+// shared with the app and the API.
 
 export async function saveEmployeeAction(
-  input: z.input<typeof profileSchema>,
+  input: z.input<typeof employeeProfileSchema>,
 ): Promise<ActionResult> {
-  const parsed = profileSchema.safeParse(input);
+  const parsed = employeeProfileSchema.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,
@@ -455,12 +433,6 @@ export async function revealSensitiveAction(
 
 // ------------------------------------------------------ designation change
 
-const designationChangeSchema = z.object({
-  membershipId: z.string().uuid(),
-  designationId: z.string().uuid("Choose a designation."),
-  reason: z.string().trim().max(500).optional(),
-});
-
 /**
  * Give someone a different designation. The designation carries an access
  * level, so when that changes this is a change in what the person can SEE,
@@ -477,9 +449,9 @@ const designationChangeSchema = z.object({
  * A new title with the same access is just a title change.
  */
 export async function changeEmployeeDesignationAction(
-  input: z.input<typeof designationChangeSchema>,
+  input: z.input<typeof changeDesignationSchema>,
 ): Promise<ActionResult> {
-  const parsed = designationChangeSchema.safeParse(input);
+  const parsed = changeDesignationSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the details." };
   }

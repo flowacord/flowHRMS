@@ -33,6 +33,12 @@ import { EmployeeCard, EmployeeData } from '@/components/ui/EmployeeCard';
 import { useToast } from '@/components/ui/Toast';
 import { employeesService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { addEmployeeSchema } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** The add-employee fields with an input on this screen. */
+const SHOWN_FIELDS = ['name', 'email', 'mobile', 'designation'] as const;
 
 export default function EmployeesScreen() {
   const colorScheme = useColorScheme();
@@ -56,6 +62,7 @@ export default function EmployeesScreen() {
   const [formDesignation, setFormDesignation] = useState('');
   const [formDepartment, setFormDepartment] = useState('');
   const [formRole, setFormRole] = useState<'Employee' | 'Admin'>('Employee');
+  const formErrors = useFieldErrors();
 
   const loadEmployees = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -83,26 +90,34 @@ export default function EmployeesScreen() {
   };
 
   const handleAddEmployeeSubmit = async () => {
-    if (!formName.trim()) {
-      toast.error('Required Field', 'Please enter employee name.');
+    // The shared rules the server checks too (addEmployeeSchema): blank
+    // optional fields come out undefined, the mobile as +91XXXXXXXXXX.
+    const checked = validateForm(addEmployeeSchema, {
+      name: formName,
+      email: formEmail,
+      mobile: formPhone,
+      department: formDepartment,
+      designation: formDesignation,
+      role: formRole,
+    });
+    if (!checked.ok) {
+      formErrors.setErrors(checked.errors);
       return;
     }
-    if (!formEmail.trim() || !formEmail.includes('@')) {
-      toast.error('Invalid Email', 'Please enter a valid work email address.');
-      return;
-    }
+    formErrors.resetErrors();
 
     setIsSubmitting(true);
     try {
       const res = await employeesService.inviteEmployee({
-        name: formName.trim(),
-        email: formEmail.trim().toLowerCase(),
-        phone: formPhone.trim(),
+        name: checked.data.name,
+        email: checked.data.email,
+        mobile: checked.data.mobile,
         // Left out when blank: the server then applies no designation / department
-        designation: formDesignation.trim() || undefined,
-        department: formDepartment.trim() || undefined,
-        role: formRole,
+        designation: checked.data.designation,
+        department: checked.data.department,
+        role: checked.data.role,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, SHOWN_FIELDS);
 
       if (res.success) {
         toast.success(
@@ -116,6 +131,8 @@ export default function EmployeesScreen() {
         setFormDesignation('');
         // Reload list directly from PostgreSQL
         await loadEmployees(true);
+      } else if (serverErrors) {
+        formErrors.setErrors(serverErrors);
       } else {
         toast.error('Failed to Add', res.error || 'Could not add team member.');
       }
@@ -366,7 +383,10 @@ export default function EmployeesScreen() {
                 </Text>
               </View>
               <TouchableOpacity
-                onPress={() => setIsAddModalOpen(false)}
+                onPress={() => {
+                  setIsAddModalOpen(false);
+                  formErrors.resetErrors();
+                }}
                 style={styles.modalCloseBtn}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >
@@ -386,15 +406,19 @@ export default function EmployeesScreen() {
                     styles.formInput,
                     {
                       backgroundColor: t.colors.surfaceSunken,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.name ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   placeholder="e.g. Ramesh Kumar"
                   placeholderTextColor={t.colors.textTertiary}
                   value={formName}
-                  onChangeText={setFormName}
+                  onChangeText={(v) => {
+                    setFormName(v);
+                    formErrors.clearError('name');
+                  }}
                 />
+                <FieldError message={formErrors.errors.name} />
               </View>
 
               {/* Email */}
@@ -407,17 +431,22 @@ export default function EmployeesScreen() {
                     styles.formInput,
                     {
                       backgroundColor: t.colors.surfaceSunken,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.email ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   placeholder="e.g. ramesh.kumar@example.com"
                   placeholderTextColor={t.colors.textTertiary}
                   value={formEmail}
-                  onChangeText={setFormEmail}
+                  onChangeText={(v) => {
+                    setFormEmail(v);
+                    formErrors.clearError('email');
+                  }}
                   keyboardType="email-address"
                   autoCapitalize="none"
+                  autoCorrect={false}
                 />
+                <FieldError message={formErrors.errors.email} />
               </View>
 
               {/* Phone */}
@@ -430,16 +459,20 @@ export default function EmployeesScreen() {
                     styles.formInput,
                     {
                       backgroundColor: t.colors.surfaceSunken,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.mobile ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   placeholder="+91 98000 00000"
                   placeholderTextColor={t.colors.textTertiary}
                   value={formPhone}
-                  onChangeText={setFormPhone}
+                  onChangeText={(v) => {
+                    setFormPhone(v);
+                    formErrors.clearError('mobile');
+                  }}
                   keyboardType="phone-pad"
                 />
+                <FieldError message={formErrors.errors.mobile} />
               </View>
 
               {/* Designation */}
@@ -452,15 +485,19 @@ export default function EmployeesScreen() {
                     styles.formInput,
                     {
                       backgroundColor: t.colors.surfaceSunken,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.designation ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   placeholder="e.g. Field Operations Specialist"
                   placeholderTextColor={t.colors.textTertiary}
                   value={formDesignation}
-                  onChangeText={setFormDesignation}
+                  onChangeText={(v) => {
+                    setFormDesignation(v);
+                    formErrors.clearError('designation');
+                  }}
                 />
+                <FieldError message={formErrors.errors.designation} />
               </View>
 
               {/* Role Toggle */}

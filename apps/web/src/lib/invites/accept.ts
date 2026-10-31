@@ -1,6 +1,7 @@
 "use server";
 
-import { z } from "zod";
+import type { z } from "zod";
+import { acceptInviteSchema, PASSWORD_RULE } from "@flowhrms/validation";
 import { randomUUID } from "crypto";
 import { cookies } from "next/headers";
 import { getDb } from "@/lib/db";
@@ -170,15 +171,8 @@ export async function previewInviteAction(token: string): Promise<InvitePreview>
   };
 }
 
-const acceptSchema = z.object({
-  token: z.string().min(20),
-  password: z
-    .string()
-    .max(200, "That password is too long.")
-    .optional(),
-  /** Purpose keys ticked per notice shown on the page. */
-  consents: z.record(z.string(), z.array(z.string()).max(10)).optional(),
-});
+// The token, the new-password rule and the consent shape live in
+// @flowhrms/validation (auth.ts): acceptInviteSchema.
 
 export type AcceptResult =
   | { ok: true; redirectTo: string }
@@ -190,10 +184,10 @@ export interface AcceptInviteOptions {
 }
 
 export async function acceptInviteAction(
-  input: z.input<typeof acceptSchema>,
+  input: z.input<typeof acceptInviteSchema>,
   options?: AcceptInviteOptions,
 ): Promise<AcceptResult> {
-  const parsed = acceptSchema.safeParse(input);
+  const parsed = acceptInviteSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: parsed.error.issues[0]?.message ?? DEAD_LINK };
   }
@@ -315,7 +309,8 @@ export async function acceptInviteAction(
     await rollbackInviteClaim();
     return { ok: false, error };
   };
-  const passwordOk = Boolean(parsed.data.password && parsed.data.password.length >= 8);
+  // When sent, the schema has already held it to the new-password rule.
+  const passwordOk = Boolean(parsed.data.password);
 
   // 3. Identity resolution & existing-account protection. Decided before
   // anything else is written, so a refusal leaves nothing behind.
@@ -334,7 +329,7 @@ export async function acceptInviteAction(
     } else if (
       await isUnusedInviteAccount(admin, authUserId, targetEmail, invite.membership.user.status)
     ) {
-      if (!passwordOk) return refuse("Use at least 8 characters for your password.");
+      if (!passwordOk) return refuse(`Choose a password. ${PASSWORD_RULE}`);
       setInviteAccountPassword = true;
     } else {
       // A real, used account: NEVER change its password here.
@@ -348,7 +343,7 @@ export async function acceptInviteAction(
     if (!emailConfirmed(sessionUser)) return refuse(EMAIL_NOT_VERIFIED);
     authUserId = sessionUser.id;
   } else if (!passwordOk) {
-    return refuse("Use at least 8 characters for your password.");
+    return refuse(`Choose a password. ${PASSWORD_RULE}`);
   }
 
   // 4. Durable provisioning record — only once the request is going ahead.

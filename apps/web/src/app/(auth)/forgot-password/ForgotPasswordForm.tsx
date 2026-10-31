@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { forgotPasswordSchema } from "@flowhrms/validation";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -35,6 +36,12 @@ export function ForgotPasswordForm() {
       onSubmit={(event) => {
         event.preventDefault();
         setError(null);
+        // The shared email rule (@flowhrms/validation), before any request.
+        const parsed = forgotPasswordSchema.safeParse({ email });
+        if (!parsed.success) {
+          setError(parsed.error.issues[0]?.message ?? "Enter a valid email address.");
+          return;
+        }
         startTransition(async () => {
           let supabase;
           try {
@@ -43,7 +50,7 @@ export function ForgotPasswordForm() {
             setError("Sign-in isn't connected yet. Ask your admin.");
             return;
           }
-          await supabase.auth.resetPasswordForEmail(email.trim(), {
+          await supabase.auth.resetPasswordForEmail(parsed.data.email, {
             // `(auth)` is a route group — it adds no path segment, so the
             // page lives at /reset. Must also be in Supabase's redirect
             // allow-list for the deployed domain (DEPLOY.md).

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   cloudinaryRefForRecord,
   cloudinaryRefInTenant,
+  explainCloudinaryRefMismatch,
   parseOurCloudinaryUrl,
 } from "@/lib/cloudinary/ref";
 import { mediaPathOk } from "@/lib/media/bucket";
@@ -131,5 +132,29 @@ describe("mediaPathOk with links", () => {
     expect(mediaPathOk(`https://evil.example/p.jpg?cloudinary.com`, TENANT, "photos")).toBe(false);
     expect(mediaPathOk(`https://evil.example/${TENANT}/p.jpg`, TENANT, "photos")).toBe(false);
     expect(mediaPathOk(url(`image/upload/v1/flowhrms/${OTHER}/profiles/p.jpg`), TENANT, "photos")).toBe(false);
+  });
+});
+
+describe("explainCloudinaryRefMismatch (for the upload log)", () => {
+  const TASK = "33333333-3333-4333-8333-333333333333";
+
+  it("says ok for a link that would be accepted", () => {
+    expect(
+      explainCloudinaryRefMismatch(url(`image/authenticated/v1/flowhrms/${TENANT}/task-proofs/${TASK}/p.jpg`), TENANT, "task-proofs", TASK),
+    ).toBe("ok");
+  });
+
+  it("names what is wrong, without echoing the whole link", () => {
+    expect(explainCloudinaryRefMismatch("", TENANT, "task-proofs", TASK)).toBe("no link");
+    expect(explainCloudinaryRefMismatch("not a url", TENANT, "task-proofs", TASK)).toBe("not a link");
+    expect(explainCloudinaryRefMismatch("https://evil.example/p.jpg", TENANT, "task-proofs", TASK)).toBe(
+      "not Cloudinary (host evil.example)",
+    );
+    expect(explainCloudinaryRefMismatch(url("image/upload/v1/flowhrms/x/p.jpg", "other-cloud"), TENANT, "task-proofs", TASK)).toMatch(
+      /not a file on our Cloudinary account/,
+    );
+    expect(
+      explainCloudinaryRefMismatch(url(`image/authenticated/v1/flowhrms/${OTHER}/task-proofs/${TASK}/p.jpg`), TENANT, "task-proofs", TASK),
+    ).toBe(`filed under flowhrms/${OTHER}/task-proofs/${TASK}/, expected flowhrms/${TENANT}/task-proofs/${TASK}/`);
   });
 });

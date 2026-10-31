@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isoDate } from "@flowhrms/validation";
 import type { ModuleKey } from "@/lib/catalog";
 import type { AppSession } from "@/lib/auth/types";
 import { escapeCsvCell } from "@/lib/csv";
@@ -52,7 +53,8 @@ export async function GET(req: NextRequest) {
       const on = await moduleSwitch(session);
 
       let targetDate = workDateInTimezone(new Date(), session.tenant.timezone);
-      if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+      // A real calendar date only (@flowhrms/validation isoDate); otherwise today.
+      if (dateParam && isoDate.safeParse(dateParam).success) {
         targetDate = new Date(`${dateParam}T00:00:00.000Z`);
       }
 

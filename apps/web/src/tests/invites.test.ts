@@ -287,10 +287,10 @@ describe("mobile numbers", () => {
     if (!r.ok) expect(r.error).toMatch(/6, 7, 8 or 9/);
   });
 
-  it("keeps a non-Indian number that carries its own country code", () => {
+  it("refuses a non-Indian number: Indian mobiles only", () => {
     const r = normaliseMobile("+1 415 555 0132");
-    expect(r.ok).toBe(true);
-    if (r.ok) expect(r.value).toBe("+14155550132");
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/Indian mobile/);
   });
 
   it("rejects an empty entry", () => {

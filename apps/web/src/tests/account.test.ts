@@ -32,10 +32,21 @@ describe("password change validation", () => {
     expect(
       validatePasswordChange({ ...good, newPassword: short, confirmPassword: short }),
     ).toMatchObject({ field: "newPassword" });
-    const exact = "a".repeat(MIN_PASSWORD_LENGTH);
+    // The shared new-password rule also wants a letter and a number.
+    const exact = `${"a".repeat(MIN_PASSWORD_LENGTH - 1)}1`;
     expect(
       validatePasswordChange({ ...good, newPassword: exact, confirmPassword: exact }),
     ).toBeNull();
+  });
+
+  it("asks for a letter and a number in the new password", () => {
+    expect(
+      validatePasswordChange({ ...good, newPassword: "abcdefgh", confirmPassword: "abcdefgh" }),
+    ).toMatchObject({ field: "newPassword", message: "Include at least one number." });
+  });
+
+  it("never holds the current password to the new-password rules", () => {
+    expect(validatePasswordChange({ ...good, currentPassword: "old" })).toBeNull();
   });
 
   it("refuses the same password again", () => {
@@ -51,7 +62,7 @@ describe("password change validation", () => {
   it("checks the confirmation last, so the first problem named is the real one", () => {
     expect(validatePasswordChange({ ...good, confirmPassword: "different" })).toEqual({
       field: "confirmPassword",
-      message: "Both passwords must match.",
+      message: "The two passwords don't match.",
     });
     // A too-short password with a mismatched confirmation reports the length.
     expect(

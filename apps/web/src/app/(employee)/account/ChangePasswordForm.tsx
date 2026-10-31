@@ -6,16 +6,14 @@ import { Button } from "@/components/ui/Button";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Input } from "@/components/ui/Input";
 import { changePasswordAction } from "@/lib/account/actions";
-import {
-  MIN_PASSWORD_LENGTH,
-  validatePasswordChange,
-  type PasswordChangeField,
-} from "@/lib/account/policy";
+import { PASSWORD_RULE } from "@flowhrms/validation";
+import { validatePasswordChange, type PasswordChangeField } from "@/lib/account/policy";
 
 /**
  * Current password, new password twice, and the choice to sign out other
- * devices. The client runs the same validation as the server so mistakes
- * are named before a round trip; the server's answer still wins.
+ * devices. The client runs the same validation as the server (the shared
+ * changePasswordSchema) so mistakes are named before a round trip; the
+ * server's answer still wins.
  */
 export function ChangePasswordForm() {
   const [pending, startTransition] = useTransition();
@@ -97,7 +95,7 @@ export function ChangePasswordForm() {
         type="password"
         required
         autoComplete="new-password"
-        helper={`At least ${MIN_PASSWORD_LENGTH} characters. Not one you use elsewhere.`}
+        helper={`${PASSWORD_RULE} Not one you use elsewhere.`}
         error={fieldError("newPassword")}
         value={newPassword}
         onChange={(e) => setNewPassword(e.target.value)}

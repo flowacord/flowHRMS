@@ -14,13 +14,8 @@ export const dynamic = "force-dynamic";
  * Connected to live PostgreSQL database.
  */
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
-import {
-  INVITE_HELD_REASON,
-  describeClash,
-  invitationsHeld,
-  normaliseEmail,
-  normaliseMobile,
-} from "@/lib/invites/policy";
+import { addEmployeeSchema, fieldErrors } from "@flowhrms/validation";
+import { INVITE_HELD_REASON, describeClash, invitationsHeld } from "@/lib/invites/policy";
 
 export async function GET(req: NextRequest) {
   try {
@@ -166,45 +161,30 @@ export async function POST(req: NextRequest) {
     const tenantId = session.tenant.id;
     const body = await req.json().catch(() => ({}));
 
-    const name = typeof body.name === "string" ? body.name.trim() : "";
-    const rawEmail = typeof body.email === "string" ? body.email : "";
-    if (!name || !rawEmail.trim()) {
+    // The shared rules (@flowhrms/validation addEmployeeSchema): a name, a
+    // valid email, and an Indian mobile if one is given.
+    const parsed = addEmployeeSchema.safeParse(body);
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "Employee name and email are required." },
+        { ok: false, error: parsed.error.issues[0]?.message ?? "Check the details.", fieldErrors: fieldErrors(parsed.error) },
         { status: 400 }
       );
     }
-    if (name.length > 120) {
-      return NextResponse.json({ ok: false, error: "That name is too long." }, { status: 400 });
-    }
-    const email = normaliseEmail(rawEmail);
-    if (email.length > 200 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-      return NextResponse.json(
-        { ok: false, error: "That email address doesn't look right." },
-        { status: 400 }
-      );
-    }
-    let phone: string | null = null;
-    if (typeof body.mobile === "string" && body.mobile.trim()) {
-      const mobile = normaliseMobile(body.mobile);
-      if (!mobile.ok) return NextResponse.json({ ok: false, error: mobile.error }, { status: 400 });
-      phone = mobile.value;
-    }
+    const { name, email } = parsed.data;
+    const phone = parsed.data.mobile ?? null;
 
     // The access level: as on the web, a designation decides it. Without a
     // matching designation the role is picked by its key, never by name.
-    const designationName =
-      typeof body.designation === "string" ? body.designation.trim().slice(0, 120) : "";
+    const designationName = parsed.data.designation ?? "";
     const designation = designationName
       ? await db.designation.findFirst({
           where: { tenantId, isActive: true, name: { equals: designationName, mode: "insensitive" } },
           include: { role: true },
         })
       : null;
-    const roleKey =
-      typeof body.role === "string" && body.role.trim()
-        ? body.role.trim().toUpperCase().replace(/[\s-]+/g, "_")
-        : "EMPLOYEE";
+    const roleKey = parsed.data.role
+      ? parsed.data.role.toUpperCase().replace(/[\s-]+/g, "_")
+      : "EMPLOYEE";
     const role = designation?.role ?? (await db.role.findFirst({ where: { tenantId, key: roleKey } }));
     if (!role) {
       return NextResponse.json(
@@ -221,11 +201,11 @@ export async function POST(req: NextRequest) {
     }
 
     let departmentId: string | null = null;
-    if (typeof body.department === "string" && body.department.trim()) {
+    if (parsed.data.department) {
       const dept = await db.department.findFirst({
         where: {
           tenantId,
-          name: { equals: body.department.trim(), mode: "insensitive" },
+          name: { equals: parsed.data.department, mode: "insensitive" },
         },
       });
       departmentId = dept?.id ?? null;

@@ -61,6 +61,22 @@ async function sessionToken(): Promise<string | null> {
   return storedToken();
 }
 
+/**
+ * A new access token from the refresh token, shared by every request that
+ * hits a 401 at the same moment so the refresh token is used once.
+ */
+let refreshing: Promise<string | null> | null = null;
+function refreshedToken(): Promise<string | null> {
+  refreshing ??= supabase.auth
+    .refreshSession()
+    .then(({ data }) => data.session?.access_token ?? null)
+    .catch(() => null)
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
 /** Set by the auth context: forget the signed-in person and go to sign-in. */
 let sessionExpiredHandler: (() => void) | null = null;
 export function onSessionExpired(handler: (() => void) | null) {
@@ -101,7 +117,14 @@ function routeAccountGate(code: string | undefined) {
 export async function apiClient<T = unknown>(
   endpoint: string,
   options: RequestOptions = {}
-): Promise<{ data: T | null; error: string | null; status?: number; code?: string }> {
+): Promise<{
+  data: T | null;
+  error: string | null;
+  status?: number;
+  code?: string;
+  /** On a 400, the server's per-field messages (field → first message), when it sent them. */
+  fieldErrors?: Record<string, string>;
+}> {
   const apiBase = getApiBaseUrl();
   const path = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
   const needsSession = !NO_SESSION_ENDPOINTS.includes(path.split("?")[0]);
@@ -155,11 +178,19 @@ export async function apiClient<T = unknown>(
       }
     } catch {}
 
-    const response = await fetch(url, {
-      ...options,
-      cache: "no-store",
-      headers,
-    });
+    const send = () => fetch(url, { ...options, cache: "no-store", headers });
+    let response = await send();
+
+    // An expired access token is not a signed-out person: refresh the session
+    // once with the refresh token and send the request again. Only when that
+    // fails too (refresh token revoked or expired) is the person signed out.
+    if (response.status === 401 && needsSession) {
+      const fresh = await refreshedToken();
+      if (fresh && fresh !== token) {
+        headers["Authorization"] = `Bearer ${fresh}`;
+        response = await send();
+      }
+    }
 
     console.log(`📱 [Mobile App] Status: ${response.status} from ${url}`);
 
@@ -172,11 +203,18 @@ export async function apiClient<T = unknown>(
       // The session is gone or no longer valid: sign in again rather than
       // leave every screen failing (sign-in's own wrong-password 401 aside).
       if (response.status === 401 && needsSession) routeSignedOut();
+      const fieldErrors =
+        json?.fieldErrors && typeof json.fieldErrors === "object" && !Array.isArray(json.fieldErrors)
+          ? (Object.fromEntries(
+              Object.entries(json.fieldErrors).filter(([, v]) => typeof v === "string"),
+            ) as Record<string, string>)
+          : undefined;
       return {
         data: null,
         error: json?.error || `Request failed with status ${response.status} from ${url}`,
         status: response.status,
         code,
+        fieldErrors,
       };
     }
 

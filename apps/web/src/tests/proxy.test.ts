@@ -111,6 +111,23 @@ describe("proxy", () => {
     ).toBeNull();
   });
 
+  it("leaves the app's own session to the API route, not the phone's old cookie", async () => {
+    // Refreshing a cookie whose session the app has since replaced only
+    // logs "Refresh Token Not Found" on every call.
+    getUser.mockRejectedValue(new Error("Invalid Refresh Token: Refresh Token Not Found"));
+    const withBearer = new NextRequest(new URL("/api/v1/tasks", "https://flowhrms.example.com"), {
+      headers: { authorization: "Bearer app-access-token" },
+    });
+    expect(destinationOf(await proxy(withBearer))).toBeNull();
+    expect(destinationOf(await proxy(request("/api/v1/auth/sign-in")))).toBeNull();
+    expect(getUser).not.toHaveBeenCalled();
+
+    // Older builds send no Bearer and still rely on the cookie refresh.
+    signedInToSupabase();
+    await proxy(request("/api/v1/tasks"));
+    expect(getUser).toHaveBeenCalledTimes(1);
+  });
+
   it("fails open when the auth server hangs", async () => {
     // Bounded wait, then let the page's own guard decide. Failing closed
     // would sign everyone out during a blip.

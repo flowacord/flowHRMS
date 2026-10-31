@@ -5,12 +5,12 @@ import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
+import { companySettingsSchema } from "@flowhrms/validation";
 import { setPolicy } from "@/lib/policies";
 import { choosableMatrix } from "@/lib/notifications/channels";
-// Values live in constants.ts, not here: a "use server" module may only
-// export async functions, and exporting one to a client component fails at
-// render time rather than at build time.
-import { TIMEZONES } from "./constants";
+// Values (e.g. TIMEZONES) live in constants.ts, not here: a "use server"
+// module may only export async functions, and exporting one to a client
+// component fails at render time rather than at build time.
 
 /**
  * Company settings (screen A24) and notification preferences (A18).
@@ -21,15 +21,12 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string }
   | { ok: false; error: string };
 
-const companySchema = z.object({
-  name: z.string().trim().min(1, "Give your company a name.").max(160),
-  timezone: z.enum(TIMEZONES),
-});
+// The rules live in @flowhrms/validation (company.ts), shared with the app.
 
 export async function saveCompanySettingsAction(
-  input: z.input<typeof companySchema>,
+  input: z.input<typeof companySettingsSchema>,
 ): Promise<ActionResult> {
-  const parsed = companySchema.safeParse(input);
+  const parsed = companySettingsSchema.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,

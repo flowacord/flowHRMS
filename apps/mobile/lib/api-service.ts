@@ -23,7 +23,7 @@ export const authService = {
     if (res.data?.ok) {
       return { ok: true, data: res.data, message: 'Signed in successfully.' };
     }
-    return { ok: false, error: res.error || res.data?.error || 'Invalid credentials' };
+    return { ok: false, error: res.error || res.data?.error || 'Invalid credentials', fieldErrors: res.fieldErrors };
   },
 
   async signUp(payload: {
@@ -43,7 +43,7 @@ export const authService = {
     if (res.data?.ok) {
       return { ok: true, data: res.data, message: res.data.message || 'Workspace created successfully.' };
     }
-    return { ok: false, error: res.error || res.data?.error || 'Sign up failed' };
+    return { ok: false, error: res.error || res.data?.error || 'Sign up failed', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -107,8 +107,8 @@ export const attendanceService = {
     branchId: string;
     name?: string;
     address?: string;
-    lat: number;
-    lng: number;
+    lat?: number | null;
+    lng?: number | null;
     radiusM?: number;
   }) {
     const res = await apiClient<any>('/attendance/branch', {
@@ -118,7 +118,7 @@ export const attendanceService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message || 'Office location updated.', branch: res.data.branch };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update office location' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update office location', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -161,7 +161,7 @@ export const leaveService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, data: res.data.request ?? res.data };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to apply leave' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to apply leave', fieldErrors: res.fieldErrors };
   },
 
   async decideLeave(payload: {
@@ -177,7 +177,7 @@ export const leaveService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, data: res.data.request };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update leave request' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update leave request', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -210,7 +210,7 @@ export const tasksService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, data: { task: res.data.task ?? res.data } };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to create task' };
+    return { ok: false, success: false, error: res.error || 'Failed to create task', fieldErrors: res.fieldErrors };
   },
 
   async updateTaskStatus(id: string, status: string, note?: string, photoUrl?: string) {
@@ -221,7 +221,7 @@ export const tasksService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, updated: res.data.updated };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to update task' };
+    return { ok: false, success: false, error: res.error || 'Failed to update task', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -262,7 +262,7 @@ export const employeesService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, data: { employee: res.data.employee ?? res.data } };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to invite employee' };
+    return { ok: false, success: false, error: res.error || 'Failed to invite employee', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -381,7 +381,7 @@ export const orgService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, department: res.data.department };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to create department' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to create department', fieldErrors: res.fieldErrors };
   },
 
   async deleteDepartment(id: string) {
@@ -417,7 +417,7 @@ export const orgService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, designation: res.data.designation };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to create designation' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to create designation', fieldErrors: res.fieldErrors };
   },
 
   async saveDesignation(payload: { id?: string; name: string; roleId?: string; accessLevel?: string }) {
@@ -428,7 +428,7 @@ export const orgService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, designation: res.data.designation };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to save designation' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to save designation', fieldErrors: res.fieldErrors };
   },
 
   async toggleDesignationActive(id: string, active: boolean) {
@@ -519,7 +519,7 @@ export const settingsService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to save settings' };
+    return { ok: false, success: false, error: res.error || 'Failed to save settings', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -647,7 +647,7 @@ export const featureService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, data: res.data.data };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update personal details' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update personal details', fieldErrors: res.fieldErrors };
   },
 
   async changePassword(currentPassword: string, newPassword: string, confirmPassword?: string) {
@@ -658,7 +658,7 @@ export const featureService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message };
     }
-    return { ok: false, success: false, error: res.error || res.data?.error || 'Password update failed' };
+    return { ok: false, success: false, error: res.error || res.data?.error || 'Password update failed', fieldErrors: res.fieldErrors };
   },
 
   async updateProfilePhoto(photoPath: string) {
@@ -740,7 +740,7 @@ export const dataRequestService = {
         dueAt: res.data.data?.dueAt as string | undefined,
       };
     }
-    return { ok: false, error: res.error || res.data?.error || 'Could not send your request.' };
+    return { ok: false, error: res.error || res.data?.error || 'Could not send your request.', fieldErrors: res.fieldErrors };
   },
 };
 
@@ -781,7 +781,7 @@ export const workspaceService = {
     if (res.data?.ok) {
       return { ok: true, message: res.data.message, tenant: res.data.tenant };
     }
-    return { ok: false, error: res.error || 'Failed to create workspace' };
+    return { ok: false, error: res.error || 'Failed to create workspace', fieldErrors: res.fieldErrors };
   },
 };
 

@@ -4,7 +4,8 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import type { z } from "zod";
+import { leaveRequestSchema } from "@flowhrms/validation";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -24,22 +25,10 @@ import { useOffline } from "@/lib/offline/OfflineProvider";
  * The payroll consequence is computed live from the entered dates and
  * shown BEFORE the send action — never a generic warning.
  */
-const schema = z
-  .object({
-    type: z.enum(["FULL_DAY", "HALF_DAY", "EMERGENCY"]),
-    startDate: z.string().min(1, "Choose the first day of leave."),
-    endDate: z.string().min(1, "Choose the last day of leave."),
-    reason: z
-      .string()
-      .trim()
-      .min(1, "Tell your manager why you need these days."),
-  })
-  .refine((v) => v.endDate >= v.startDate, {
-    message: "The end date cannot be before the start date.",
-    path: ["endDate"],
-  });
-
-type FormValues = z.infer<typeof schema>;
+// The same rules the server applies (@flowhrms/validation leaveRequestSchema):
+// real dates, the end not before the start, and a reason.
+type FormInput = z.input<typeof leaveRequestSchema>;
+type FormValues = z.output<typeof leaveRequestSchema>;
 
 export function LeaveRequestForm({ timezone }: { timezone: string }) {
   const router = useRouter();
@@ -54,8 +43,8 @@ export function LeaveRequestForm({ timezone }: { timezone: string }) {
     watch,
     reset,
     formState: { errors },
-  } = useForm<FormValues>({
-    resolver: zodResolver(schema),
+  } = useForm<FormInput, unknown, FormValues>({
+    resolver: zodResolver(leaveRequestSchema),
     defaultValues: { type: "FULL_DAY" },
   });
 

@@ -129,7 +129,7 @@ export default function ModuleManagementScreen() {
         setModules(data);
       }
     } catch (err: any) {
-      toast.error('Network Error', err?.message || 'Unable to load module configurations.');
+      toast.error('Network Error', 'Unable to load modules.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -175,7 +175,7 @@ export default function ModuleManagementScreen() {
       setModules((prev) =>
         prev.map((m) => (m.key === item.key ? { ...m, enabled: !nextState } : m))
       );
-      toast.error('Network Error', err?.message || 'Check your connection to the server.');
+      toast.error('Network Error', 'Check your connection and try again.');
     } finally {
       setUpdatingKey(null);
     }
@@ -220,7 +220,7 @@ export default function ModuleManagementScreen() {
         toast.error('Update Failed', res.error || 'Could not update feature switch.');
       }
     } catch (err: any) {
-      toast.error('Network Error', err?.message || 'Could not save feature.');
+      toast.error('Network Error', 'Could not save feature.');
     }
   };
 

@@ -8,6 +8,7 @@ import { notify } from "@/lib/notifications";
 import { awardForLeaveApproval } from "@/lib/performance/award";
 import { clearActionRequest, raiseLeaveRequest, SUBJECT } from "@/lib/actions/raise";
 import { checkAccess } from "@/lib/authz/guard";
+import { leaveDecisionSchema, leaveRequestSchema } from "@flowhrms/validation";
 import {
   ALREADY_DECIDED,
   DECIDABLE_STATUSES,
@@ -41,30 +42,13 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string }
   | { ok: false; error: string };
 
-const dateOnly = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-08-12");
-
-const requestSchema = z
-  .object({
-    type: z.enum(["FULL_DAY", "HALF_DAY", "EMERGENCY"]),
-    startDate: dateOnly,
-    endDate: dateOnly,
-    halfDayPart: z.enum(["FIRST_HALF", "SECOND_HALF"]).optional(),
-    reason: z.string().trim().min(1, "Tell your manager why you need these days.").max(500),
-    /** Idempotency key + original time for requests queued offline. */
-    clientRequestId: z.string().uuid().optional(),
-    clientCapturedAt: z.string().datetime().optional(),
-  })
-  .refine((v) => v.endDate >= v.startDate, {
-    message: "The end date cannot be before the start date.",
-    path: ["endDate"],
-  });
+// The request and decision rules live in @flowhrms/validation (leave.ts),
+// shared with the app's PATCH/POST /api/v1/leave.
 
 export async function requestLeaveAction(
-  input: z.input<typeof requestSchema>,
+  input: z.input<typeof leaveRequestSchema>,
 ): Promise<ActionResult> {
-  const parsed = requestSchema.safeParse(input);
+  const parsed = leaveRequestSchema.safeParse(input);
   if (!parsed.success) {
     return {
       ok: false,
@@ -174,18 +158,10 @@ export async function requestLeaveAction(
   };
 }
 
-const decisionSchema = z.object({
-  requestId: z.string().uuid(),
-  decision: z.enum(["APPROVED", "REJECTED", "DETAILS_REQUESTED"]),
-  /** Required on approval: paid or unpaid is an explicit choice. */
-  paid: z.boolean().optional(),
-  reason: z.string().trim().max(500).optional(),
-});
-
 export async function decideLeaveAction(
-  input: z.input<typeof decisionSchema>,
+  input: z.input<typeof leaveDecisionSchema>,
 ): Promise<ActionResult> {
-  const parsed = decisionSchema.safeParse(input);
+  const parsed = leaveDecisionSchema.safeParse(input);
   if (!parsed.success) {
     return { ok: false, error: "That decision could not be read. Try again." };
   }

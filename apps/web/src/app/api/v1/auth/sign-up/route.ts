@@ -3,8 +3,7 @@ import { getDb } from "@/lib/db";
 import { provisionTenant } from "@/lib/platform/provision";
 import { loadTrialSettings } from "@/lib/platform/settings";
 import { slugify } from "@/lib/platform/slug";
-import { normaliseEmail } from "@/lib/invites/policy";
-import { normalisePhone } from "@/lib/platform/demo-requests";
+import { appSignUpSchema, fieldErrors } from "@flowhrms/validation";
 import { trialEndsAt } from "@/lib/signup/validate";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { createClient } from "@supabase/supabase-js";
@@ -59,30 +58,23 @@ export async function POST(req: NextRequest) {
   try {
     const db = getDb();
     const body = await req.json().catch(() => ({}));
-    const {
-      companyName,
-      fullName,
-      email,
-      mobileNumber,
-      password,
-      teamSize,
-      industry,
-      dpdpConsent,
-    } = body;
+    const { dpdpConsent } = body;
 
-    if (!companyName || !fullName || !email || !password) {
+    // The shared sign-up rules (@flowhrms/validation appSignUpSchema): the
+    // same company name, name, email and Indian mobile rules as the web's
+    // /start, and the new-password rule.
+    const parsed = appSignUpSchema.safeParse(body);
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "Company name, full name, email and password are required." },
+        {
+          ok: false,
+          error: parsed.error.issues[0]?.message ?? "Check the sign-up details.",
+          fieldErrors: fieldErrors(parsed.error),
+        },
         { status: 400 }
       );
     }
-
-    if (password.length < 8) {
-      return NextResponse.json(
-        { ok: false, error: "Password must be at least 8 characters long." },
-        { status: 400 }
-      );
-    }
+    const { companyName, fullName, email, mobileNumber, password, teamSize, industry } = parsed.data;
 
     // DPDP Act s.6: the same two notices the web sign-up (/start) records.
     const consentChoices = ownerConsentChoicesFromBody({ consents: body.consents, dpdpConsent });
@@ -94,10 +86,9 @@ export async function POST(req: NextRequest) {
     }
     const meta = await requestMeta();
 
-    const normEmail = normaliseEmail(email);
-    const rawMobile = mobileNumber ? String(mobileNumber).trim() : "";
-    const normPhone = rawMobile ? normalisePhone(rawMobile) : null;
-    const formattedPhone = normPhone ? `+91${normPhone}` : null;
+    // Trimmed and lower-cased by the schema; the mobile is 10 digits.
+    const normEmail = email;
+    const formattedPhone = mobileNumber ? `+91${mobileNumber}` : null;
 
     // Check if the caller has a valid, verified authentication token
     let authenticatedUser: { id: string; email: string | null } | null = null;
@@ -240,7 +231,7 @@ export async function POST(req: NextRequest) {
           ownerPhone: formattedPhone || "",
           profile: {
             industry: industry || "Logistics",
-            staffCount: parseInt(teamSize, 10) || 15,
+            staffCount: parseInt(String(teamSize ?? ""), 10) || 15,
             addressPincode: "110001",
             addressCity: "New Delhi",
             addressState: "Delhi",

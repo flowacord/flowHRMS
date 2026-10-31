@@ -19,6 +19,9 @@ import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/lib/auth-context';
 import { dataRequestService, type DataRequestItem } from '@/lib/api-service';
 import { LEGAL_URLS, openWebPage } from '@/lib/legal';
+import { optionalText } from '@flowhrms/validation';
+import { useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
 
 /**
  * Delete account — the in-app pathway Google Play requires, because people
@@ -31,6 +34,8 @@ import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 
 const SUPPORT_EMAIL = 'help@flowacord.com';
 const MAX_REASON = 2000;
+/** The reason is optional; only its length is checked (the server's limit). */
+const reasonSchema = optionalText('the reason', MAX_REASON);
 
 const STATUS_LABEL: Record<DataRequestItem['status'], string> = {
   OPEN: 'Received',
@@ -56,6 +61,18 @@ export default function DeleteAccountScreen() {
   const [reason, setReason] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
+  const reasonErrors = useFieldErrors();
+
+  /** The reason as it will be sent, or null (with the message shown) when too long. */
+  const checkedReason = (): { reason: string | undefined } | null => {
+    const checked = validateForm(reasonSchema, reason);
+    if (!checked.ok) {
+      reasonErrors.setErrors({ reason: checked.errors.form });
+      return null;
+    }
+    reasonErrors.resetErrors();
+    return { reason: checked.data };
+  };
 
   const load = useCallback(async () => {
     const res = await dataRequestService.list();
@@ -71,8 +88,13 @@ export default function DeleteAccountScreen() {
   const pending = deletions.find((r) => r.status === 'OPEN' || r.status === 'IN_PROGRESS');
 
   const send = async () => {
+    const checked = checkedReason();
+    if (!checked) {
+      setConfirming(false);
+      return;
+    }
     setSending(true);
-    const res = await dataRequestService.requestAccountDeletion(reason);
+    const res = await dataRequestService.requestAccountDeletion(checked.reason);
     setSending(false);
     setConfirming(false);
     if (res.ok) {
@@ -155,15 +177,23 @@ export default function DeleteAccountScreen() {
             <TextInput
               style={[
                 styles.input,
-                { color: t.colors.textPrimary, borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceSunken },
+                {
+                  color: t.colors.textPrimary,
+                  borderColor: reasonErrors.errors.reason ? t.colors.status.error.fg : t.colors.borderDefault,
+                  backgroundColor: t.colors.surfaceSunken,
+                },
               ]}
               value={reason}
-              onChangeText={(v) => setReason(v.slice(0, MAX_REASON))}
+              onChangeText={(v) => {
+                setReason(v.slice(0, MAX_REASON));
+                reasonErrors.clearError('reason');
+              }}
               placeholder="Anything we should know"
               placeholderTextColor={t.colors.textTertiary}
               multiline
               accessibilityLabel="Reason, optional"
             />
+            <FieldError message={reasonErrors.errors.reason} />
             <Text style={[styles.note, { color: t.colors.textTertiary }]}>
               Never include your password, ID numbers or bank details.
             </Text>
@@ -199,7 +229,9 @@ export default function DeleteAccountScreen() {
             ) : (
               <TouchableOpacity
                 style={[styles.dangerBtn, styles.fullWidth, { backgroundColor: t.colors.status.error.fg }]}
-                onPress={() => setConfirming(true)}
+                onPress={() => {
+                  if (checkedReason()) setConfirming(true);
+                }}
                 accessibilityRole="button"
               >
                 <Trash2 size={16} color="#FFFFFF" />

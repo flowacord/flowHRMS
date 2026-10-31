@@ -39,6 +39,12 @@ import { useRouter } from 'expo-router';
 import { useAuth } from '@/lib/auth-context';
 import { useToast } from '@/components/ui/Toast';
 import { featureService } from '@/lib/api-service';
+import { ownProfileSchema, personName } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** Own details as the server checks them; this form always asks for a name. */
+const editProfileSchema = ownProfileSchema.extend({ name: personName });
 
 interface LiveAccountData {
   id?: string;
@@ -72,6 +78,7 @@ export default function ProfileScreen() {
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [saving, setSaving] = useState(false);
+  const editErrors = useFieldErrors();
 
   /**
    * Fetch live profile from PostgreSQL backend
@@ -146,35 +153,49 @@ export default function ProfileScreen() {
   const openEditModal = () => {
     setEditName(displayName);
     setEditPhone(displayPhone !== 'Not set' ? displayPhone : '');
+    editErrors.resetErrors();
     setEditModalVisible(true);
   };
 
   const handleSaveProfile = async () => {
-    if (!editName.trim()) {
-      toast.error('Validation Error', 'Full Name cannot be empty.');
+    // A blank phone keeps the saved number (as before). The saved number,
+    // sent back unchanged, is kept by the server even if it predates the
+    // Indian-mobile rule, so only a changed number is checked and sent.
+    const savedPhone = displayPhone !== 'Not set' ? displayPhone : '';
+    const phoneChanged = editPhone.trim() !== '' && editPhone.trim() !== savedPhone;
+    const checked = validateForm(editProfileSchema, {
+      name: editName,
+      phone: phoneChanged ? editPhone : undefined,
+    });
+    if (!checked.ok) {
+      editErrors.setErrors(checked.errors);
       return;
     }
+    editErrors.resetErrors();
 
     try {
       setSaving(true);
       const res = await featureService.updateAccount({
-        name: editName.trim(),
-        phone: editPhone.trim() || undefined,
+        name: checked.data.name,
+        phone: checked.data.phone ?? undefined,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['name', 'phone']);
 
       if (res.ok || res.success) {
         toast.success('Profile Saved', 'Personal information updated.');
         setAccountData((prev) => ({
           ...prev,
-          name: editName.trim(),
-          phone: editPhone.trim() || prev?.phone || '+91 (Not set)',
+          name: checked.data.name,
+          phone: checked.data.phone || prev?.phone || '+91 (Not set)',
         }));
         setEditModalVisible(false);
+      } else if (serverErrors) {
+        editErrors.setErrors(serverErrors);
       } else {
         toast.error('Update Failed', res.error || 'Failed to update details.');
       }
     } catch (e: any) {
-      toast.error('Network Error', e.message || 'Could not reach server.');
+      toast.error('Network Error', 'Could not reach server.');
     } finally {
       setSaving(false);
     }
@@ -565,15 +586,19 @@ export default function ProfileScreen() {
                     styles.textInput,
                     {
                       backgroundColor: t.colors.surfaceSunken,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: editErrors.errors.name ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={editName}
-                  onChangeText={setEditName}
+                  onChangeText={(v) => {
+                    setEditName(v);
+                    editErrors.clearError('name');
+                  }}
                   placeholder="Your full name"
                   placeholderTextColor={t.colors.textDisabled}
                 />
+                <FieldError message={editErrors.errors.name} />
               </View>
 
               <View style={styles.formGroup}>
@@ -585,16 +610,20 @@ export default function ProfileScreen() {
                     styles.textInput,
                     {
                       backgroundColor: t.colors.surfaceSunken,
-                      borderColor: t.colors.borderDefault,
+                      borderColor: editErrors.errors.phone ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                     },
                   ]}
                   value={editPhone}
-                  onChangeText={setEditPhone}
+                  onChangeText={(v) => {
+                    setEditPhone(v);
+                    editErrors.clearError('phone');
+                  }}
                   placeholder="+91 98000 00000"
                   placeholderTextColor={t.colors.textDisabled}
                   keyboardType="phone-pad"
                 />
+                <FieldError message={editErrors.errors.phone} />
               </View>
 
               <Text style={[styles.modalHint, { color: t.colors.textTertiary }]}>

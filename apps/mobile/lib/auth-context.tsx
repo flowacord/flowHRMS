@@ -8,7 +8,10 @@ import { authService, settingsService, featureService, workspaceService, Workspa
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
 
 export interface UserProfile {
+  /** The FlowHRMS user id (users.id). */
   id: string;
+  /** The Supabase auth id (users.authUserId) — what the session's user id is. */
+  authUserId?: string;
   email: string;
   name: string;
   role: UserRole;
@@ -31,8 +34,8 @@ interface AuthContextType {
   isAdmin: boolean;
   isEmployee: boolean;
   checkAuthSession: () => Promise<{ isAuthenticated: boolean; role?: UserRole }>;
-  signIn: (email: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string }>;
-  signUp: (payload: any) => Promise<{ ok: boolean; error?: string; needsSignIn?: boolean }>;
+  signIn: (email: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }>;
+  signUp: (payload: any) => Promise<{ ok: boolean; error?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }>;
   signOut: () => Promise<void>;
   updateTenantName: (name: string) => void;
   updateUserPhoto: (photoUrl: string) => Promise<void>;
@@ -98,6 +101,24 @@ async function adoptSession(session?: { accessToken?: string | null; refreshToke
       .catch(() => null);
   }
   return true;
+}
+
+/** The Supabase auth id of the session this app holds (users.authUserId), if any. */
+async function sessionAuthUserId(): Promise<string | undefined> {
+  const { data } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+  return data.session?.user?.id ?? undefined;
+}
+
+/** True when a JWT access token's expiry has passed. Unreadable tokens count as live. */
+function tokenExpired(token: string): boolean {
+  try {
+    const part = token.split('.')[1] ?? '';
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '=');
+    const { exp } = JSON.parse(globalThis.atob(base64)) as { exp?: number };
+    return typeof exp === 'number' && exp * 1000 <= Date.now();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -230,10 +251,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const storedUserJson = await storage.getItem(STORAGE_KEY_USER);
       const storedToken = await storage.getItem(STORAGE_KEY_TOKEN);
 
-      // A saved profile is only a session if a token came with it.
+      // A saved profile is only a session if a token came with it. Supabase
+      // restores its session from storage here and, if the access token has
+      // expired, renews it with the refresh token — so someone who closed the
+      // app stays signed in until they sign out or the session is revoked.
       const { data: current } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-      const liveToken = current?.session?.access_token || storedToken;
-      if (storedUserJson && !liveToken) {
+      const liveSession = current?.session ?? null;
+      const liveToken = liveSession?.access_token || storedToken;
+      // Without a Supabase session there is no refresh token, so an expired
+      // saved access token can never be renewed: sign in again now rather
+      // than open the app and fail on the first request.
+      if (storedUserJson && (!liveToken || (!liveSession && tokenExpired(liveToken)))) {
         await clearSession();
         setIsLoading(false);
         return { isAuthenticated: false };
@@ -242,12 +270,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (storedUserJson && liveToken) {
         const parsedUser: UserProfile = JSON.parse(storedUserJson);
         // A profile saved for someone other than the live session's person
-        // is never shown: start again from sign-in.
-        const sessionUserId = current?.session?.user?.id;
-        if (sessionUserId && parsedUser.id && sessionUserId !== parsedUser.id) {
+        // is never shown: start again from sign-in. The session carries the
+        // Supabase auth id, which the profile keeps as authUserId (its own
+        // id is the FlowHRMS user id, a different value).
+        const sessionUserId = liveSession?.user?.id;
+        if (sessionUserId && parsedUser.authUserId && sessionUserId !== parsedUser.authUserId) {
           await clearSession();
           setIsLoading(false);
           return { isAuthenticated: false };
+        }
+        if (sessionUserId && !parsedUser.authUserId) {
+          // Saved by a build that did not record it: it came from this app's
+          // own sign-in, so take the session's id from now on.
+          parsedUser.authUserId = sessionUserId;
+          await storage.setItem(STORAGE_KEY_USER, JSON.stringify(parsedUser));
         }
         setUser(parsedUser);
         setSessionToken(liveToken);
@@ -293,6 +329,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     checkAuthSession();
   }, [checkAuthSession]);
 
+  // Supabase renews the access token in the background (lib/supabase.ts):
+  // keep the stored fallback token and this context's copy current with it.
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'TOKEN_REFRESHED' && session?.access_token) {
+        storage.setItem(STORAGE_KEY_TOKEN, session.access_token).catch(() => {});
+        setSessionToken(session.access_token);
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
   // The server refused the session (lib/api.ts): sign this person out here too.
   useEffect(() => {
     onSessionExpired(() => {
@@ -306,7 +354,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * 2. Sign In (with Role Resolution)
    */
-  const signIn = async (email: string, password: string): Promise<{ ok: boolean; role?: UserRole; error?: string }> => {
+  const signIn = async (email: string, password: string): Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }> => {
     try {
       setIsLoading(true);
       // Never carry the previous person's session into this one.
@@ -339,6 +387,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
 
         await adoptSession(res.data.session);
+        userProfile.authUserId = await sessionAuthUserId();
         setUser(userProfile);
         setSessionToken(res.data.session.accessToken);
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
@@ -348,7 +397,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       setIsLoading(false);
-      return { ok: false, error: res.error || 'Invalid credentials' };
+      return { ok: false, error: res.error || 'Invalid credentials', fieldErrors: res.fieldErrors };
     } catch (err: any) {
       setIsLoading(false);
       return { ok: false, error: err?.message || 'Network error during sign in' };
@@ -358,7 +407,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Sign Up
    */
-  const signUp = async (payload: any): Promise<{ ok: boolean; error?: string; needsSignIn?: boolean }> => {
+  const signUp = async (payload: any): Promise<{ ok: boolean; error?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }> => {
     try {
       setIsLoading(true);
       // The new company's owner is a new person: start from a clean phone.
@@ -390,6 +439,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setIsLoading(false);
           return { ok: true, needsSignIn: true };
         }
+        userProfile.authUserId = await sessionAuthUserId();
         setUser(userProfile);
         setSessionToken(res.data.session.accessToken);
         await storage.setItem(STORAGE_KEY_USER, JSON.stringify(userProfile));
@@ -397,7 +447,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: true };
       }
       setIsLoading(false);
-      return { ok: false, error: res.error || 'Sign up failed' };
+      return { ok: false, error: res.error || 'Sign up failed', fieldErrors: res.fieldErrors };
     } catch (err: any) {
       setIsLoading(false);
       return { ok: false, error: err?.message || 'Network error during sign up' };

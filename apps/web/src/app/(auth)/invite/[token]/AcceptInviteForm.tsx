@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { newPassword, PASSWORD_RULE } from "@flowhrms/validation";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Alert } from "@/components/ui/Alert";
@@ -43,7 +44,8 @@ export function AcceptInviteForm({
   const [show, setShow] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const tooShort = password.length > 0 && password.length < 8;
+  // The shared new-password rule (@flowhrms/validation), as the server checks it.
+  const passwordProblem = newPassword.safeParse(password).error?.issues[0]?.message;
 
   return (
     <form
@@ -98,8 +100,8 @@ export function AcceptInviteForm({
         autoFocus
         value={password}
         onChange={(event) => setPassword(event.target.value)}
-        error={tooShort ? "Use at least 8 characters." : undefined}
-        helper="At least 8 characters. Use something you don't use elsewhere."
+        error={password.length > 0 ? passwordProblem : undefined}
+        helper={`${PASSWORD_RULE} Use something you don't use elsewhere.`}
       />
 
       <label className="flex items-center gap-2 text-secondary text-text-secondary">
@@ -116,12 +118,12 @@ export function AcceptInviteForm({
         type="submit"
         size="xl"
         loading={pending}
-        disabled={password.length < 8 || !consentReady}
+        disabled={Boolean(passwordProblem) || !consentReady}
         disabledReason={
           !consentReady
             ? "Tick every box marked Required above first."
-            : password.length < 8
-              ? "Enter at least 8 characters first."
+            : passwordProblem
+              ? `Choose a password first. ${PASSWORD_RULE}`
               : undefined
         }
         aria-label={`Set password and sign in as ${employeeName}`}

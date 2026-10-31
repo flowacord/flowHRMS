@@ -29,6 +29,10 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronRight,
+  Calendar,
+  Hourglass,
+  Paperclip,
+  Play,
   Check,
   RotateCcw,
   Image as ImageIcon,
@@ -47,6 +51,8 @@ import { useToast } from '@/components/ui/Toast';
 import { tasksService, employeesService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { uploadToCloudinary } from '@/lib/cloudinary-service';
+import { proofNote as proofNoteSchema, taskDetailsSchema } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
 
 export interface TaskItem {
   id: string;
@@ -68,6 +74,37 @@ export interface TaskItem {
   createdAt?: string;
 }
 
+/** How each status looks on a list card: a soft disc, a solid dot, a matching edge. */
+const TASK_STATUS_LOOK: Record<
+  TaskItem['status'],
+  { label: string; solid: string; tint: string; text: string; Icon: typeof Check }
+> = {
+  pending: { label: 'To do', solid: '#94A3B8', tint: '#F1F5F9', text: '#475569', Icon: Clock },
+  in_progress: { label: 'In progress', solid: '#6366F1', tint: '#EEF0FF', text: '#4F46E5', Icon: Play },
+  in_review: { label: 'In review', solid: '#D97706', tint: '#FEF3E2', text: '#B45309', Icon: Hourglass },
+  completed: { label: 'Completed', solid: '#16A34A', tint: '#E8F7EE', text: '#15803D', Icon: Check },
+};
+
+const PRIORITY_LOOK: Record<NonNullable<TaskItem['priority']>, { label: string; bg: string; text: string }> = {
+  HIGH: { label: 'High', bg: '#FDECEC', text: '#B91C1C' },
+  MEDIUM: { label: 'Medium', bg: '#FEF3E2', text: '#B45309' },
+  LOW: { label: 'Low', bg: '#F1F5F9', text: '#475569' },
+};
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "Due 7 Oct" (with the year when it isn't this year); "Overdue · 7 Oct" once it has passed. */
+function dueLabel(dueDate: string | undefined, done: boolean): { text: string; overdue: boolean } | null {
+  if (!dueDate) return null;
+  const [y, m, d] = dueDate.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return { text: dueDate, overdue: false };
+  const now = new Date();
+  const day = `${d} ${MONTHS[m - 1]}${y !== now.getFullYear() ? ` ${y}` : ''}`;
+  const today = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
+  const overdue = !done && y * 10000 + m * 100 + d < today;
+  return { text: overdue ? `Overdue · ${day}` : `Due ${day}`, overdue };
+}
+
 /**
  * Mobile Tasks Screen
  * Directly connected to live PostgreSQL database via /api/v1/tasks.
@@ -84,7 +121,7 @@ export default function TasksScreen() {
 
   const { isAdmin } = useAuth();
   const [employeesList, setEmployeesList] = useState<Array<{ id: string; name: string; role?: string; email?: string; designation?: string }>>([]);
-  const [selectedAssignee, setSelectedAssignee] = useState<string>('Rishabh');
+  const [selectedAssignee, setSelectedAssignee] = useState<string>('');
   const [assigneeDropdownOpen, setAssigneeDropdownOpen] = useState<boolean>(false);
 
   // Proof Submission Sheet
@@ -106,6 +143,8 @@ export default function TasksScreen() {
   const [newPriority, setNewPriority] = useState<'HIGH' | 'MEDIUM' | 'LOW'>('MEDIUM');
   const [newProofReq, setNewProofReq] = useState<'NONE' | 'PHOTO' | 'FILE'>('PHOTO');
   const [creating, setCreating] = useState(false);
+  const createErrors = useFieldErrors();
+  const proofErrors = useFieldErrors();
 
   // Load tasks from real PostgreSQL database
   const loadTasksData = useCallback(async () => {
@@ -186,6 +225,7 @@ export default function TasksScreen() {
   const handleOpenProofSheet = (task: TaskItem) => {
     setSelectedTask(task);
     setProofNote('');
+    proofErrors.resetErrors();
     setProofSheetOpen(true);
   };
 
@@ -216,7 +256,7 @@ export default function TasksScreen() {
         toast.info('Photo Captured', 'Ready for submission.');
       }
     } catch (err: any) {
-      toast.error('Camera Error', err?.message || 'Could not open device camera.');
+      toast.error('Camera Error', 'Could not open the camera. Please try again.');
     } finally {
       setCapturingGeoPhoto(false);
     }
@@ -240,7 +280,7 @@ export default function TasksScreen() {
         toast.info('Photo Attached', 'Ready for submission.');
       }
     } catch (err: any) {
-      toast.error('Gallery Error', err?.message || 'Could not open photo library.');
+      toast.error('Gallery Error', 'Could not open your photos. Please try again.');
     } finally {
       setCapturingGeoPhoto(false);
     }
@@ -249,10 +289,18 @@ export default function TasksScreen() {
   // Submit Proof to Database (IN_PROGRESS -> SUBMITTED_FOR_REVIEW)
   const handleSubmitProof = async () => {
     if (!selectedTask) return;
-    if (!proofNote.trim()) {
-      toast.error('Observation Required', 'Please enter a note describing completion or photo confirmation.');
+    // The shared rule for proof notes (at most 1000 characters); this
+    // screen also asks for a note with every proof.
+    const noteCheck = validateForm(proofNoteSchema, proofNote);
+    if (!noteCheck.ok) {
+      proofErrors.setErrors({ note: noteCheck.errors.form });
       return;
     }
+    if (!noteCheck.data) {
+      proofErrors.setErrors({ note: 'Please enter a note describing completion or photo confirmation.' });
+      return;
+    }
+    proofErrors.resetErrors();
 
     // Strict validation: if task requires PHOTO, must have capturedPhotoUri
     if (selectedTask.proofRequirement === 'PHOTO' && !capturedPhotoUri) {
@@ -287,7 +335,7 @@ export default function TasksScreen() {
       }
 
       // The photo travels as the proof file, never as a link in the note.
-      const fullProofNote = proofNote.trim();
+      const fullProofNote = noteCheck.data;
 
       const res = await tasksService.updateTaskStatus(
         selectedTask.id,
@@ -311,11 +359,13 @@ export default function TasksScreen() {
             : 'Your note was sent to your manager for review.'
         );
         await loadTasksData();
+      } else if (res.fieldErrors?.note) {
+        proofErrors.setErrors({ note: res.fieldErrors.note });
       } else {
         toast.error('Submission Failed', res.error || 'Failed to submit task proof.');
       }
     } catch (err: any) {
-      toast.error('Network Error', err?.message || 'Could not sync proof with server.');
+      toast.error('Network Error', 'Could not send your proof. Please try again.');
     } finally {
       setSubmittingProof(false);
     }
@@ -323,21 +373,30 @@ export default function TasksScreen() {
 
   // Create New Task in Database
   const handleCreateTask = async () => {
-    if (!newTitle.trim()) {
-      toast.error('Title Required', 'Please give the task a title.');
+    // The shared rules the server checks (taskDetailsSchema).
+    const checked = validateForm(taskDetailsSchema, {
+      title: newTitle,
+      description: newDescription,
+      dueDate: new Date().toISOString().split('T')[0],
+    });
+    if (!checked.ok) {
+      createErrors.setErrors(checked.errors);
+      if (checked.errors.dueDate) toast.error('Creation Failed', checked.errors.dueDate);
       return;
     }
+    createErrors.resetErrors();
 
     setCreating(true);
     try {
       const res = await tasksService.createTask({
-        title: newTitle.trim(),
-        description: newDescription.trim() || undefined,
+        title: checked.data.title,
+        description: checked.data.description,
         priority: newPriority,
         proofRequirement: newProofReq,
         assignedTo: selectedAssignee || undefined,
-        dueDate: new Date().toISOString().split('T')[0],
+        dueDate: checked.data.dueDate,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['title', 'description']);
 
       if (res.ok && res.success) {
         setCreateSheetOpen(false);
@@ -345,6 +404,8 @@ export default function TasksScreen() {
         setNewDescription('');
         toast.success('Task Created', 'The task has been assigned.');
         await loadTasksData();
+      } else if (serverErrors) {
+        createErrors.setErrors(serverErrors);
       } else {
         toast.error('Creation Failed', res.error || 'Could not create task.');
       }
@@ -405,7 +466,10 @@ export default function TasksScreen() {
           <TouchableOpacity
             style={[styles.newTaskBtn, { backgroundColor: t.colors.brandPrimary }]}
             activeOpacity={0.8}
-            onPress={() => setCreateSheetOpen(true)}
+            onPress={() => {
+              createErrors.resetErrors();
+              setCreateSheetOpen(true);
+            }}
           >
             <Plus size={15} color="#FFFFFF" strokeWidth={2.5} />
             <Text style={styles.newTaskBtnText}>Assign Task</Text>
@@ -414,12 +478,16 @@ export default function TasksScreen() {
       </View>
 
       {/* Filter Tabs */}
-      <View style={styles.filterRow}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterRow}
+      >
         {[
-          { key: 'all' as const, label: `All (${tasks.length})` },
-          { key: 'pending' as const, label: `To Do (${pendingCount})` },
-          { key: 'in_review' as const, label: `In Review (${inReviewCount})` },
-          { key: 'completed' as const, label: `Completed (${completedCount})` },
+          { key: 'all' as const, label: 'All', count: tasks.length },
+          { key: 'pending' as const, label: 'To Do', count: pendingCount },
+          { key: 'in_review' as const, label: 'In Review', count: inReviewCount },
+          { key: 'completed' as const, label: 'Completed', count: completedCount },
         ].map((tab) => {
           const isActive = activeFilter === tab.key;
           return (
@@ -433,26 +501,33 @@ export default function TasksScreen() {
               ]}
               onPress={() => setActiveFilter(tab.key)}
               activeOpacity={0.7}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: isActive }}
             >
-              <Text
-                style={[
-                  styles.filterTabText,
-                  isActive ? { color: '#FFFFFF' } : { color: t.colors.textSecondary },
-                ]}
-              >
+              <Text style={[styles.filterTabText, { color: isActive ? '#FFFFFF' : t.colors.textSecondary }]}>
                 {tab.label}
               </Text>
+              <View
+                style={[
+                  styles.filterCount,
+                  { backgroundColor: isActive ? 'rgba(255,255,255,0.18)' : t.colors.surfaceSunken },
+                ]}
+              >
+                <Text style={[styles.filterCountText, { color: isActive ? '#FFFFFF' : t.colors.textSecondary }]}>
+                  {tab.count}
+                </Text>
+              </View>
             </TouchableOpacity>
           );
         })}
-      </View>
+      </ScrollView>
 
       {/* Task List */}
       {loading ? (
         <Card style={styles.loadingCard}>
           <ActivityIndicator size="small" color={t.colors.brandPrimary} />
           <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-            Querying tasks from database...
+            Loading tasks…
           </Text>
         </Card>
       ) : filteredTasks.length === 0 ? (
@@ -470,279 +545,98 @@ export default function TasksScreen() {
       ) : (
         <View style={styles.taskList}>
           {filteredTasks.map((task) => {
-            const isCompleted = task.status === 'completed';
-            const isInReview = task.status === 'in_review';
-            const isInProgress = task.status === 'in_progress';
-            const isPending = task.status === 'pending';
-
-            // Only the short-lived link the server signs for this task's proof.
-            const photoUrl = task.proofPhotoUrl || null;
+            const look = TASK_STATUS_LOOK[task.status] ?? TASK_STATUS_LOOK.pending;
+            const StatusIcon = look.Icon;
+            const priority = task.priority ? PRIORITY_LOOK[task.priority] : null;
+            const due = dueLabel(task.dueDate, task.status === 'completed');
+            const needsProof = task.proofRequirement === 'PHOTO' || task.proofRequirement === 'FILE';
+            const proofSent =
+              Boolean(task.proofPhotoUrl) || task.status === 'in_review' || task.status === 'completed';
 
             return (
               <TouchableOpacity
                 key={task.id}
-                activeOpacity={0.88}
+                activeOpacity={0.85}
                 onPress={() => setDetailTask(task)}
+                accessibilityRole="button"
+                accessibilityLabel={`${task.title}. ${look.label}${due ? `. ${due.text}` : ''}`}
                 style={[
                   styles.taskCard,
-                  {
-                    backgroundColor: t.colors.surfaceDefault,
-                    borderColor: isInProgress
-                      ? t.colors.brandPrimary
-                      : isInReview
-                      ? t.colors.status.warning.border
-                      : t.colors.borderDefault,
-                  },
+                  { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderDefault },
                 ]}
               >
-                {/* Status + Due Info */}
-                <View style={styles.taskTop}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <StatusChip
-                      status={
-                        isCompleted
-                          ? { key: 'completed', label: 'Completed ✓', tone: 'success' }
-                          : isInReview
-                          ? { key: 'in_review', label: 'In Review ⏳', tone: 'warning' }
-                          : isInProgress
-                          ? { key: 'in_progress', label: 'In Progress ⚙', tone: 'info' }
-                          : { key: 'pending', label: 'Pending Start', tone: 'neutral' }
-                      }
-                      size="sm"
-                    />
+                <View style={[styles.taskAccent, { backgroundColor: look.solid }]} />
 
-                    {task.priority === 'HIGH' && (
-                      <View style={[styles.priorityPill, { backgroundColor: '#FEE2E2' }]}>
-                        <Text style={[styles.priorityPillText, { color: '#B91C1C' }]}>HIGH</Text>
-                      </View>
-                    )}
-                  </View>
-
-                  <View style={styles.timeTag}>
-                    <Clock size={12} color={t.colors.textTertiary} />
-                    <Text style={[styles.timeText, { color: t.colors.textSecondary }]}>
-                      {task.dueDate || task.dueTime || 'No due date'}
-                    </Text>
+                <View style={[styles.statusDisc, { backgroundColor: look.tint }]}>
+                  <View style={[styles.statusDot, { backgroundColor: look.solid }]}>
+                    <StatusIcon size={13} color="#FFFFFF" strokeWidth={2.8} />
                   </View>
                 </View>
 
-                {/* Title & Description */}
-                <Text style={[styles.taskTitle, { color: t.colors.textPrimary }]}>{task.title}</Text>
-                {task.description ? (
-                  <Text style={[styles.taskDesc, { color: t.colors.textSecondary }]}>
-                    {task.description}
-                  </Text>
-                ) : null}
+                <View style={styles.taskBody}>
+                  <View style={styles.taskTopRow}>
+                    <View style={styles.taskTags}>
+                      {priority ? (
+                        <View style={[styles.priorityTag, { backgroundColor: priority.bg }]}>
+                          <Text style={[styles.priorityTagText, { color: priority.text }]}>{priority.label}</Text>
+                        </View>
+                      ) : null}
+                      <Text style={[styles.statusLabel, { color: look.text }]}>{look.label}</Text>
+                    </View>
+                    {due ? (
+                      <View style={styles.dueTag}>
+                        <Calendar size={13} color={due.overdue ? '#B91C1C' : t.colors.textTertiary} />
+                        <Text style={[styles.dueText, { color: due.overdue ? '#B91C1C' : t.colors.textSecondary }]}>
+                          {due.text}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
 
-                {/* Location & Assignee */}
-                <View style={styles.metaRow}>
-                  {task.location ? (
-                    <View style={styles.metaItem}>
-                      <MapPin size={12} color={t.colors.textTertiary} />
-                      <Text style={[styles.metaText, { color: t.colors.textSecondary }]}>
-                        {task.location}
+                  <Text style={[styles.taskCardTitle, { color: t.colors.textPrimary }]} numberOfLines={2}>
+                    {task.title}
+                  </Text>
+
+                  {isAdmin && task.assignedTo ? (
+                    <View style={styles.assigneeRow}>
+                      <User size={12} color={t.colors.textTertiary} />
+                      <Text style={[styles.assigneeText, { color: t.colors.textSecondary }]} numberOfLines={1}>
+                        {task.assignedTo}
                       </Text>
                     </View>
                   ) : null}
 
-                  <View style={styles.metaItem}>
-                    <User size={12} color={t.colors.textTertiary} />
-                    <Text style={[styles.metaText, { color: t.colors.textSecondary }]}>
-                      {isAdmin
-                        ? `Assigned to: ${task.assignedTo || '—'}`
-                        : `Assigned by: ${task.assignedBy || '—'}`}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Proof requirement badge */}
-                {task.proofRequirement && task.proofRequirement !== 'NONE' ? (
-                  <View style={styles.proofBadge}>
-                    <Camera size={12} color={t.colors.brandPrimary} />
-                    <Text style={[styles.proofBadgeText, { color: t.colors.brandPrimary }]}>
-                      {task.proofRequirement === 'PHOTO' ? 'Photo Proof Required' : 'File Upload Required'}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {/* Attached Proof Photo Preview (if already submitted) */}
-                {photoUrl ? (
-                  <TouchableOpacity
-                    style={[
-                      styles.submittedProofContainer,
-                      {
-                        backgroundColor: t.colors.surfaceSunken,
-                        borderColor: t.colors.borderSubtle,
-                      },
-                    ]}
-                    activeOpacity={0.85}
-                    onPress={() => setPreviewPhotoUrl(photoUrl)}
-                  >
-                    <Image source={{ uri: photoUrl }} style={styles.submittedProofThumb} />
-                    <View style={{ flex: 1, justifyContent: 'center' }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                          <CheckCircle size={14} color={t.colors.accentPositive} />
-                          <Text style={[styles.submittedProofTitle, { color: t.colors.textPrimary }]}>
-                            Photo Proof Attached
-                          </Text>
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-                          <Eye size={12} color={t.colors.brandPrimary} />
-                          <Text style={{ fontSize: 11, color: t.colors.brandPrimary, fontWeight: '700' }}>
-                            View Full
-                          </Text>
-                        </View>
-                      </View>
-                      {task.proofNote ? (
-                        <Text style={[styles.submittedProofNote, { color: t.colors.textSecondary }]} numberOfLines={2}>
-                          {task.proofNote}
-                        </Text>
-                      ) : null}
+                  {needsProof ? (
+                    <View
+                      style={[
+                        styles.proofTag,
+                        { backgroundColor: proofSent ? '#E8F7EE' : t.colors.brandPrimarySubtle },
+                      ]}
+                    >
+                      {proofSent ? (
+                        <CheckCircle size={13} color="#15803D" />
+                      ) : task.proofRequirement === 'PHOTO' ? (
+                        <Camera size={13} color={t.colors.brandPrimaryHover} />
+                      ) : (
+                        <Paperclip size={13} color={t.colors.brandPrimaryHover} />
+                      )}
+                      <Text
+                        style={[
+                          styles.proofTagText,
+                          { color: proofSent ? '#15803D' : t.colors.brandPrimaryHover },
+                        ]}
+                      >
+                        {proofSent
+                          ? 'Proof sent'
+                          : task.proofRequirement === 'PHOTO'
+                          ? 'Photo proof needed'
+                          : 'File needed'}
+                      </Text>
                     </View>
-                  </TouchableOpacity>
-                ) : null}
-
-                <View style={[styles.divider, { backgroundColor: t.colors.borderSubtle }]} />
-
-                {/* Footer Actions */}
-                <View style={styles.taskFooter}>
-                  {isAdmin ? (
-                    // Admin view: Monitor, track & approve
-                    isInReview ? (
-                      <View style={{ gap: 8, width: '100%' }}>
-                        {photoUrl && (
-                          <TouchableOpacity
-                            style={[
-                              styles.actionBtn,
-                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
-                            ]}
-                            activeOpacity={0.8}
-                            onPress={() => setPreviewPhotoUrl(photoUrl)}
-                          >
-                            <Eye size={13} color={t.colors.brandPrimary} />
-                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>Inspect Submitted Proof</Text>
-                          </TouchableOpacity>
-                        )}
-                        <TouchableOpacity
-                          style={[styles.actionBtn, { backgroundColor: t.colors.brandPrimary }]}
-                          activeOpacity={0.8}
-                          onPress={() => handleApproveTask(task)}
-                        >
-                          <CheckCircle size={13} color="#FFFFFF" />
-                          <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Approve & Complete</Text>
-                        </TouchableOpacity>
-                      </View>
-                    ) : isInProgress ? (
-                      <View style={[styles.statusBanner, { backgroundColor: t.colors.status.warning.bg }]}>
-                        <Clock3 size={12} color={t.colors.status.warning.text} />
-                        <Text style={[styles.statusBannerText, { color: t.colors.status.warning.text }]}>
-                          In execution by {task.assignedTo || '—'}
-                        </Text>
-                      </View>
-                    ) : isPending ? (
-                      <View style={[styles.statusBanner, { backgroundColor: t.colors.surfaceSunken }]}>
-                        <Clock3 size={12} color={t.colors.textSecondary} />
-                        <Text style={[styles.statusBannerText, { color: t.colors.textSecondary }]}>
-                          Assigned to {task.assignedTo || '—'} · Awaiting start
-                        </Text>
-                      </View>
-                    ) : (
-                      <View style={{ gap: 8, width: '100%' }}>
-                        <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
-                          <CheckCircle size={12} color={t.colors.status.success.text} />
-                          <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
-                            Completed
-                          </Text>
-                        </View>
-                        {photoUrl && (
-                          <TouchableOpacity
-                            style={[
-                              styles.actionBtn,
-                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
-                            ]}
-                            activeOpacity={0.8}
-                            onPress={() => setPreviewPhotoUrl(photoUrl)}
-                          >
-                            <Eye size={13} color={t.colors.brandPrimary} />
-                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Proof</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    )
-                  ) : (
-                    // Employee view: Start, submit proof, or inspect submitted proof
-                    isPending ? (
-                      <TouchableOpacity
-                        style={[styles.actionBtn, { backgroundColor: t.colors.brandPrimary }]}
-                        activeOpacity={0.8}
-                        onPress={() => handleStartTask(task)}
-                      >
-                        <Clock3 size={13} color="#FFFFFF" />
-                        <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Start Task</Text>
-                      </TouchableOpacity>
-                    ) : isInProgress ? (
-                      <TouchableOpacity
-                        style={[styles.actionBtn, { backgroundColor: t.colors.brandNavy }]}
-                        activeOpacity={0.8}
-                        onPress={() => handleOpenProofSheet(task)}
-                      >
-                        <Camera size={13} color="#FFFFFF" />
-                        <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Submit Proof</Text>
-                      </TouchableOpacity>
-                    ) : isInReview ? (
-                      <View style={{ gap: 8, width: '100%' }}>
-                        <View style={[styles.statusBanner, { backgroundColor: t.colors.status.warning.bg }]}>
-                          <Clock3 size={12} color={t.colors.status.warning.text} />
-                          <Text style={[styles.statusBannerText, { color: t.colors.status.warning.text }]}>
-                            Proof submitted · Waiting for manager approval
-                          </Text>
-                        </View>
-                        {photoUrl && (
-                          <TouchableOpacity
-                            style={[
-                              styles.actionBtn,
-                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
-                            ]}
-                            activeOpacity={0.8}
-                            onPress={() => setPreviewPhotoUrl(photoUrl)}
-                          >
-                            <Eye size={13} color={t.colors.brandPrimary} />
-                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>Preview Attached Proof</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    ) : (
-                      <View style={{ gap: 8, width: '100%' }}>
-                        <View style={[styles.statusBanner, { backgroundColor: t.colors.status.success.bg }]}>
-                          <CheckCircle size={12} color={t.colors.status.success.text} />
-                          <Text style={[styles.statusBannerText, { color: t.colors.status.success.text }]}>
-                            Completed
-                          </Text>
-                        </View>
-                        {photoUrl && (
-                          <TouchableOpacity
-                            style={[
-                              styles.actionBtn,
-                              { backgroundColor: t.colors.surfaceCanvas, borderColor: t.colors.brandPrimary, borderWidth: 1 },
-                            ]}
-                            activeOpacity={0.8}
-                            onPress={() => setPreviewPhotoUrl(photoUrl)}
-                          >
-                            <Eye size={13} color={t.colors.brandPrimary} />
-                            <Text style={[styles.actionBtnText, { color: t.colors.brandPrimary }]}>View Proof</Text>
-                          </TouchableOpacity>
-                        )}
-                      </View>
-                    )
-                  )}
+                  ) : null}
                 </View>
 
-                {/* Subtle tap affordance */}
-                <View style={styles.cardTapAffordance}>
-                  <Text style={[styles.cardTapText, { color: t.colors.textTertiary }]}>Tap for details & evidence</Text>
-                  <ChevronRight size={12} color={t.colors.textTertiary} />
-                </View>
+                <ChevronRight size={20} color={t.colors.textTertiary} />
               </TouchableOpacity>
             );
           })}
@@ -794,7 +688,11 @@ export default function TasksScreen() {
             label="Completion Observation / Notes"
             placeholder="e.g. Completed inspection of Bay 4. Shelf items reconciled and verified."
             value={proofNote}
-            onChangeText={setProofNote}
+            onChangeText={(v) => {
+              setProofNote(v);
+              proofErrors.clearError('note');
+            }}
+            error={proofErrors.errors.note}
             multiline
             numberOfLines={3}
           />
@@ -967,7 +865,11 @@ export default function TasksScreen() {
             label="Task Title *"
             placeholder="e.g. Audit Delivery Invoices"
             value={newTitle}
-            onChangeText={setNewTitle}
+            onChangeText={(v) => {
+              setNewTitle(v);
+              createErrors.clearError('title');
+            }}
+            error={createErrors.errors.title}
           />
 
           <View style={{ marginTop: 12 }}>
@@ -975,7 +877,11 @@ export default function TasksScreen() {
               label="Description / Instructions"
               placeholder="Provide instructions or location details..."
               value={newDescription}
-              onChangeText={setNewDescription}
+              onChangeText={(v) => {
+                setNewDescription(v);
+                createErrors.clearError('description');
+              }}
+              error={createErrors.errors.description}
               multiline
               numberOfLines={2}
             />
@@ -1539,16 +1445,33 @@ const styles = StyleSheet.create({
   filterRow: {
     flexDirection: 'row',
     gap: 8,
+    paddingRight: 4,
   },
   filterTab: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: 16,
+    paddingRight: 8,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
   },
   filterTabText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
+  },
+  filterCount: {
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 6,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filterCountText: {
+    fontSize: 11.5,
+    fontWeight: '700',
   },
   loadingCard: {
     alignItems: 'center',
@@ -1577,12 +1500,104 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   taskList: {
-    gap: 12,
+    gap: 10,
+  },
+  taskAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 4,
+  },
+  statusDisc: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  statusDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  taskBody: {
+    flex: 1,
+    gap: 6,
+  },
+  taskTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  taskTags: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 1,
+  },
+  priorityTag: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  priorityTagText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  statusLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  dueTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  dueText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  taskCardTitle: {
+    fontSize: 15.5,
+    fontWeight: '700',
+    lineHeight: 21,
+  },
+  assigneeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  assigneeText: {
+    fontSize: 12.5,
+    flexShrink: 1,
+  },
+  proofTag: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  proofTagText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   taskCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    overflow: 'hidden',
     borderRadius: 16,
     borderWidth: 1,
-    padding: 14,
+    paddingVertical: 14,
+    paddingLeft: 16,
+    paddingRight: 10,
     shadowColor: 'rgba(0, 0, 0, 0.02)',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 1,

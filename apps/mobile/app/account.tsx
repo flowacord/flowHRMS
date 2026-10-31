@@ -48,6 +48,17 @@ import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { StatusChip } from '@/components/ui/StatusChip';
+import {
+  appSignUpSchema,
+  changePasswordSchema,
+  newPassword as newPasswordRule,
+  PASSWORD_RULE,
+} from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** A new company's name: the same rule as the app's sign-up. */
+const newCompanySchema = appSignUpSchema.pick({ companyName: true });
 
 interface AccountData {
   id: string;
@@ -87,12 +98,16 @@ export default function AccountScreen() {
   const [newCompanyName, setNewCompanyName] = useState('');
   const [newCompanyConsent, setNewCompanyConsent] = useState(false);
   const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+  const companyErrors = useFieldErrors();
+  const passwordErrors = useFieldErrors();
 
   const handleCreateWorkspace = async () => {
-    if (!newCompanyName.trim() || newCompanyName.trim().length < 2) {
-      toast.error('Company Name Required', 'Please enter a valid company name (at least 2 characters).');
+    const checked = validateForm(newCompanySchema, { companyName: newCompanyName });
+    if (!checked.ok) {
+      companyErrors.setErrors(checked.errors);
       return;
     }
+    companyErrors.resetErrors();
     if (!newCompanyConsent) {
       toast.error('Consent Required', 'Please agree to the DPDP Act 2023 notice and Terms of Service.');
       return;
@@ -100,11 +115,12 @@ export default function AccountScreen() {
     setIsCreatingWorkspace(true);
     try {
       const res = await workspaceService.createWorkspace({
-        companyName: newCompanyName.trim(),
+        companyName: checked.data.companyName,
         dpdpConsent: newCompanyConsent,
       });
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['companyName']);
       if (res.ok && res.tenant) {
-        toast.success('Workspace Created!', `"${newCompanyName.trim()}" created successfully. You are the Owner.`);
+        toast.success('Workspace Created!', `"${checked.data.companyName}" created successfully. You are the Owner.`);
         setNewCompanyName('');
         setNewCompanyConsent(false);
         setShowCreateModal(false);
@@ -113,6 +129,8 @@ export default function AccountScreen() {
           await switchWorkspace(res.tenant.id);
         }
         await loadAccount(true);
+      } else if (serverErrors) {
+        companyErrors.setErrors(serverErrors);
       } else {
         toast.error('Creation Failed', res.error || 'Could not create company workspace.');
       }
@@ -147,7 +165,7 @@ export default function AccountScreen() {
         const uri = res.assets[0].uri;
         const base64 = res.assets[0].base64;
         setUploadingPhoto(true);
-        toast.info('Uploading Avatar', 'Syncing your profile photo to Cloudinary...');
+        toast.info('Uploading Avatar', 'Uploading your photo…');
 
         const uploadRes = await uploadToCloudinary({
           uri,
@@ -165,10 +183,10 @@ export default function AccountScreen() {
           if (updateRes.ok) {
             toast.success('Avatar Updated', 'Profile photo updated successfully.');
           } else {
-            toast.success('Avatar Uploaded', 'Profile photo uploaded to Cloudinary.');
+            toast.success('Avatar Uploaded', 'Profile photo uploaded.');
           }
         } else {
-          toast.error('Upload Failed', uploadRes.error || 'Cloudinary upload did not complete.');
+          toast.error('Upload Failed', uploadRes.error || 'Could not upload your photo.');
         }
       }
     } catch {
@@ -208,7 +226,7 @@ export default function AccountScreen() {
         }
       }
     } catch (err: any) {
-      toast.error('Network Error', err?.message || 'Failed to load profile details.');
+      toast.error('Network Error', 'Failed to load profile details.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -223,35 +241,24 @@ export default function AccountScreen() {
   /**
    * Password strength validations
    */
-  const isLengthValid = newPassword.length >= 8;
+  const isLengthValid = newPasswordRule.safeParse(newPassword).success;
   const isMatchValid = newPassword.length > 0 && newPassword === confirmPassword;
   const isDifferentFromCurrent = newPassword.length > 0 && currentPassword.length > 0 && newPassword !== currentPassword;
 
   const handleUpdatePassword = async () => {
-    if (!currentPassword.trim()) {
-      toast.error('Current Password Required', 'Please prove your current password to proceed.');
+    // The shared rules (changePasswordSchema): the current password is only
+    // checked for being filled in; the new one follows the new-password rules.
+    const checked = validateForm(changePasswordSchema, { currentPassword, newPassword, confirmPassword });
+    if (!checked.ok) {
+      passwordErrors.setErrors(checked.errors);
       return;
     }
-    if (!newPassword.trim()) {
-      toast.error('New Password Required', 'Please enter a new password.');
-      return;
-    }
-    if (newPassword.length < 8) {
-      toast.error('Weak Password', 'New password must contain at least 8 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      toast.error('Passwords Do Not Match', 'New password and confirm password must match exactly.');
-      return;
-    }
-    if (currentPassword === newPassword) {
-      toast.error('Identical Password', 'New password must be different from your current password.');
-      return;
-    }
+    passwordErrors.resetErrors();
 
     setIsUpdating(true);
     try {
       const res = await featureService.changePassword(currentPassword, newPassword, confirmPassword);
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['currentPassword', 'newPassword', 'confirmPassword']);
       if (res.ok || res.success) {
         toast.success(
           'Password Updated',
@@ -262,6 +269,8 @@ export default function AccountScreen() {
         setConfirmPassword('');
         // Refresh account details to update lastPasswordChange date badge
         loadAccount(true);
+      } else if (serverErrors) {
+        passwordErrors.setErrors(serverErrors);
       } else {
         toast.error('Update Failed', res.error || 'Could not change password.');
       }
@@ -616,7 +625,10 @@ export default function AccountScreen() {
               {/* Create Another Company Workspace Button */}
               <TouchableOpacity
                 activeOpacity={0.8}
-                onPress={() => setShowCreateModal(true)}
+                onPress={() => {
+                  companyErrors.resetErrors();
+                  setShowCreateModal(true);
+                }}
                 style={{
                   flexDirection: 'row',
                   alignItems: 'center',
@@ -670,7 +682,9 @@ export default function AccountScreen() {
                   style={[
                     styles.inputWrapper,
                     {
-                      borderColor: t.colors.borderDefault,
+                      borderColor: passwordErrors.errors.currentPassword
+                        ? t.colors.status.error.border
+                        : t.colors.borderDefault,
                       backgroundColor: t.colors.surfaceDefault,
                     },
                   ]}
@@ -682,7 +696,10 @@ export default function AccountScreen() {
                     placeholderTextColor={t.colors.textTertiary}
                     secureTextEntry={!showCurrent}
                     value={currentPassword}
-                    onChangeText={setCurrentPassword}
+                    onChangeText={(v) => {
+                      setCurrentPassword(v);
+                      passwordErrors.clearError('currentPassword');
+                    }}
                     autoCapitalize="none"
                   />
                   <TouchableOpacity
@@ -697,6 +714,7 @@ export default function AccountScreen() {
                     )}
                   </TouchableOpacity>
                 </View>
+                <FieldError message={passwordErrors.errors.currentPassword} />
               </View>
 
               {/* Field 2: New Password */}
@@ -709,7 +727,7 @@ export default function AccountScreen() {
                     styles.inputWrapper,
                     {
                       borderColor:
-                        newPassword.length > 0 && !isLengthValid
+                        passwordErrors.errors.newPassword || (newPassword.length > 0 && !isLengthValid)
                           ? t.colors.status.error.border
                           : t.colors.borderDefault,
                       backgroundColor: t.colors.surfaceDefault,
@@ -723,7 +741,10 @@ export default function AccountScreen() {
                     placeholderTextColor={t.colors.textTertiary}
                     secureTextEntry={!showNew}
                     value={newPassword}
-                    onChangeText={setNewPassword}
+                    onChangeText={(v) => {
+                      setNewPassword(v);
+                      passwordErrors.clearError('newPassword', 'confirmPassword');
+                    }}
                     autoCapitalize="none"
                   />
                   <TouchableOpacity
@@ -738,6 +759,8 @@ export default function AccountScreen() {
                     )}
                   </TouchableOpacity>
                 </View>
+
+                <FieldError message={passwordErrors.errors.newPassword} />
 
                 {/* Password Rule Helper */}
                 <View style={styles.requirementRow}>
@@ -756,7 +779,7 @@ export default function AccountScreen() {
                       },
                     ]}
                   >
-                    At least 8 characters
+                    {PASSWORD_RULE}
                   </Text>
                 </View>
               </View>
@@ -771,7 +794,7 @@ export default function AccountScreen() {
                     styles.inputWrapper,
                     {
                       borderColor:
-                        confirmPassword.length > 0 && !isMatchValid
+                        passwordErrors.errors.confirmPassword || (confirmPassword.length > 0 && !isMatchValid)
                           ? t.colors.status.error.border
                           : t.colors.borderDefault,
                       backgroundColor: t.colors.surfaceDefault,
@@ -785,7 +808,10 @@ export default function AccountScreen() {
                     placeholderTextColor={t.colors.textTertiary}
                     secureTextEntry={!showConfirm}
                     value={confirmPassword}
-                    onChangeText={setConfirmPassword}
+                    onChangeText={(v) => {
+                      setConfirmPassword(v);
+                      passwordErrors.clearError('confirmPassword');
+                    }}
                     autoCapitalize="none"
                   />
                   <TouchableOpacity
@@ -822,6 +848,9 @@ export default function AccountScreen() {
                     </Text>
                   </View>
                 )}
+                {confirmPassword.length === 0 ? (
+                  <FieldError message={passwordErrors.errors.confirmPassword} />
+                ) : null}
               </View>
 
               {/* Action Button */}
@@ -990,7 +1019,10 @@ export default function AccountScreen() {
             </Text>
             <TextInput
               value={newCompanyName}
-              onChangeText={setNewCompanyName}
+              onChangeText={(v) => {
+                setNewCompanyName(v);
+                companyErrors.clearError('companyName');
+              }}
               placeholder="e.g. Rishabh Ventures or Code School Ltd"
               placeholderTextColor={t.colors.textTertiary}
               editable={!isCreatingWorkspace}
@@ -998,15 +1030,18 @@ export default function AccountScreen() {
               style={{
                 height: 46,
                 borderWidth: 1,
-                borderColor: t.colors.borderDefault,
+                borderColor: companyErrors.errors.companyName ? t.colors.status.error.fg : t.colors.borderDefault,
                 borderRadius: 8,
                 paddingHorizontal: 12,
                 fontSize: 14,
                 color: t.colors.textPrimary,
                 backgroundColor: t.colors.surfaceSunken,
-                marginBottom: 16,
+                marginBottom: companyErrors.errors.companyName ? 0 : 16,
               }}
             />
+            {companyErrors.errors.companyName ? (
+              <FieldError message={companyErrors.errors.companyName} style={{ marginBottom: 16 }} />
+            ) : null}
 
             {/* DPDP consent for the new company, as at sign-up */}
             <TouchableOpacity

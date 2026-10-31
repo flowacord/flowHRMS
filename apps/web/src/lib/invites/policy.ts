@@ -1,3 +1,4 @@
+import { INDIAN_MOBILE_MESSAGE, normaliseIndianMobile } from "@flowhrms/validation";
 import { STATUS, type Status } from "@/lib/status";
 
 /**
@@ -152,35 +153,10 @@ export function normaliseMobile(
 ): { ok: true; value: string } | { ok: false; error: string } {
   const trimmed = raw.trim();
   if (!trimmed) return { ok: false, error: "Enter a mobile number." };
-
-  const hadPlus = trimmed.startsWith("+");
-  const digits = trimmed.replace(/\D/g, "");
-
-  if (hadPlus) {
-    if (digits.length < 8 || digits.length > 15) {
-      return { ok: false, error: "That mobile number doesn't look right." };
-    }
-    return { ok: true, value: `+${digits}` };
-  }
-
-  // Bare Indian forms: 10 digits, optionally with a 0 or 91 in front.
-  let local = digits;
-  if (local.length === 12 && local.startsWith("91")) local = local.slice(2);
-  else if (local.length === 11 && local.startsWith("0")) local = local.slice(1);
-
-  if (local.length !== 10) {
-    return {
-      ok: false,
-      error:
-        "Enter a 10-digit mobile number, or the full number with its country code.",
-    };
-  }
-  if (!/^[6-9]/.test(local)) {
-    return {
-      ok: false,
-      error: "An Indian mobile number starts with 6, 7, 8 or 9.",
-    };
-  }
+  // Indian mobiles only (owner's rule): the shared check in
+  // @flowhrms/validation, the same one every form and API route uses.
+  const local = normaliseIndianMobile(trimmed);
+  if (!local) return { ok: false, error: INDIAN_MOBILE_MESSAGE };
   return { ok: true, value: `+91${local}` };
 }
 

@@ -12,8 +12,7 @@ import { getDb } from "@/lib/db";
 import { requestMeta } from "@/lib/consent/record";
 import { emailConfigured, sendMail } from "@/lib/email/send";
 import { signupCodeEmail } from "@/lib/email/templates";
-import { normaliseEmail } from "@/lib/invites/policy";
-import { normalisePhone } from "@/lib/platform/demo-requests";
+import { email as emailSchema, INDIAN_MOBILE_MESSAGE, normaliseIndianMobile } from "@flowhrms/validation";
 import { sendOtpSms, smsConfigured } from "@/lib/sms/msg91";
 import {
   OTP_MAX_ATTEMPTS,
@@ -55,12 +54,13 @@ export async function sendSignupCodeAction(input: z.input<typeof sendSchema>): P
 
   let target: string;
   if (channel === "EMAIL") {
-    target = normaliseEmail(parsed.data.target);
-    if (!z.string().email().safeParse(target).success) return { ok: false, error: "Enter a valid email address." };
+    const email = emailSchema.safeParse(parsed.data.target);
+    if (!email.success) return { ok: false, error: email.error.issues[0]?.message ?? "Enter a valid email address." };
+    target = email.data;
     if (!emailConfigured()) return { ok: false, error: "Email codes aren't available right now. Try again later." };
   } else {
-    const mobile = normalisePhone(parsed.data.target);
-    if (!mobile) return { ok: false, error: "Enter a 10-digit mobile number starting 6, 7, 8 or 9." };
+    const mobile = normaliseIndianMobile(parsed.data.target);
+    if (!mobile) return { ok: false, error: INDIAN_MOBILE_MESSAGE };
     target = mobile;
     if (!smsConfigured()) return { ok: false, error: "Mobile codes aren't available yet." };
   }

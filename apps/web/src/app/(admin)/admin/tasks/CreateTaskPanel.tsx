@@ -4,7 +4,8 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
+import type { z } from "zod";
+import { createTaskSchema } from "@flowhrms/validation";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -18,16 +19,9 @@ import { createTaskAction } from "@/lib/tasks/actions";
  * — a disabled proof type is absent, and the reason is stated where its
  * absence would confuse (implementation guide §6).
  */
-const schema = z.object({
-  title: z.string().trim().min(1, "Give the task a title."),
-  description: z.string().trim().optional(),
-  assigneeId: z.string().min(1, "Choose who this is for."),
-  priority: z.enum(["HIGH", "MEDIUM", "LOW"]),
-  dueDate: z.string().optional(),
-  proofRequirement: z.enum(["NONE", "PHOTO", "FILE"]),
-});
-
-type FormValues = z.infer<typeof schema>;
+// The same rules the server applies (@flowhrms/validation createTaskSchema).
+type FormInput = z.input<typeof createTaskSchema>;
+type FormValues = z.output<typeof createTaskSchema>;
 
 export function CreateTaskPanel({
   assignees,
@@ -49,8 +43,8 @@ export function CreateTaskPanel({
     watch,
     reset,
     formState: { errors },
-  } = useForm<FormValues>({
-    resolver: zodResolver(schema),
+  } = useForm<FormInput, unknown, FormValues>({
+    resolver: zodResolver(createTaskSchema),
     defaultValues: { priority: "MEDIUM", proofRequirement: "NONE" },
   });
 

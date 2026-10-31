@@ -33,6 +33,12 @@ import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { orgService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { departmentSchema } from '@flowhrms/validation';
+import { useFieldErrors, validateForm } from '@/lib/form-validation';
+import { FieldError } from '@/components/ui/FieldError';
+
+/** The department name, by the rule the server checks. */
+const departmentNameSchema = departmentSchema.pick({ name: true });
 
 export interface Department {
   id: string;
@@ -75,6 +81,7 @@ export default function DepartmentsScreen() {
   const [newDeptName, setNewDeptName] = useState<string>('');
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
+  const formErrors = useFieldErrors();
 
   const fetchDepartments = useCallback(async (isPull = false) => {
     if (isPull) setRefreshing(true);
@@ -104,15 +111,18 @@ export default function DepartmentsScreen() {
   const handleOpenAddModal = () => {
     setNewDeptName('');
     setSelectedCandidateId(null);
+    formErrors.resetErrors();
     setIsModalVisible(true);
   };
 
   const handleCreateDepartment = async () => {
-    const trimmed = newDeptName.trim();
-    if (!trimmed) {
-      toast.error('Please enter a department name.');
+    const checked = validateForm(departmentNameSchema, { name: newDeptName });
+    if (!checked.ok) {
+      formErrors.setErrors(checked.errors);
       return;
     }
+    formErrors.resetErrors();
+    const trimmed = checked.data.name;
 
     setSubmitting(true);
     try {
@@ -127,6 +137,8 @@ export default function DepartmentsScreen() {
         toast.success(`Department "${trimmed}" created.`);
         setIsModalVisible(false);
         fetchDepartments();
+      } else if (res.fieldErrors?.name) {
+        formErrors.setErrors({ name: res.fieldErrors.name });
       } else {
         toast.error(res.error || 'Could not save department');
       }
@@ -512,7 +524,7 @@ export default function DepartmentsScreen() {
                   style={[
                     styles.modalInput,
                     {
-                      borderColor: t.colors.borderDefault,
+                      borderColor: formErrors.errors.name ? t.colors.status.error.fg : t.colors.borderDefault,
                       color: t.colors.textPrimary,
                       backgroundColor: t.colors.surfaceCanvas,
                     },
@@ -520,9 +532,13 @@ export default function DepartmentsScreen() {
                   placeholder="e.g. Sales, Logistics, Accounts, Operations"
                   placeholderTextColor={t.colors.textTertiary}
                   value={newDeptName}
-                  onChangeText={setNewDeptName}
+                  onChangeText={(v) => {
+                    setNewDeptName(v);
+                    formErrors.clearError('name');
+                  }}
                   autoFocus
                 />
+                <FieldError message={formErrors.errors.name} />
               </View>
 
               {/* Dept Head Selector */}

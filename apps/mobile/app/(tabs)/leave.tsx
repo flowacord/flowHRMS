@@ -20,6 +20,11 @@ import { Input, TextArea } from '@/components/ui/Input';
 import { Sheet } from '@/components/ui/Sheet';
 import { useToast } from '@/components/ui/Toast';
 import { leaveService } from '@/lib/api-service';
+import { appLeaveRequestSchema, leaveDecisionSchema, requiredText } from '@flowhrms/validation';
+import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+
+/** This screen asks for a reason with every request (the API makes it optional). */
+const leaveReasonRequired = requiredText('the reason', 1, 500);
 
 export interface LeaveRequestItem {
   id: string;
@@ -92,6 +97,8 @@ export default function LeaveScreen() {
   const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const applyErrors = useFieldErrors();
+  const rejectErrors = useFieldErrors();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -175,10 +182,25 @@ export default function LeaveScreen() {
 
   // Apply leave handler
   const handleSubmit = async () => {
-    if (!reason.trim()) {
-      toast.error('Reason Required', 'Please provide a short explanation.');
+    // The shared rules the server checks (appLeaveRequestSchema): real
+    // dates, in order, and a reason of at most 500 characters.
+    const checked = validateForm(appLeaveRequestSchema, {
+      leaveType: leaveCategory === 'Sick Leave' ? 'EMERGENCY' : leaveType,
+      leaveCategory,
+      startDate,
+      endDate,
+      reason,
+      isHalfDay: leaveType === 'HALF_DAY',
+    });
+    const reasonCheck = validateForm(leaveReasonRequired, reason);
+    if (!checked.ok || !reasonCheck.ok) {
+      applyErrors.setErrors({
+        ...(reasonCheck.ok ? {} : { reason: reasonCheck.errors.form }),
+        ...(checked.ok ? {} : checked.errors),
+      });
       return;
     }
+    applyErrors.resetErrors();
 
     setSubmitting(true);
     try {
@@ -186,20 +208,23 @@ export default function LeaveScreen() {
 
       const res = await leaveService.applyLeave({
         type: typeLabel,
-        leaveType: leaveCategory === 'Sick Leave' ? 'EMERGENCY' : leaveType,
-        leaveCategory,
-        startDate,
-        endDate,
-        reason: reason.trim(),
+        leaveType: checked.data.leaveType,
+        leaveCategory: checked.data.leaveCategory,
+        startDate: checked.data.startDate,
+        endDate: checked.data.endDate,
+        reason: checked.data.reason,
         isHalfDay: leaveType === 'HALF_DAY',
       });
 
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['startDate', 'endDate', 'reason']);
       if (res.ok && res.success) {
         setSheetOpen(false);
         setReason('');
         toast.success('Submitted', 'Your leave request has been sent for approval.');
         await loadLeaveData();
         setPersonalFilter('pending');
+      } else if (serverErrors) {
+        applyErrors.setErrors(serverErrors);
       } else {
         toast.error('Failed', res.error || 'Could not submit leave request.');
       }
@@ -212,13 +237,28 @@ export default function LeaveScreen() {
 
   // Decide leave handler
   const handleDecide = async (requestId: string, decision: 'APPROVED' | 'REJECTED', reasonStr?: string) => {
+    // The shared rules the server checks (leaveDecisionSchema).
+    const checked = validateForm(leaveDecisionSchema, {
+      requestId,
+      decision,
+      paid: decision === 'APPROVED',
+      reason: reasonStr,
+    });
+    if (!checked.ok) {
+      if (decision === 'REJECTED' && checked.errors.reason) {
+        rejectErrors.setErrors({ reason: checked.errors.reason });
+      } else {
+        toast.error('Failed', Object.values(checked.errors)[0] || 'Could not update request.');
+      }
+      return;
+    }
     setDecidingId(requestId);
     try {
       const res = await leaveService.decideLeave({
-        requestId,
+        requestId: checked.data.requestId,
         decision,
-        paid: decision === 'APPROVED',
-        reason: reasonStr,
+        paid: checked.data.paid,
+        reason: checked.data.reason,
       });
 
       if (res.ok && res.success) {
@@ -230,6 +270,8 @@ export default function LeaveScreen() {
         setRejectReason('');
         setSelectedRequestId(null);
         await loadLeaveData();
+      } else if (decision === 'REJECTED' && res.fieldErrors?.reason) {
+        rejectErrors.setErrors({ reason: res.fieldErrors.reason });
       } else {
         toast.error('Failed', res.error || 'Could not update request.');
       }
@@ -616,7 +658,11 @@ export default function LeaveScreen() {
             <TextArea
               label=""
               value={rejectReason}
-              onChangeText={setRejectReason}
+              onChangeText={(v) => {
+                setRejectReason(v);
+                rejectErrors.clearError('reason');
+              }}
+              error={rejectErrors.errors.reason}
               placeholder="e.g. Schedule conflict, critical on-site shift..."
               multiline
               numberOfLines={3}
@@ -630,6 +676,7 @@ export default function LeaveScreen() {
                 onPress={() => {
                   setRejectModalOpen(false);
                   setRejectReason('');
+                  rejectErrors.resetErrors();
                   setSelectedRequestId(null);
                 }}
                 style={{ flex: 1 }}
@@ -640,8 +687,9 @@ export default function LeaveScreen() {
                 variant="danger"
                 size="sm"
                 onPress={() => {
+                  // Rejecting needs a reason (the server refuses one without).
                   if (!rejectReason.trim()) {
-                    toast.error('Required', 'Please enter a rejection reason.');
+                    rejectErrors.setErrors({ reason: 'Please enter a rejection reason.' });
                     return;
                   }
                   if (selectedRequestId) {
@@ -725,7 +773,11 @@ export default function LeaveScreen() {
               <Input
                 label="Start Date"
                 value={startDate}
-                onChangeText={setStartDate}
+                onChangeText={(v) => {
+                  setStartDate(v);
+                  applyErrors.clearError('startDate', 'endDate');
+                }}
+                error={applyErrors.errors.startDate}
                 placeholder="YYYY-MM-DD"
               />
             </View>
@@ -734,7 +786,11 @@ export default function LeaveScreen() {
               <Input
                 label="End Date"
                 value={endDate}
-                onChangeText={setEndDate}
+                onChangeText={(v) => {
+                  setEndDate(v);
+                  applyErrors.clearError('endDate');
+                }}
+                error={applyErrors.errors.endDate}
                 placeholder="YYYY-MM-DD"
               />
             </View>
@@ -743,7 +799,11 @@ export default function LeaveScreen() {
           <TextArea
             label="Reason"
             value={reason}
-            onChangeText={setReason}
+            onChangeText={(v) => {
+              setReason(v);
+              applyErrors.clearError('reason');
+            }}
+            error={applyErrors.errors.reason}
             placeholder="Brief reason for your leave..."
             multiline
             numberOfLines={2}

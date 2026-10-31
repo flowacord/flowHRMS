@@ -5,7 +5,13 @@ import { loadRecordScope } from "@/lib/authz/record-scope";
 import { documentPathOk } from "@/lib/storage/paths";
 import { signPrivateFile } from "@/lib/storage/sign";
 import { DOCUMENT_BUCKET } from "@/lib/employees/bucket";
-import { cloudinaryDeliveryUrl, cloudinaryRefForRecord } from "@/lib/cloudinary/server";
+import {
+  cloudinaryDeliveryUrl,
+  cloudinaryRefForRecord,
+  explainCloudinaryRefMismatch,
+  parseOurCloudinaryUrl,
+} from "@/lib/cloudinary/server";
+import { uploadLog } from "@/lib/cloudinary/log";
 import type { AppSession } from "@/lib/auth/types";
 
 export const dynamic = "force-dynamic";
@@ -241,6 +247,14 @@ export async function POST(req: NextRequest) {
     const candidates = [url, path].filter((v): v is string => typeof v === "string" && v.length > 0);
     const storedPath = candidates.find((p) => documentFileOk(p, tenantId, membershipId));
     if (!storedPath) {
+      uploadLog("warn", "save:refused", {
+        route: "documents",
+        company: tenantId,
+        member: membershipId,
+        why: candidates.length
+          ? explainCloudinaryRefMismatch(candidates[0], tenantId, "vault-documents", membershipId)
+          : "no file link sent",
+      });
       return NextResponse.json(
         { ok: false, error: `${docName} didn't upload properly. Upload it again.` },
         { status: 400 }
@@ -279,6 +293,13 @@ export async function POST(req: NextRequest) {
       entityType: "employee_document",
       entityId: created.id,
       after: { kind: created.kind, name: created.name, own: true },
+    });
+    uploadLog("info", "save:ok", {
+      route: "documents",
+      company: tenantId,
+      member: membershipId,
+      document: created.id,
+      publicId: parseOurCloudinaryUrl(storedPath)?.publicId ?? storedPath,
     });
 
     const signed = await signedDocumentUrl(created.path, tenantId, membershipId);

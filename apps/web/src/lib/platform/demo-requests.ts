@@ -1,3 +1,4 @@
+import { normaliseIndianMobile } from "@flowhrms/validation";
 import type { Status } from "@/lib/status";
 
 /**
@@ -48,22 +49,14 @@ export type DemoRequestProblem =
   | { field: "form"; message: string };
 
 /**
- * An Indian mobile number, forgivingly.
+ * An Indian mobile number, forgivingly: the 10 digits, or null.
  *
  * Accepts +91, 0 prefixes, spaces and dashes, because people type their own
  * number the way they say it. Rejecting a real customer's number over
- * punctuation loses a sale; this only needs to catch nonsense.
+ * punctuation loses a sale; this only needs to catch nonsense. The rule is
+ * @flowhrms/validation's, shared by every form, the app and the API.
  */
-export function normalisePhone(raw: string): string | null {
-  const digits = raw.replace(/[^\d]/g, "");
-  const local = digits.startsWith("91") && digits.length === 12
-    ? digits.slice(2)
-    : digits.startsWith("0") && digits.length === 11
-      ? digits.slice(1)
-      : digits;
-  if (!/^[6-9]\d{9}$/.test(local)) return null;
-  return local;
-}
+export const normalisePhone = normaliseIndianMobile;
 
 export function validateDemoRequest(
   input: DemoRequestInput,

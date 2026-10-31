@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { designationSchema, fieldErrors } from "@flowhrms/validation";
 import { ROLE_PICKER_ORDER, privilegeRank } from "@/lib/catalog";
 import { recordAuditEvent } from "@/lib/audit";
 
@@ -109,13 +110,18 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const { id, name, title, roleId, accessLevel } = body;
 
-    const trimmedName = typeof name === "string" ? name.trim() : typeof title === "string" ? title.trim() : "";
-    if (trimmedName.length < 2 || trimmedName.length > 60) {
+    // The web's name rule (@flowhrms/validation designationSchema); older
+    // app builds send it as "title".
+    const named = designationSchema
+      .pick({ name: true })
+      .safeParse({ name: typeof name === "string" ? name : title });
+    if (!named.success) {
       return NextResponse.json(
-        { ok: false, error: "Name the designation, e.g. Delivery Executive." },
+        { ok: false, error: named.error.issues[0]?.message, fieldErrors: fieldErrors(named.error) },
         { status: 400 }
       );
     }
+    const trimmedName = named.data.name;
 
     // Resolve the role — always within this company.
     let role = isUuid(roleId)

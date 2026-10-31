@@ -3,8 +3,7 @@
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { requestMeta } from "@/lib/consent/record";
-import { normaliseEmail } from "@/lib/invites/policy";
-import { normalisePhone } from "@/lib/platform/demo-requests";
+import { email as emailSchema, normaliseIndianMobile } from "@flowhrms/validation";
 import { EMAIL_TAKEN, MOBILE_TAKEN } from "./validate";
 
 /**
@@ -53,9 +52,10 @@ export async function checkSignupContactAction(input: z.input<typeof schema>): P
   if (!allowed(meta.ipAddress ?? "unknown")) return {};
 
   const db = getDb();
-  const email = parsed.data.email ? normaliseEmail(parsed.data.email) : null;
-  const mobile = parsed.data.mobile ? normalisePhone(parsed.data.mobile) : null;
-  const validEmail = email && z.string().email().safeParse(email).success ? email : null;
+  // The same email and Indian-mobile rules as the sign-up form itself.
+  const email = parsed.data.email ? emailSchema.safeParse(parsed.data.email) : null;
+  const mobile = parsed.data.mobile ? normaliseIndianMobile(parsed.data.mobile) : null;
+  const validEmail = email?.success ? email.data : null;
 
   const [byEmail, byPhone] = await Promise.all([
     validEmail ? db.user.findUnique({ where: { email: validEmail }, select: { id: true } }) : null,

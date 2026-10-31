@@ -37,6 +37,7 @@ import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useAuth } from '@/lib/auth-context';
+import { hexColor, isHexColor } from '@flowhrms/validation';
 
 export interface CardPalette {
   id: string;
@@ -738,19 +739,19 @@ export default function IdCardScreen() {
       if (msg.toLowerCase().includes('cancel') || msg.toLowerCase().includes('dismiss')) {
         return;
       }
-      toast.error('Print Error', msg || 'Could not open mobile print service.');
+      toast.error('Print Error', 'Could not open printing. Please try again.');
     } finally {
       setIsExporting(false);
     }
   };
 
   const handleApplyCustomColor = (colorHex: string) => {
-    let formatted = colorHex.trim();
-    if (!formatted.startsWith('#')) formatted = `#${formatted}`;
-    if (!/^#[0-9A-Fa-f]{6}$/.test(formatted)) {
-      toast.error('Invalid Hex Code', 'Please enter a valid 6-character hex color (e.g. #3B82F6).');
+    const parsed = hexColor.safeParse(colorHex);
+    if (!parsed.success) {
+      toast.error('Invalid Hex Code', parsed.error.issues[0]?.message ?? 'Enter a colour like #3B82F6.');
       return;
     }
+    const formatted = parsed.data;
     const newPalette: CardPalette = {
       id: `custom-${Date.now()}`,
       label: 'Custom Color',
@@ -1227,7 +1228,7 @@ export default function IdCardScreen() {
                 style={[
                   styles.hexSwatchPreview,
                   {
-                    backgroundColor: /^#[0-9A-Fa-f]{6}$/.test(customHexInput)
+                    backgroundColor: isHexColor(customHexInput)
                       ? customHexInput
                       : activePalette.headerBg,
                   },

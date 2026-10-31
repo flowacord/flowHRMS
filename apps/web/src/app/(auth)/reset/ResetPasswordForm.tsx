@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { fieldErrors, newPassword, PASSWORD_RULE, setPasswordSchema } from "@flowhrms/validation";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
@@ -10,8 +11,10 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 /**
  * Completes a password reset. The recovery session comes from the link in
  * the email, which Supabase establishes before this page renders.
+ *
+ * The rules are @flowhrms/validation's setPasswordSchema — the same
+ * new-password rule as the invitation page, Account and the app.
  */
-const MIN_LENGTH = 8;
 
 export function ResetPasswordForm() {
   const router = useRouter();
@@ -20,9 +23,12 @@ export function ResetPasswordForm() {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const tooShort = password.length > 0 && password.length < MIN_LENGTH;
-  const mismatch = confirm.length > 0 && confirm !== password;
-  const ready = password.length >= MIN_LENGTH && confirm === password;
+  // Named as the person types; the button waits for a valid, matching pair.
+  const passwordProblem = password.length > 0 ? newPassword.safeParse(password).error?.issues[0]?.message : undefined;
+  const check = setPasswordSchema.safeParse({ password, confirmPassword: confirm });
+  // Only reported once the password itself is acceptable.
+  const confirmProblem = check.success || confirm.length === 0 ? undefined : fieldErrors(check.error).confirmPassword;
+  const ready = check.success;
 
   return (
     <form
@@ -66,8 +72,8 @@ export function ResetPasswordForm() {
         type="password"
         required
         autoComplete="new-password"
-        helper={`At least ${MIN_LENGTH} characters.`}
-        error={tooShort ? `Use at least ${MIN_LENGTH} characters.` : undefined}
+        helper={PASSWORD_RULE}
+        error={passwordProblem}
         value={password}
         onChange={(e) => setPassword(e.target.value)}
       />
@@ -76,7 +82,7 @@ export function ResetPasswordForm() {
         type="password"
         required
         autoComplete="new-password"
-        error={mismatch ? "Both passwords must match." : undefined}
+        error={confirmProblem}
         value={confirm}
         onChange={(e) => setConfirm(e.target.value)}
       />
@@ -88,7 +94,7 @@ export function ResetPasswordForm() {
           loading={pending}
           disabled={!ready}
           disabledReason={
-            !ready ? "Enter a matching password of at least 8 characters." : undefined
+            !ready ? `Enter a matching password. ${PASSWORD_RULE}` : undefined
           }
         >
           Save password
