@@ -203,6 +203,9 @@ model Tenant {
   fieldVisits       FieldVisit[]
   fieldLegs         FieldLeg[]
   fieldConveyances  FieldConveyance[]
+  routePoints       RoutePoint[]
+  routeSignals      RouteSignal[]
+  routeDays         RouteDay[]
   billingPlan       BillingPlan?          @relation(fields: [billingPlanId], references: [id])
 
   @@map("tenants")
@@ -260,6 +263,10 @@ model TenantMembership {
   /// company's field visit rules). Chosen once by the person; an admin
   /// may change it (FIELD-VISITS-MODULE.md §7).
   fieldVehicleKey String?
+  /// Route tracking (ROUTE-TRACKING.md): the company has switched it on for
+  /// this person. Recording still needs the company switch in the field
+  /// visit rules and the person's own `work_route` consent.
+  routeTracking Boolean @default(false)
   /// Profile photo in the private company-media bucket (ID card, directory).
   photoPath    String?
   /// Optional, for the ID card: A+, O-, …
@@ -455,6 +462,9 @@ model AttendanceRecord {
 
   punches    AttendancePunch[]
   fieldTrips FieldTrip[]
+  routePoints  RoutePoint[]
+  routeSignals RouteSignal[]
+  routeDay     RouteDay?
 
   @@unique([tenantId, membershipId, workDate])
   @@index([tenantId, workDate])
@@ -1694,6 +1704,108 @@ model ExpenseCounter {
   next     Int    @default(1)
 
   @@map("expense_counters")
+}
+
+// ---------------------------------------------------------------- route tracking
+//
+// ROUTE-TRACKING.md. Only for people the company has switched on, only
+// while their working day is open (check-in to check-out), and only with
+// their own consent (employee notice v4, purpose `work_route`). Raw points
+// are deleted after 60 days; the day's summary in route_days is kept.
+
+/// What the phone reported about its own recording.
+enum RouteSignalKind {
+  STARTED
+  STOPPED
+  /// The app found recording dead during an open day and restarted it.
+  RESUMED
+  /// Location permission refused or taken away.
+  PERMISSION_DENIED
+  /// "Allow all the time" refused: nothing can be recorded in the background.
+  BACKGROUND_DENIED
+  /// Location services switched off on the phone.
+  LOCATION_OFF
+  BATTERY_SAVER
+  /// Enrolled, but the person has not agreed to route sharing.
+  CONSENT_MISSING
+}
+
+/// One fix from the phone, inside an open working day.
+model RoutePoint {
+  id           BigInt   @id @default(autoincrement())
+  tenantId     String   @db.Uuid
+  membershipId String   @db.Uuid
+  recordId     String   @db.Uuid
+  /// The phone's own time of the fix.
+  at           DateTime
+  receivedAt   DateTime @default(now())
+  lat          Float
+  lng          Float
+  accuracyM    Float?
+  speedMps     Float?
+  /// The phone said the position came from a mock-location app.
+  isMocked     Boolean  @default(false)
+  batteryPct   Int?
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id])
+  record AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  /// A batch sent twice is stored once.
+  @@unique([membershipId, at])
+  @@index([tenantId, recordId, at])
+  @@index([tenantId, at])
+  @@map("route_points")
+}
+
+model RouteSignal {
+  id           String          @id @default(uuid()) @db.Uuid
+  tenantId     String          @db.Uuid
+  membershipId String          @db.Uuid
+  /// The working day it happened in, if one was open.
+  recordId     String?         @db.Uuid
+  at           DateTime
+  kind         RouteSignalKind
+  detail       String?
+  receivedAt   DateTime        @default(now())
+
+  tenant Tenant            @relation(fields: [tenantId], references: [id])
+  record AttendanceRecord? @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  @@unique([membershipId, at, kind])
+  @@index([tenantId, recordId, at])
+  @@map("route_signals")
+}
+
+/// One working day's route at a glance: where the person was last seen,
+/// and the analysed summary. Rewritten on every upload; outlives the points.
+model RouteDay {
+  recordId       String    @id @db.Uuid
+  tenantId       String    @db.Uuid
+  membershipId   String    @db.Uuid
+  workDate       DateTime  @db.Date
+  firstAt        DateTime?
+  lastAt         DateTime?
+  lastLat        Float?
+  lastLng        Float?
+  lastAccuracyM  Float?
+  lastBatteryPct Int?
+  pointCount     Int       @default(0)
+  distanceM      Int       @default(0)
+  movingSeconds  Int       @default(0)
+  stoppedSeconds Int       @default(0)
+  gapSeconds     Int       @default(0)
+  flagCount      Int       @default(0)
+  /// Stops, moves, gaps and flags without the raw path (lib/route/analyse.ts).
+  summary        Json?
+  summarisedAt   DateTime?
+  updatedAt      DateTime  @updatedAt
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id])
+  record AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, workDate])
+  @@index([tenantId, membershipId, workDate])
+  @@map("route_days")
 }
 
 // ---------------------------------------------------------------- field visits

@@ -133,9 +133,10 @@ export default function ProductPage() {
             Evidence, not surveillance
           </h2>
           <p className="mt-4 max-w-[72ch] text-body-lg text-text-secondary">
-            Location is captured at check-in and check-out — not
-            continuously. Employees see exactly what was recorded about them,
-            in the same words their manager sees. Working outside a branch is
+            Location is captured at check-in and check-out. Where you track
+            field staff&apos;s routes, it&apos;s only from check-in to check-out,
+            only with their agreement, and they see their own route exactly as
+            their manager does. Working outside a branch is
             a normal event to confirm, not a fault to catch.
           </p>
         </div>

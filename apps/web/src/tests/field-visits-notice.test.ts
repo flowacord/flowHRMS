@@ -9,17 +9,37 @@ describe("notices that mention field visits", () => {
     expect(e).toContain("when you tap Going out, Reached");
     expect(e).toContain("Field visits, if your company uses them");
     expect(e).toContain("recorded without location, so their travel distance");
-    expect(CURRENT_DOCUMENTS.employee.purposes.map((p) => p.key)).toEqual(["work_records", "checkin_location", "visit_location"]);
+    expect(CURRENT_DOCUMENTS.employee.purposes.map((p) => p.key)).toEqual([
+      "work_records",
+      "checkin_location",
+      "visit_location",
+      "work_route",
+    ]);
     expect(canonicalBody(CURRENT_DOCUMENTS.customer_terms)).toContain("at each field-visit tap");
     expect(canonicalBody(CURRENT_DOCUMENTS.terms)).toContain("at field-visit taps where a company uses");
     const p = canonicalBody(CURRENT_DOCUMENTS.privacy);
-    expect(p).toContain("field-visit taps where their company uses field visits), field visits,");
-    expect(p).toContain("between taps, or in the background");
+    expect(p).toContain("field-visit taps where their company uses field visits), the route during working hours");
+    expect(p).toContain("about once a minute from check-in to check-out");
   });
 
   it("keep the visit location consent optional", () => {
     const visit = CURRENT_DOCUMENTS.employee.purposes.find((p) => p.key === "visit_location");
     expect(visit?.required).toBe(false);
-    expect(CURRENT_DOCUMENTS.employee.version).toBe(3);
+    expect(CURRENT_DOCUMENTS.employee.version).toBe(4);
+  });
+});
+
+// ROUTE-TRACKING.md §2: the route is a choice of its own, limited to the
+// working day, and refusing it never stops anyone checking in.
+describe("notices that mention route tracking", () => {
+  it("say when the route is recorded, how long it is kept, and what refusing means", () => {
+    const e = canonicalBody(CURRENT_DOCUMENTS.employee);
+    expect(e).toContain("from check-in to check-out");
+    expect(e).toContain("Never before check-in or after check-out");
+    expect(e).toContain("deleted after 60 days");
+    expect(e).toContain("never stops you checking in");
+    const route = CURRENT_DOCUMENTS.employee.purposes.find((p) => p.key === "work_route");
+    expect(route?.required).toBe(false);
+    expect(CURRENT_DOCUMENTS.privacy.version).toBe(4);
   });
 });

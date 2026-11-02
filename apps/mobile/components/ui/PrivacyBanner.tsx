@@ -12,11 +12,12 @@ interface PrivacyBannerProps {
 /**
  * Privacy & Respectful Design Banner
  * Core philosophy token in Stitch "Respectful Field Utility":
- * "Evidence, not surveillance: Location read at check-in & check-out only. Never tracked in the background."
+ * "Evidence, not surveillance": location at check-in and check-out; a route
+ * only with the person's agreement, from check-in to check-out.
  */
 export function PrivacyBanner({
   title = 'Evidence, not surveillance:',
-  description = 'Location read at check-in & check-out only. Never tracked in the background.',
+  description = 'Location read at check-in & check-out. A route only if you agree, and only during work.',
 }: PrivacyBannerProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);

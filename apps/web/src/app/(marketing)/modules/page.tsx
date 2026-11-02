@@ -118,7 +118,6 @@ export default function ModulesPage() {
         <ul className="mt-4 grid gap-2 text-body text-text-secondary md:grid-cols-2">
           {[
             "Biometric, face, QR or RFID attendance",
-            "Continuous or background location tracking",
             "Visitor register",
             "Bank transfer generation",
             "Accounting integrations (Tally, Busy, Zoho)",

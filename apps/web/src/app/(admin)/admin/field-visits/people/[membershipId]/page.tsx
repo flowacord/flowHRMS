@@ -19,6 +19,9 @@ import { dateKeyIn, firstName, mayDecideTrip, summariseDay } from "@/lib/field-v
 import { loadTeamContext, teamMember } from "@/lib/field-visits/team";
 import { claimableVehicles } from "@/lib/field-visits/policy";
 import { VehicleChooser } from "@/components/field-visits/VehicleChooser";
+import { DayRouteCard } from "@/components/route/DayRouteCard";
+import { LiveRefresh } from "@/components/route/LiveRefresh";
+import { loadDayRoute } from "@/lib/route/service";
 
 export const metadata: Metadata = { title: "Field visits" };
 
@@ -76,6 +79,8 @@ export default async function PersonFieldDayPage({
         ?.fieldVehicleKey ?? null
     : null;
   const roadPending = routesConfigured() && trips.some((t) => t.legs.some((l) => l?.status === "PENDING"));
+  const routeView = record ? await loadDayRoute(session, membershipId, workDate, now) : null;
+  const showRoute = Boolean(routeView?.recorded);
 
   return (
     <div className="flex flex-col gap-5">
@@ -110,9 +115,13 @@ export default async function PersonFieldDayPage({
         </div>
       </div>
 
+      {showRoute && routeView && (
+        <DayRouteCard view={routeView} timeZone={tz} personName={firstName(member.name)} visits={routeView.visits} />
+      )}
+
       {trips.length > 0 && <DayMetrics summary={summary} placesWord={context.policy.placeWord.plural} />}
 
-      {trips.length === 0 ? (
+      {trips.length === 0 && showRoute ? null : trips.length === 0 ? (
         <Card flush>
           <EmptyState
             title={date === today ? "No trips yet today." : "No trips that day."}
@@ -150,6 +159,7 @@ export default async function PersonFieldDayPage({
       )}
 
       {roadPending && <RefreshSoon />}
+      {showRoute && routeView?.checkOutAt === null && date === today && <LiveRefresh />}
     </div>
   );
 }

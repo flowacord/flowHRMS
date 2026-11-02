@@ -12,7 +12,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.flowhrms.app",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "FlowHRMS uses your location to verify attendance check-ins within designated branch geofences.",
+        "NSLocationWhenInUseUsageDescription": "FlowHRMS uses your location when you check in or out, to confirm you're at a permitted place of work.",
         "NSCameraUsageDescription": "FlowHRMS uses the camera to capture task completion proof and expense receipts.",
         "NSPhotoLibraryUsageDescription": "FlowHRMS needs access to photos to upload receipts and task documentation."
       }
@@ -37,8 +37,7 @@
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_MEDIA_VIDEO",
-        "android.permission.READ_MEDIA_AUDIO",
-        "android.permission.ACCESS_BACKGROUND_LOCATION"
+        "android.permission.READ_MEDIA_AUDIO"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -61,7 +60,12 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "FlowHRMS uses your location to verify attendance check-ins within designated branch geofences."
+          "locationWhenInUsePermission": "FlowHRMS uses your location when you check in or out, to confirm you're at a permitted place of work.",
+          "locationAlwaysAndWhenInUsePermission": "If your company tracks your route, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out.",
+          "locationAlwaysPermission": "If your company tracks your route, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "isIosBackgroundLocationEnabled": true
         }
       ],
       [

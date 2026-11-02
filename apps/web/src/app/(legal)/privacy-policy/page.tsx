@@ -71,7 +71,7 @@ export default function PrivacyPolicyPage() {
       <FactGrid
         facts={[
           { title: "No biometrics", body: "FlowHRMS does not collect fingerprints, face scans or any other biometric data." },
-          { title: "Location only when you tap", body: "Location is saved when you check in or out — never continuously, never in the background." },
+          { title: "Location on your terms", body: "Location is saved when you check in or out. A route is recorded only if your company switches it on for you and you agree — and only from check-in to check-out." },
           { title: "No ads, no selling", body: "We do not sell personal data or use it for advertising. The app has no advertising or analytics SDKs." },
           { title: "Your employer decides", body: "For work records, your employer controls the data; Flowacord runs the system for them." },
         ]}
@@ -219,11 +219,20 @@ export default function PrivacyPolicyPage() {
 
       <LegalSection id="location" title="9. Location">
         <List>
-          <li>The Android app asks for location only <strong className="text-text-primary">while you are using it</strong>. It never asks for background location.</li>
+          <li>The Android app asks for location <strong className="text-text-primary">while you are using it</strong>. It asks for location <strong className="text-text-primary">all the time</strong> only if your company has switched route tracking on for you, after showing you what is recorded and asking you to agree.</li>
           <li>When you open the Attendance screen, the app reads your location to show it before you check in. It is sent to FlowHRMS only when you tap Check in or Check out.</li>
-          <li>When you check in or out with your location, FlowHRMS saves the latitude, longitude and accuracy at that moment, and the distance from your workplace. It does not track you between check-in and check-out.</li>
+          <li>When you check in or out with your location, FlowHRMS saves the latitude, longitude and accuracy at that moment, and the distance from your workplace. It does not track you between check-in and check-out unless route tracking applies to you (below).</li>
           <li>An admin who checks someone in or out from their own phone sends the admin&rsquo;s location with that entry. An admin setting up a workplace can use their current location to fill in its coordinates.</li>
           <li>Where a company uses field visits, location is also saved at each visit tap — and you can refuse it; visits are then recorded without location.</li>
+          <li>
+            <strong className="text-text-primary">Route tracking.</strong> Where your company switches it on for you and you agree, the app records
+            your location about once a minute from check-in to check-out — even when the app is closed — with your battery
+            level and whether a fake-location app was used. Android shows a notification the whole time. It never records
+            before check-in or after check-out, and stops the moment you check out. You see your own route exactly as your
+            manager does. Route points are deleted after 60 days; the day&rsquo;s summary stays with your attendance. If you
+            refuse, you still check in as usual and your manager sees that your route isn&rsquo;t shared. You can change your
+            choice any time in Account → Privacy &amp; consent.
+          </li>
         </List>
         <p>
           You can turn location off in your phone&rsquo;s settings at any time. The app&rsquo;s

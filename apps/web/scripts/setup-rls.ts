@@ -104,6 +104,11 @@ const TENANT_TABLES = [
   "field_legs",
   // The evidence behind a travel allowance claim.
   "field_conveyances",
+  // Route tracking (ROUTE-TRACKING.md): where enrolled people were between
+  // check-in and check-out, what their phone reported, and each day's summary.
+  "route_points",
+  "route_signals",
+  "route_days",
   // Invitation sign-in set-ups that need following up: emails and sign-in ids.
   "identity_provisioning_operations",
   // Request counters for rate limiting (hashed keys only).

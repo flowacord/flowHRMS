@@ -1,0 +1,182 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Location from 'expo-location';
+import { BellRing, CalendarClock, Eye, MapPinned, Route, ShieldCheck, Trash2 } from 'lucide-react-native';
+import { getTheme } from '@/constants/Theme';
+import { useColorScheme } from '@/components/useColorScheme';
+import { Button } from '@/components/ui/Button';
+import { useToast } from '@/components/ui/Toast';
+import {
+  fetchRouteStatus,
+  permissionState,
+  setRouteConsent,
+  turnOnRouteSharing,
+  type PermissionState,
+  type RouteStatus,
+} from '@/lib/route-tracker';
+
+/**
+ * Route sharing — the disclosure shown before any system prompt (Google
+ * Play's "prominent disclosure" for background location; ROUTE-TRACKING.md
+ * §3). Says what is recorded, when, who sees it and for how long, then
+ * asks. Saying no never stops anyone checking in.
+ */
+export default function RouteConsentScreen() {
+  const t = getTheme(useColorScheme());
+  const router = useRouter();
+  const toast = useToast();
+  const [status, setStatus] = useState<RouteStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [need, setNeed] = useState<PermissionState | null>(null);
+
+  useEffect(() => {
+    fetchRouteStatus().then(setStatus);
+  }, []);
+
+  const finish = useCallback(async () => {
+    setBusy(true);
+    const state = await turnOnRouteSharing();
+    setBusy(false);
+    if (state.kind === 'recording') {
+      toast.success('Route sharing is on', 'Recorded until you check out.');
+      router.back();
+    } else if (state.kind === 'needs' && state.need !== 'consent') {
+      setNeed(state.need);
+    } else {
+      toast.info('Saved', 'Your route will be shared from your next check-in.');
+      router.back();
+    }
+  }, [router, toast]);
+
+  // Back from system settings: carry on if the missing permission is now there.
+  useEffect(() => {
+    if (!need) return;
+    const sub = AppState.addEventListener('change', async (s) => {
+      if (s === 'active' && (await permissionState()) === 'ready') {
+        setNeed(null);
+        finish();
+      }
+    });
+    return () => sub.remove();
+  }, [need, finish]);
+
+  async function agree() {
+    setBusy(true);
+    if (!status?.consented) {
+      const res = await setRouteConsent(true);
+      if (!res.ok) {
+        setBusy(false);
+        toast.error("Couldn't save your choice", res.message);
+        return;
+      }
+    }
+    await finish();
+  }
+
+  async function fix() {
+    if (need === 'services') {
+      try {
+        await Location.enableNetworkProviderAsync();
+      } catch {}
+      if ((await permissionState()) === 'ready') return finish();
+    }
+    Linking.openSettings();
+  }
+
+  const points = [
+    { icon: CalendarClock, title: 'Only during work', body: 'From the moment you check in until you check out. Never before, never after, never on days off.' },
+    { icon: MapPinned, title: 'What is recorded', body: 'Your location about once a minute, your battery level, and whether location was switched off or a fake-location app was used.' },
+    { icon: BellRing, title: 'Always visible', body: 'A notification stays on your phone the whole time it records, and it stops by itself when you check out.' },
+    { icon: Eye, title: 'Who sees it', body: 'Your reporting manager, your department head and company admins. You see your own route exactly as they do.' },
+    { icon: Trash2, title: 'How long', body: 'Route points are deleted after 60 days. The day’s summary — distance, stops, times — stays with your attendance.' },
+    { icon: ShieldCheck, title: 'Your choice', body: 'Saying no never stops you checking in. Your manager will see that your route isn’t shared. Change it any time in Privacy & consent.' },
+  ];
+
+  const needText: Record<PermissionState, { title: string; body: string; button: string }> = {
+    foreground: {
+      title: 'Location is blocked for FlowHRMS',
+      body: 'Open Settings → Permissions → Location and choose “Allow all the time”.',
+      button: 'Open settings',
+    },
+    background: {
+      title: 'One more step: “Allow all the time”',
+      body: 'Android needs this so your route keeps recording while the app is closed. Open Settings → Permissions → Location and choose “Allow all the time”.',
+      button: 'Open settings',
+    },
+    services: {
+      title: 'Your phone’s location is off',
+      body: 'Turn on location (GPS) so your route can be recorded.',
+      button: 'Turn on location',
+    },
+    ready: { title: '', body: '', button: '' },
+  };
+
+  return (
+    <SafeAreaView style={[styles.screen, { backgroundColor: t.colors.surfaceCanvasWarm }]} edges={['top', 'left', 'right', 'bottom']}>
+      <ScrollView contentContainerStyle={styles.content}>
+        <View style={[styles.hero, { backgroundColor: t.colors.brandPrimarySubtle }]}>
+          <Route size={30} color={t.colors.brandPrimary} />
+        </View>
+        <Text style={[styles.title, { color: t.colors.textPrimary }]}>Share your work route</Text>
+        <Text style={[styles.lede, { color: t.colors.textSecondary }]}>
+          Your company records the route of its field team during working hours, so travel and visits are counted fairly.
+          FlowHRMS collects your location in the background — even when the app is closed — only between check-in and
+          check-out.
+        </Text>
+
+        <View style={[styles.card, { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderSubtle }]}>
+          {points.map((p, i) => (
+            <View key={p.title} style={[styles.point, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: t.colors.borderDefault }]}>
+              <View style={[styles.pointIcon, { backgroundColor: t.colors.surfaceSunken }]}>
+                <p.icon size={18} color={t.colors.brandPrimary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.pointTitle, { color: t.colors.textPrimary }]}>{p.title}</Text>
+                <Text style={[styles.pointBody, { color: t.colors.textSecondary }]}>{p.body}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+
+        {need && need !== 'ready' && (
+          <View style={[styles.need, { backgroundColor: t.colors.status.warning.bg, borderColor: t.colors.status.warning.border }]}>
+            <Text style={[styles.pointTitle, { color: t.colors.status.warning.text }]}>{needText[need].title}</Text>
+            <Text style={[styles.pointBody, { color: t.colors.textPrimary }]}>{needText[need].body}</Text>
+          </View>
+        )}
+      </ScrollView>
+
+      <View style={[styles.actions, { backgroundColor: t.colors.surfaceDefault, borderTopColor: t.colors.borderSubtle }]}>
+        {need && need !== 'ready' ? (
+          <Button size="lg" onPress={fix} loading={busy}>
+            {needText[need].button}
+          </Button>
+        ) : (
+          <Button size="lg" onPress={agree} loading={busy}>
+            {status?.consented ? 'Turn on route sharing' : 'Agree and turn on'}
+          </Button>
+        )}
+        <Button size="lg" variant="tertiary" onPress={() => router.back()} disabled={busy}>
+          Not now
+        </Button>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  content: { padding: 20, paddingBottom: 32, gap: 14 },
+  hero: { width: 64, height: 64, borderRadius: 20, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
+  title: { fontSize: 26, fontWeight: '800', letterSpacing: -0.4 },
+  lede: { fontSize: 15, lineHeight: 22 },
+  card: { borderRadius: 16, borderWidth: 1, paddingHorizontal: 16 },
+  point: { flexDirection: 'row', gap: 12, paddingVertical: 14 },
+  pointIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  pointTitle: { fontSize: 15, fontWeight: '700' },
+  pointBody: { fontSize: 14, lineHeight: 20, marginTop: 2 },
+  need: { borderRadius: 14, borderWidth: 1, padding: 14, gap: 4 },
+  actions: { padding: 16, gap: 8, borderTopWidth: 1 },
+});

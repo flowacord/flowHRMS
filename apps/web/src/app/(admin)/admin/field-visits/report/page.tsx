@@ -81,7 +81,7 @@ export default async function FieldVisitsReportPage({
         </div>
       </div>
 
-      <FieldVisitsTabs current="report" places={scope.everyone} />
+      <FieldVisitsTabs current="report" places={scope.everyone} routes={policy.routeTracking || scope.everyone} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-secondary text-text-secondary">

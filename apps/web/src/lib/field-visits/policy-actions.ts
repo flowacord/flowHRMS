@@ -60,6 +60,7 @@ const policySchema = z.object({
       }),
     )
     .max(MAX_VEHICLES),
+  routeTracking: z.boolean().optional(),
 });
 
 function firstProblem(error: z.ZodError): string {
@@ -119,6 +120,7 @@ export async function publishFieldVisitsPolicyAction(
           photo: previous.photo,
           goingOutApproval: previous.goingOutApproval,
           recorders: previous.recorders?.mode,
+          routeTracking: previous.routeTracking ?? false,
         }
       : undefined,
     after: {
@@ -132,6 +134,7 @@ export async function publishFieldVisitsPolicyAction(
       recorders: normalized.recorders.mode,
       departments: normalized.recorders.departmentIds.length,
       claimableVehicles: claimableVehicles(normalized).length,
+      routeTracking: normalized.routeTracking,
     },
   });
 

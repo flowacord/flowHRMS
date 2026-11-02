@@ -103,3 +103,12 @@ The Expenses module’s detailed rules are EXPENSES-MODULE.md (v1.2; approved 4 
 # Amendment 4 — Field visits
 
 The Field Visits module's detailed rules are FIELD-VISITS-MODULE.md (v1.0; approved from UI mockups 29 September 2026, Phase 1 built the same day). It is an optional module that requires Attendance: a trip happens inside an open working day. It records location only at four taps (Going out, Reached, End visit, Back at office) — never continuously and never between taps — so the exclusion of continuous location tracking above stands. It adds one sensitive permission to USER-ROLES.md, `fieldvisits.view` (see everyone's trips and visits; default Owner, Super Admin, Admin); reporting managers see their direct reports and department heads their department without it. Owners never record visits. Going out raises an approval tile (ActionRequest kind `FIELD_TRIP`) for the reporting manager without stopping the trip; the other taps send information notices. Road distance between tapped spots feeds a monthly travel allowance claim in Expenses: an ordinary expense claim in the fixed category "Travel allowance" (never a receipt, one per person per month), approved and settled through Expenses, with the kilometres' evidence fixed beside it. It needs Expenses switched on with its rules published; Field visits itself does not depend on Expenses. As with every optional module, Field visits is enabled for a company by the FlowHRMS platform contact; the company's admin then publishes the field visit rules, and nothing can be recorded before that.
+
+# Amendment 5 — Route tracking (Field visits)
+
+Approved by the owner on 2 November 2026. The detailed rules are ROUTE-TRACKING.md. This amends "Excluded from V1" and Amendment 4: continuous location tracking is no longer excluded. It is now an opt-in part of Field visits, under three conditions:
+- the company switches it on in the field visit rules (off by default);
+- the company switches it on for each person;
+- that person agrees through the employee notice v4 optional purpose `work_route`.
+
+It records only from check-in to check-out, with a visible notification on the phone, and raw points are kept for 60 days. Refusing never blocks check-in; the manager sees that the route wasn't shared. It adds no permission: the audience is that of field visits. Every opening of someone else's route is audited (`route.viewed`), as is every per-person switch (`route.tracking_switched`). "GPS Tracking" (the separate planned module) is unchanged.

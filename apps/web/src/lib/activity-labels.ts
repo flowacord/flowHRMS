@@ -101,6 +101,8 @@ const LABELS: Record<string, string> = {
   "reward.redemption_cancelled": "Reward redemption cancelled",
   "reward.retired": "Reward retired",
   "role.permissions_changed": "Access level permissions changed",
+  "route.tracking_switched": "Route tracking switched on or off for a person",
+  "route.viewed": "Someone's route opened",
   "settings.branch_created": "Work location added",
   "settings.branch_updated": "Work location changed",
   "settings.company_changed": "Company details changed",

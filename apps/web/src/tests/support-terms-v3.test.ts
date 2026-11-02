@@ -15,9 +15,11 @@ describe("the support-access wording (v3)", () => {
   it("makes v3 current for the three documents, and nothing else", () => {
     expect(CURRENT_DOCUMENTS.customer_terms.version).toBe(3);
     expect(CURRENT_DOCUMENTS.terms.version).toBe(3);
-    expect(CURRENT_DOCUMENTS.privacy.version).toBe(3);
+    // Route tracking (2 Nov 2026) made privacy and the employee notice v4;
+    // the privacy v4 is built on v3, so the support sentence carries forward.
+    expect(CURRENT_DOCUMENTS.privacy.version).toBe(4);
     expect(CURRENT_DOCUMENTS.account_holder.version).toBe(1);
-    expect(CURRENT_DOCUMENTS.employee.version).toBe(3);
+    expect(CURRENT_DOCUMENTS.employee.version).toBe(4);
   });
 
   it("says it once in each, in the section about how Flowacord handles the data", () => {

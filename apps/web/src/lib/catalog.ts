@@ -130,7 +130,7 @@ export const MODULES = {
     key: "FIELD_VISITS",
     name: "Field visits",
     description:
-      "Going out, visits and the way back, recorded only at each tap — never continuous tracking. Road distance feeds travel claims.",
+      "Going out, visits and the way back, recorded at each tap; optional route tracking from check-in to check-out for the people you choose, with their agreement. Road distance feeds travel claims.",
     category: "OPTIONAL" as ModuleCategory,
     sortOrder: 160,
   },

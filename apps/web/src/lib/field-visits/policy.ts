@@ -73,6 +73,11 @@ export interface FieldVisitsPolicy {
   /** Owners never record, whatever this says (§5). */
   recorders: { mode: RecorderMode; departmentIds: string[] };
   vehicles: Vehicle[];
+  /**
+   * Route tracking (ROUTE-TRACKING.md): record the route of the people
+   * switched on, from check-in to check-out. Off unless the company turns it on.
+   */
+  routeTracking: boolean;
 }
 
 const DEFAULT_PURPOSE_NAMES = [
@@ -105,6 +110,7 @@ export const DEFAULT_FIELD_VISITS_POLICY: FieldVisitsPolicy = {
     { key: "two-wheeler", name: "Two-wheeler", ratePerKm: null, isActive: true, sortOrder: 10 },
     { key: "four-wheeler", name: "Four-wheeler", ratePerKm: null, isActive: true, sortOrder: 20 },
   ],
+  routeTracking: false,
 };
 
 /** Keys are slugs of the name; stable once published. */
@@ -232,6 +238,7 @@ export function normalizeFieldVisitsPolicy(input: unknown): FieldVisitsPolicy {
     managerUpdates: bool(raw.managerUpdates, DEFAULT_FIELD_VISITS_POLICY.managerUpdates),
     recorders: { mode, departmentIds: mode === "DEPARTMENTS" ? departmentIds : [] },
     vehicles: Array.isArray(raw.vehicles) ? vehicles : DEFAULT_FIELD_VISITS_POLICY.vehicles,
+    routeTracking: bool(raw.routeTracking, DEFAULT_FIELD_VISITS_POLICY.routeTracking),
   };
 }
 
