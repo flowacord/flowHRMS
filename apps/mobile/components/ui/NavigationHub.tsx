@@ -31,12 +31,15 @@ import {
   Sparkles,
   UserCheck,
   Trash2,
+  MapPinned,
+  Route,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth-context';
+import { useRouteTracking } from '@/lib/route-context';
 
 interface NavigationHubProps {
   userName?: string;
@@ -77,6 +80,7 @@ export function NavigationHub({
   const t = getTheme(colorScheme);
   const router = useRouter();
   const { user } = useAuth();
+  const { canViewTeam, enrolled } = useRouteTracking();
   const activePhotoUrl = photoUrl || user?.photoUrl;
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -392,7 +396,19 @@ export function NavigationHub({
     },
   ];
 
-  const sections = isAdmin ? adminSections : employeeSections;
+  // Route tracking (ROUTE-TRACKING.md §6): shown only to people it applies to.
+  const routeItems: MenuItem[] = [
+    ...(canViewTeam
+      ? [{ title: 'Team routes', subtitle: 'Where your field team is, and each day’s route', icon: MapPinned, route: '/team-routes' }]
+      : []),
+    ...(enrolled
+      ? [{ title: 'My route', subtitle: 'Your route today, exactly as your manager sees it', icon: Route, route: '/route-day' }]
+      : []),
+  ];
+  const sections = [
+    ...(routeItems.length ? [{ title: 'Field team', items: routeItems }] : []),
+    ...(isAdmin ? adminSections : employeeSections),
+  ];
 
   // Filter items if user is searching
   const filteredSections = useMemo(() => {

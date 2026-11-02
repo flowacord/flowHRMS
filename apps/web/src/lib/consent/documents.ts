@@ -635,13 +635,96 @@ const PRIVACY_V3: ConsentDocument = amendParagraph(
   `to support customers, and to meet legal obligations. ${SUPPORT_SENTENCES.privacy}`,
 );
 
+/**
+ * Version 4 (2 Nov 2026): route tracking (ROUTE-TRACKING.md), for people
+ * whose company switches it on for them. Only from check-in to check-out,
+ * with a notification on the phone throughout, and a consent of its own
+ * that may be refused: the day is then recorded without a route, and the
+ * manager is told the route wasn't shared.
+ */
+const EMPLOYEE_V4: ConsentDocument = {
+  ...EMPLOYEE_V3,
+  version: 4,
+  sections: EMPLOYEE_V3.sections.map((section) => {
+    if (section.heading === "The personal data recorded and why" && section.rows) {
+      return {
+        ...section,
+        rows: section.rows.flatMap(([what, why]): Array<[string, string]> =>
+          what.startsWith("Your location")
+            ? [
+                [
+                  "Your location — at the moment you check in and check out and, if your company uses field visits, when you tap Going out, Reached, End visit or Back at office",
+                  "To confirm you were at a permitted place of work, and to record where you went on a field visit and the road distance travelled, for travel allowance.",
+                ],
+                [
+                  "Your route during working hours — only if your company switches route tracking on for you and you agree: your location about once a minute from check-in to check-out, with your phone's battery level, whether location was switched off, and whether a fake-location app was used. Never before check-in or after check-out",
+                  "So your manager can see where you travelled during the working day and how far, and to check travel claims. Your phone shows a notification the whole time it is recorded, and you can see your own route exactly as your manager sees it. The route points are deleted after 60 days; the day's summary (distance, stops and times) is kept with your attendance.",
+                ],
+              ]
+            : [[what, why]],
+        ),
+      };
+    }
+    if (section.heading === "Your rights" && section.paragraphs) {
+      return {
+        ...section,
+        paragraphs: section.paragraphs.map((p) =>
+          p.replace(
+            "and your field visits are recorded without location, so their travel distance can't be worked out.",
+            "and your field visits are recorded without location, so their travel distance can't be worked out. Refusing or withdrawing consent for route tracking never stops you checking in: your day is recorded without a route, and your manager sees that the route wasn't shared.",
+          ),
+        ),
+      };
+    }
+    return section;
+  }),
+  purposes: [
+    ...EMPLOYEE_V3.purposes,
+    {
+      key: "work_route",
+      label:
+        "If my company switches route tracking on for me, I consent to my route being recorded from check-in to check-out — never before or after.",
+      required: false,
+    },
+  ],
+};
+
+/** Version 4 (2 Nov 2026): route tracking, where a company switches it on. */
+const PRIVACY_V4: ConsentDocument = {
+  ...PRIVACY_V3,
+  version: 4,
+  sections: PRIVACY_V3.sections.map((section) => {
+    if (section.heading === "2. What we collect" && section.items) {
+      return {
+        ...section,
+        items: section.items.map((item) =>
+          item.replace(
+            "(and at field-visit taps where their company uses field visits), field visits,",
+            "(and at field-visit taps where their company uses field visits), the route during working hours where their company switches route tracking on and they agree, field visits,",
+          ),
+        ),
+      };
+    }
+    if (section.heading === "4. Location") {
+      return {
+        ...section,
+        paragraphs: [
+          "FlowHRMS captures an employee's location at the moment they check in or check out, to confirm a permitted place of work, and — where their company uses field visits — at the moment they tap Going out, Reached, End visit or Back at office, to record where they went and the road distance travelled. Employees may refuse location at visit taps; their visits are then recorded without it.",
+          "Where a company switches route tracking on for an employee, and the employee agrees, the FlowHRMS app records their location about once a minute from check-in to check-out, including when the app is closed, with a notification shown on the phone throughout. It never records before check-in or after check-out. The employee can see their own route exactly as their manager does. Route points are deleted after 60 days; the day's summary is kept with the attendance record. An employee who refuses is never stopped from checking in; their manager is told the route wasn't shared.",
+        ],
+      };
+    }
+    return section;
+  }),
+};
+
 /** The current version of every document. Append new versions; never edit. */
 export const CURRENT_DOCUMENTS: Record<DocumentKey, ConsentDocument> = {
   account_holder: ACCOUNT_HOLDER_V1,
   customer_terms: CUSTOMER_TERMS_V3,
-  employee: EMPLOYEE_V3,
+  employee: EMPLOYEE_V4,
   terms: TERMS_V3,
-  privacy: PRIVACY_V3,
+  privacy: PRIVACY_V4,
 };
 
 /**

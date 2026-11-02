@@ -28,6 +28,7 @@ import { useToast } from '@/components/ui/Toast';
 import { attendanceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition, AccuratePosition } from '@/lib/location';
+import { useRouteTracking } from '@/lib/route-context';
 
 interface PunchItem {
   id: string;
@@ -106,6 +107,7 @@ export default function AttendanceScreen() {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
   const toast = useToast();
+  const route = useRouteTracking();
   const { user, isAdmin } = useAuth();
 
   // Tab mode: "my_punch" for employee clocking; "team" for manager roster
@@ -211,6 +213,8 @@ export default function AttendanceScreen() {
           res.message || (action === 'check-in' ? 'Attendance recorded successfully.' : 'Day shift attendance concluded.')
         );
         await loadAttendance();
+        if (action === 'check-in') await route.afterCheckIn();
+        else await route.afterCheckOut();
       } else {
         toast.error('Punch Failed', res.error || 'Could not record your attendance. Please try again.');
       }

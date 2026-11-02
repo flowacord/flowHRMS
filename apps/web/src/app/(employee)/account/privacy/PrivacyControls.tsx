@@ -17,6 +17,7 @@ import {
   withdrawAllConsentAction,
 } from "@/lib/consent/actions";
 import { SELF_SERVICE_REQUEST_TYPES } from "@/lib/consent/requests";
+import { setWorkRouteConsentAction } from "@/lib/route/actions";
 
 /**
  * The interactive parts of Privacy & consent. Withdrawing is one button and
@@ -26,17 +27,21 @@ export function PrivacyControls({
   isOwner,
   productUpdates,
   visitLocation = null,
+  workRoute = null,
 }: {
   isOwner: boolean;
   productUpdates: boolean;
   /** Employees on the current notice: location at field-visit taps; null when not applicable. */
   visitLocation?: boolean | null;
+  /** Employees on the current notice: route tracking when the company switches it on; null when not applicable. */
+  workRoute?: boolean | null;
 }) {
   const router = useRouter();
   const { show } = useToast();
   const [pending, startTransition] = useTransition();
   const [updates, setUpdates] = useState(productUpdates);
   const [visits, setVisits] = useState(visitLocation ?? false);
+  const [route, setRoute] = useState(workRoute ?? false);
   const [type, setType] = useState<string>(SELF_SERVICE_REQUEST_TYPES[0].value);
   const [details, setDetails] = useState("");
   const [requestError, setRequestError] = useState<string | null>(null);
@@ -73,29 +78,55 @@ export function PrivacyControls({
         </Card>
       )}
 
-      {!isOwner && visitLocation !== null && (
+      {!isOwner && (visitLocation !== null || workRoute !== null) && (
         <Card>
           <CardHeader title="Optional choices" />
-          <Checkbox
-            label="Save my location when I tap Going out, Reached, End visit or Back at office"
-            helper="Only if your company uses field visits, and never between taps. Without it your visits are recorded without location, so travel distance can't be worked out."
-            checked={visits}
-            disabled={pending}
-            onChange={(e) => {
-              const next = e.target.checked;
-              setVisits(next);
-              startTransition(async () => {
-                const result = await setVisitLocationConsentAction({ granted: next });
-                if (result.ok) {
-                  show({ variant: "success", message: result.message });
-                  router.refresh();
-                } else {
-                  setVisits(!next);
-                  show({ variant: "error", message: result.error });
-                }
-              });
-            }}
-          />
+          <div className="flex flex-col gap-3">
+            {visitLocation !== null && (
+              <Checkbox
+                label="Save my location when I tap Going out, Reached, End visit or Back at office"
+                helper="Only if your company uses field visits, and never between taps. Without it your visits are recorded without location, so travel distance can't be worked out."
+                checked={visits}
+                disabled={pending}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setVisits(next);
+                  startTransition(async () => {
+                    const result = await setVisitLocationConsentAction({ granted: next });
+                    if (result.ok) {
+                      show({ variant: "success", message: result.message });
+                      router.refresh();
+                    } else {
+                      setVisits(!next);
+                      show({ variant: "error", message: result.error });
+                    }
+                  });
+                }}
+              />
+            )}
+            {workRoute !== null && (
+              <Checkbox
+                label="Share my route from check-in to check-out, if my company switches route tracking on for me"
+                helper="Never before check-in or after check-out, and your phone shows a notification while it's recorded. You see your own route exactly as your manager does. Without it you still check in as usual; your manager sees that your route isn't shared."
+                checked={route}
+                disabled={pending}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setRoute(next);
+                  startTransition(async () => {
+                    const result = await setWorkRouteConsentAction({ granted: next });
+                    if (result.ok) {
+                      show({ variant: "success", message: result.message });
+                      router.refresh();
+                    } else {
+                      setRoute(!next);
+                      show({ variant: "error", message: result.error });
+                    }
+                  });
+                }}
+              />
+            )}
+          </div>
         </Card>
       )}
 

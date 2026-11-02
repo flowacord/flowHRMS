@@ -35,6 +35,8 @@ import { attendanceService, dashboardService, leaveService, subscriptionService,
 import { PlanBanner } from '@/components/ui/PlanBanner';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition } from '@/lib/location';
+import { useRouteTracking } from '@/lib/route-context';
+import { RouteStatusPill } from '@/components/route/RouteStatusPill';
 
 /**
  * Revamped Role-Resolved Home Screen (Screen 4A & 4B)
@@ -49,6 +51,7 @@ export default function RoleResolvedDashboardScreen() {
   const t = getTheme(colorScheme);
   const router = useRouter();
   const toast = useToast();
+  const route = useRouteTracking();
   const { user, isAdmin } = useAuth();
 
   // On Android, pressing back from the dashboard exits the app instead of popping back to login or splash
@@ -161,6 +164,7 @@ export default function RoleResolvedDashboardScreen() {
             if (res.ok) {
               setIsCheckedIn(false);
               toast.info(res.message || 'Checked Out successfully. Shift ended.');
+              await route.afterCheckOut();
               await loadDashboardData();
             } else {
               toast.error(res.error || 'Failed to register check-out.');
@@ -178,6 +182,8 @@ export default function RoleResolvedDashboardScreen() {
       setIsCheckedIn(true);
       toast.success(res.message || 'Checked In successfully.');
       await loadDashboardData();
+      // Route tracking, when the company asks for it: start, or explain first.
+      await route.afterCheckIn();
     } else {
       toast.error(res.error || 'Failed to punch in.');
     }
@@ -655,6 +661,7 @@ export default function RoleResolvedDashboardScreen() {
               onCheckIn={handleCheckIn}
               onLogFieldVisit={() => router.push('/(tabs)/tasks')}
             />
+            <RouteStatusPill />
 
             {/* 2. Employee Essential Quick Actions (4-item breathable grid) */}
             <View>

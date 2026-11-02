@@ -73,7 +73,7 @@ export default async function FieldVisitsTodayPage({
         )}
       </div>
 
-      <FieldVisitsTabs current="today" places={scope.everyone} />
+      <FieldVisitsTabs current="today" places={scope.everyone} routes={policy.routeTracking || scope.everyone} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Metric label="Out now" value={String(outNow)} />

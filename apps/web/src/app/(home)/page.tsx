@@ -148,8 +148,8 @@ export default async function LandingPage() {
               Evidence, not surveillance
             </h2>
             <p className="m-section-lede text-[color:var(--m-on-navy-2)]">
-              Location is captured at check-in and check-out—not continuously. Your team sees
-              exactly what you see.
+              Location is captured at check-in and check-out. Route tracking for field staff is
+              opt-in, limited to working hours, and your team sees exactly what you see.
             </p>
           </Reveal>
           <Reveal delay={120}>

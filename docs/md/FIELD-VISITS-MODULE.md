@@ -6,7 +6,7 @@ Version: 1.4 | Date: 29 September 2026 | Status: approved by the owner from UI m
 
 Companies want to know where their people go during the working day: sales calls, collections, deliveries, events, meetings, banks, government offices and suppliers. Owners in particular want to see when department heads leave the office and when they come back. They also want to pay travel allowance on real distances.
 
-All of this is done without continuous tracking. MODULES.md lists continuous location tracking as excluded, and the employee notice promises it never happens.
+The taps themselves are done without continuous tracking. Since 2 November 2026 a company may also record the route between check-in and check-out for the people it chooses, with their agreement. That is a separate layer with its own rules: ROUTE-TRACKING.md (MODULES.md Amendment 5). Nothing below changes because of it.
 
 ## 2. Invariants
 

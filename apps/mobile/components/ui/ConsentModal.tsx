@@ -261,8 +261,9 @@ export function ConsentModal({
                     { color: t.colors.textSecondary },
                   ]}
                 >
-                  Location is read only when you tap check-in or check-out, and
-                  never in the background.
+                  Location is read when you tap check-in or check-out. Your route
+                  is recorded only if your company asks and you agree — and only
+                  from check-in to check-out.
                 </Text>
               </View>
             </View>

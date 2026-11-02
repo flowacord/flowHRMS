@@ -9,6 +9,10 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { FlowTheme, FlowThemeDark } from '@/constants/Theme';
 import { ToastProvider } from '@/components/ui/Toast';
 import { AuthProvider, useAuth } from '@/lib/auth-context';
+// Defines the background route task: it must exist before any screen,
+// because Android may start the app without one just to deliver locations.
+import '@/lib/route-tracker';
+import { RouteTrackingProvider } from '@/lib/route-context';
 
 export {
   // Catch any errors thrown by the Layout component.
@@ -108,6 +112,7 @@ function RootLayoutNav() {
         <StatusBar style={isDark ? 'light' : 'dark'} />
         <ToastProvider>
           <AuthNavigationGate>
+            <RouteTrackingProvider>
             <Stack initialRouteName="index">
               <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="splash" options={{ headerShown: false }} />
@@ -131,6 +136,9 @@ function RootLayoutNav() {
               <Stack.Screen name="consent" options={{ headerShown: false }} />
               <Stack.Screen name="help" options={{ headerShown: false }} />
               <Stack.Screen name="delete-account" options={{ headerShown: false }} />
+              <Stack.Screen name="route-day" options={{ headerShown: false }} />
+              <Stack.Screen name="team-routes" options={{ headerShown: false }} />
+              <Stack.Screen name="route-consent" options={{ headerShown: false, presentation: 'modal' }} />
               <Stack.Screen
                 name="modal"
                 options={{
@@ -139,6 +147,7 @@ function RootLayoutNav() {
                 }}
               />
             </Stack>
+            </RouteTrackingProvider>
           </AuthNavigationGate>
         </ToastProvider>
       </ThemeProvider>

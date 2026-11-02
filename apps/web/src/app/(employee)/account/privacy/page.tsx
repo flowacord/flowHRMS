@@ -63,6 +63,11 @@ export default async function PrivacyPage() {
       ? employeeStanding.status.choices.find((c) => c.key === "visit_location")
       : undefined;
   const visitLocation = visitChoice ? visitChoice.granted : null;
+  const routeChoice =
+    employeeStanding?.status.state === "current"
+      ? employeeStanding.status.choices.find((c) => c.key === "work_route")
+      : undefined;
+  const workRoute = routeChoice ? routeChoice.granted : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -108,7 +113,7 @@ export default async function PrivacyPage() {
         </ul>
       </Card>
 
-      <PrivacyControls isOwner={isOwner} productUpdates={productUpdates} visitLocation={visitLocation} />
+      <PrivacyControls isOwner={isOwner} productUpdates={productUpdates} visitLocation={visitLocation} workRoute={workRoute} />
 
       <Card>
         <CardHeader title="Your requests" />

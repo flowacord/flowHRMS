@@ -15,6 +15,8 @@ import { routesConfigured } from "@/lib/field-visits/routes";
 import { loadFieldVisitsPolicy } from "@/lib/field-visits/access";
 import { loadTrips } from "@/lib/field-visits/service";
 import { dateKeyIn, summariseDay } from "@/lib/field-visits/state";
+import { DayRouteCard } from "@/components/route/DayRouteCard";
+import { loadDayRoute } from "@/lib/route/service";
 
 export const metadata: Metadata = { title: "Field visits" };
 
@@ -59,6 +61,8 @@ export default async function MyFieldDayPage({
   const roadPending =
     routesConfigured() && trips.some((t) => t.legs.some((l) => l?.status === "PENDING"));
   const plural = published?.policy.placeWord.plural ?? "places";
+  // Your own route, exactly as your manager sees it (ROUTE-TRACKING.md §2).
+  const routeView = record ? await loadDayRoute(session, session.membership.id, workDate, now) : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -105,9 +109,13 @@ export default async function MyFieldDayPage({
         </p>
       )}
 
+      {routeView?.recorded && (
+        <DayRouteCard view={routeView} timeZone={tz} personName="You" visits={routeView.visits} self />
+      )}
+
       {trips.length > 0 && <DayMetrics summary={summary} placesWord={plural} />}
 
-      {trips.length === 0 ? (
+      {trips.length === 0 && routeView?.recorded ? null : trips.length === 0 ? (
         <Card flush>
           <EmptyState
             title={date === today ? "No trips yet today." : "No trips that day."}
