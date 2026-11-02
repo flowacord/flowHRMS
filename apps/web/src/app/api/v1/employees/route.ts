@@ -4,6 +4,7 @@ import { privilegeRank } from "@/lib/catalog";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { visibleIds } from "@/lib/authz/scope";
+import { workDateInTimezone } from "@/lib/attendance/policy";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { deliverInvite, type InviteDelivery } from "@/lib/invites/deliver";
 
@@ -53,18 +54,15 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: "asc" },
     });
 
-    // Fetch today's live attendance records
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    // Today's records: today on the company's clock, not the server's (UTC).
+    const tz = session.tenant.timezone;
+    const workDate = workDateInTimezone(new Date(), tz);
 
     const attendanceRecords = await db.attendanceRecord.findMany({
       where: {
         tenantId,
         membershipId: { in: memberships.map((m) => m.id) },
-        workDate: { gte: todayStart, lte: todayEnd },
+        workDate,
       },
     }).catch(() => []);
 
@@ -78,6 +76,7 @@ export async function GET(req: NextRequest) {
         hour: "2-digit",
         minute: "2-digit",
         hour12: true,
+        timeZone: tz,
       });
     };
 

@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { APP_TIME_ZONE, dayKey, todayKey } from '@/lib/time';
 import {
   ArrowLeft,
   Shield,
@@ -140,16 +141,13 @@ export default function ActivityLogScreen() {
       const date = new Date(isoStr);
       if (isNaN(date.getTime())) return isoStr;
 
-      const now = new Date();
-      const isToday =
-        date.getDate() === now.getDate() &&
-        date.getMonth() === now.getMonth() &&
-        date.getFullYear() === now.getFullYear();
+      const isToday = dayKey(date) === todayKey();
 
       const timeStr = date.toLocaleTimeString('en-US', {
         hour: 'numeric',
         minute: '2-digit',
         hour12: true,
+        timeZone: APP_TIME_ZONE,
       });
 
       if (isToday) {
@@ -160,6 +158,7 @@ export default function ActivityLogScreen() {
         day: '2-digit',
         month: 'short',
         year: 'numeric',
+        timeZone: APP_TIME_ZONE,
       });
       return `${dateStr}, ${timeStr}`;
     } catch {

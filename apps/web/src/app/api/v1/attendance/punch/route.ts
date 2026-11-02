@@ -5,13 +5,18 @@ import { recordAuditEvent } from "@/lib/audit";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { evaluateAccess } from "@/lib/authz/flags";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
+import { dateKey, offDayOn, personWeeklyOff } from "@/lib/attendance/calendar";
 import {
   formatClockTime as zonedClockTime,
   formatLongDate,
   isAutoCheckedOut,
   isVisitStale,
+  lateMinutes as minutesLate,
   MAX_OPEN_VISIT_HOURS,
+  minutesInTimezone,
+  workDateInTimezone,
 } from "@/lib/attendance/policy";
+import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
 
 export const dynamic = "force-dynamic";
 
@@ -34,14 +39,6 @@ function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: num
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
   return Math.round(R * c);
-}
-
-function formatClockTime(date: Date): string {
-  return date.toLocaleTimeString("en-IN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
 }
 
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
@@ -158,9 +155,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // The company's clock, never the server's (which runs on UTC): the day a
+    // punch belongs to, its lateness and every time in the reply are read
+    // in the tenant's timezone, exactly as the web does.
+    const timeZone = session.tenant.timezone;
+    const formatClockTime = (date: Date) => zonedClockTime(date, timeZone);
     const now = new Date();
-    const todayIso = now.toISOString().split("T")[0];
-    const workDate = new Date(`${todayIso}T00:00:00.000Z`);
+    const workDate = workDateInTimezone(now, timeZone);
 
     // A visit the company's auto check-out rule has already ended is closed
     // before anything below looks for an open one (lib/attendance/auto-checkout.ts).
@@ -250,12 +251,25 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-    const shiftStart = shift?.startMinutes ?? 540;
-    const shiftGrace = shift?.graceMinutes ?? 15;
+    // Late against the shift start on the company's clock; a weekly off or a
+    // holiday is never late (lib/attendance/policy.ts computeCheckInState).
     let lateMinutes = 0;
-    if (action === "check-in" && currentMinutes > shiftStart + shiftGrace) {
-      lateMinutes = Math.max(0, currentMinutes - shiftStart);
+    if (action === "check-in") {
+      const [calendar, weeklyOff] = await Promise.all([
+        loadWorkCalendar(tenantId),
+        db.tenantMembership.findUnique({
+          where: { id: membershipId },
+          select: { hasOwnWeeklyOff: true, weeklyOffDays: true },
+        }),
+      ]);
+      const offToday = offDayOn(dateKey(workDate), calendar, personWeeklyOff(calendar, weeklyOff));
+      lateMinutes = offToday
+        ? 0
+        : minutesLate(minutesInTimezone(now, timeZone), {
+            startMinutes: shift?.startMinutes ?? 540,
+            endMinutes: shift?.endMinutes ?? 1080,
+            graceMinutes: shift?.graceMinutes ?? 15,
+          });
     }
 
     // =========================================================================

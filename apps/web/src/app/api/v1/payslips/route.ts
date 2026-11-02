@@ -109,7 +109,7 @@ export async function GET(req: NextRequest) {
           netPayable: Number(line.net),
           status: line.run.status === "APPROVED" ? "APPROVED" : "CALCULATED",
           disbursedOn: line.run.approvedAt
-            ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
+            ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: auth.session.tenant.timezone })
             : "Pending Approval",
           pdfUrl: `/api/v1/payslips/download?id=${line.id}`,
           attendance: {
@@ -176,7 +176,7 @@ export async function GET(req: NextRequest) {
         netPayable: Number(line.net),
         status: "APPROVED",
         disbursedOn: line.run.approvedAt
-          ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
+          ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: auth.session.tenant.timezone })
           : "—",
         pdfUrl: `/api/v1/payslips/download?id=${line.id}`,
         attendance: {

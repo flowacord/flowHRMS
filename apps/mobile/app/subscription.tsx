@@ -16,6 +16,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useAuth } from '@/lib/auth-context';
 import { subscriptionService, type SubscriptionStatus } from '@/lib/api-service';
+import { APP_TIME_ZONE } from '@/lib/time';
 
 /**
  * Plan — the company's subscription, read from the server, never sold here.
@@ -30,7 +31,7 @@ import { subscriptionService, type SubscriptionStatus } from '@/lib/api-service'
 
 function formatDate(iso: string | null): string {
   if (!iso) return '—';
-  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso));
+  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: APP_TIME_ZONE }).format(new Date(iso));
 }
 
 function rupees(paise: number): string {

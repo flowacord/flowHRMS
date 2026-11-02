@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Prisma } from "@/generated/prisma/client";
 import { escapeCsvCell } from "@/lib/csv";
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { workDateInTimezone } from "@/lib/attendance/policy";
 
 export const dynamic = "force-dynamic";
 
@@ -29,10 +30,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Choose a payroll month (YYYY-MM)." }, { status: 400 });
     }
 
-    // Determine target month
-    const targetPeriod = periodParam
-      ? new Date(`${periodParam}-01T00:00:00.000Z`)
-      : new Date(`${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`);
+    // Determine target month — this month on the company's clock by default
+    const thisMonth = workDateInTimezone(new Date(), auth.session.tenant.timezone).toISOString().slice(0, 7);
+    const targetPeriod = new Date(`${periodParam ?? thisMonth}-01T00:00:00.000Z`);
 
     const monthLabel = targetPeriod.toLocaleDateString("en-IN", {
       month: "short",

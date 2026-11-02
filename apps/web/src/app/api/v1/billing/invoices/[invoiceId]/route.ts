@@ -121,7 +121,7 @@ export async function GET(
         <div class="inv-badge">
           <h2>TAX INVOICE</h2>
           <p class="sub">#${escapeHtml(invoiceNumber)}</p>
-          <p class="sub">Date: ${escapeHtml(inv.issuedAt ? new Date(inv.issuedAt).toLocaleDateString("en-IN") : "")}</p>
+          <p class="sub">Date: ${escapeHtml(inv.issuedAt ? new Date(inv.issuedAt).toLocaleDateString("en-IN", { timeZone: auth.session.tenant.timezone }) : "")}</p>
         </div>
       </div>
 

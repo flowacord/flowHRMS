@@ -53,6 +53,7 @@ import { useAuth } from '@/lib/auth-context';
 import { uploadToCloudinary } from '@/lib/cloudinary-service';
 import { proofNote as proofNoteSchema, taskDetailsSchema } from '@flowhrms/validation';
 import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
+import { todayKey } from '@/lib/time';
 
 export interface TaskItem {
   id: string;
@@ -98,10 +99,9 @@ function dueLabel(dueDate: string | undefined, done: boolean): { text: string; o
   if (!dueDate) return null;
   const [y, m, d] = dueDate.slice(0, 10).split('-').map(Number);
   if (!y || !m || !d) return { text: dueDate, overdue: false };
-  const now = new Date();
-  const day = `${d} ${MONTHS[m - 1]}${y !== now.getFullYear() ? ` ${y}` : ''}`;
-  const today = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate();
-  const overdue = !done && y * 10000 + m * 100 + d < today;
+  const today = todayKey();
+  const day = `${d} ${MONTHS[m - 1]}${y !== Number(today.slice(0, 4)) ? ` ${y}` : ''}`;
+  const overdue = !done && dueDate.slice(0, 10) < today;
   return { text: overdue ? `Overdue · ${day}` : `Due ${day}`, overdue };
 }
 
@@ -377,7 +377,7 @@ export default function TasksScreen() {
     const checked = validateForm(taskDetailsSchema, {
       title: newTitle,
       description: newDescription,
-      dueDate: new Date().toISOString().split('T')[0],
+      dueDate: todayKey(),
     });
     if (!checked.ok) {
       createErrors.setErrors(checked.errors);

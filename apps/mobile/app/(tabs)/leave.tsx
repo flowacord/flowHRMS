@@ -20,6 +20,7 @@ import { Input, TextArea } from '@/components/ui/Input';
 import { Sheet } from '@/components/ui/Sheet';
 import { useToast } from '@/components/ui/Toast';
 import { leaveService } from '@/lib/api-service';
+import { todayKey } from '@/lib/time';
 import { appLeaveRequestSchema, leaveDecisionSchema, requiredText } from '@flowhrms/validation';
 import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
 
@@ -93,8 +94,8 @@ export default function LeaveScreen() {
 
   const [leaveCategory, setLeaveCategory] = useState<'Casual Leave' | 'Sick Leave' | 'Paid Leave'>('Casual Leave');
   const [leaveType, setLeaveType] = useState<'FULL_DAY' | 'HALF_DAY'>('FULL_DAY');
-  const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(todayKey());
+  const [endDate, setEndDate] = useState(todayKey());
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const applyErrors = useFieldErrors();

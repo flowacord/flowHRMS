@@ -19,12 +19,13 @@ export const dynamic = "force-dynamic";
 /** How long a link to a document works. */
 const SIGNED_URL_TTL_SECONDS = 300;
 
-function formatDisplayDate(date?: Date | null): string {
+function formatDisplayDate(date: Date | null | undefined, timeZone: string): string {
   if (!date) return "Recently";
   return new Date(date).toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
+    timeZone,
   });
 }
 
@@ -76,7 +77,7 @@ type DocRow = {
   membership: { employeeCode: string | null; user: { displayName: string } };
 };
 
-function formatDoc(d: DocRow, url: string | null, fileName?: string) {
+function formatDoc(d: DocRow, url: string | null, timeZone: string, fileName?: string) {
   return {
     id: d.id,
     name: d.name,
@@ -85,7 +86,7 @@ function formatDoc(d: DocRow, url: string | null, fileName?: string) {
     kind: d.kind,
     size: formatBytes(d.sizeBytes),
     sizeBytes: d.sizeBytes,
-    uploadedAt: formatDisplayDate(d.uploadedAt),
+    uploadedAt: formatDisplayDate(d.uploadedAt, timeZone),
     uploadedIso: d.uploadedAt.toISOString(),
     status: d.status === "VERIFIED" ? "verified" : d.status === "REJECTED" ? "rejected" : "pending",
     verified: d.status === "VERIFIED",
@@ -170,7 +171,7 @@ export async function GET(req: NextRequest) {
         );
       }
       await recordView(session, doc, "mobile");
-      return NextResponse.json({ ok: true, url, data: formatDoc(doc, url) });
+      return NextResponse.json({ ok: true, url, data: formatDoc(doc, url, session.tenant.timezone) });
     }
 
     // Everyone's (in scope) needs documents.view; otherwise your own.
@@ -198,10 +199,10 @@ export async function GET(req: NextRequest) {
     // which applies the download permission and records the view.
     const formatted = await Promise.all(
       docs.map(async (d) => {
-        if (d.membershipId !== me) return formatDoc(d, null);
+        if (d.membershipId !== me) return formatDoc(d, null, session.tenant.timezone);
         const url = await signedDocumentUrl(d.path, tenantId, d.membershipId);
         if (url) await recordView(session, d, "mobile-list");
-        return formatDoc(d, url);
+        return formatDoc(d, url, session.tenant.timezone);
       })
     );
 
@@ -306,6 +307,7 @@ export async function POST(req: NextRequest) {
     const formatted = formatDoc(
       created,
       signed,
+      session.tenant.timezone,
       typeof fileName === "string" && fileName ? fileName.slice(0, 200) : undefined
     );
 

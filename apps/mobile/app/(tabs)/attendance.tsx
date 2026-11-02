@@ -29,6 +29,7 @@ import { attendanceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition, AccuratePosition } from '@/lib/location';
 import { useRouteTracking } from '@/lib/route-context';
+import { APP_TIME_ZONE } from '@/lib/time';
 
 interface PunchItem {
   id: string;
@@ -282,6 +283,7 @@ export default function AttendanceScreen() {
       weekday: 'short',
       day: 'numeric',
       month: 'short',
+      timeZone: APP_TIME_ZONE,
     });
 
   const digitalTimeString = currentTime.toLocaleTimeString('en-IN', {
@@ -289,6 +291,7 @@ export default function AttendanceScreen() {
     minute: '2-digit',
     second: '2-digit',
     hour12: true,
+    timeZone: APP_TIME_ZONE,
   });
 
   // Clean branch name without any "placeholder" artifact; empty when none is assigned

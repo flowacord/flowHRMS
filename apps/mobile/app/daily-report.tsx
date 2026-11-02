@@ -32,6 +32,7 @@ import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { reportsService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
+import { addDays, todayKey } from '@/lib/time';
 
 interface RosterMember {
   id: string;
@@ -74,12 +75,8 @@ export default function DailyReportScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [reportData, setReportData] = useState<DailyPulseData | null>(null);
 
-  // Compute ISO date (YYYY-MM-DD) based on offset
-  const getTargetDateIso = useCallback((offset: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    return d.toISOString().split('T')[0];
-  }, []);
+  // The day (YYYY-MM-DD) `offset` days from today in IST
+  const getTargetDateIso = useCallback((offset: number) => addDays(todayKey(), offset), []);
 
   const fetchDailyPulse = useCallback(
     async (isPull = false) => {

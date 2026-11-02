@@ -13,18 +13,27 @@ import { workDateInTimezone } from "@/lib/attendance/policy";
 
 export const dynamic = "force-dynamic";
 
-function formatClockTime(date?: Date | null): string | null {
+// The server runs on UTC: a time, or the day a moment fell on, is read on
+// the company's clock. Work, leave and due dates are calendar days already.
+function formatClockTime(date: Date | null | undefined, timeZone: string): string | null {
   if (!date) return null;
   return new Date(date).toLocaleTimeString("en-IN", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
+    timeZone,
   });
 }
 
 function formatDateIso(date?: Date | null): string {
   if (!date) return "";
   return new Date(date).toISOString().split("T")[0];
+}
+
+/** The calendar day a moment fell on in `timeZone`, as YYYY-MM-DD. */
+function formatDayIn(date: Date | null | undefined, timeZone: string): string {
+  if (!date) return "";
+  return new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone }).format(date);
 }
 
 /** Which modules are on for this person — the daily report shows only those. */
@@ -155,8 +164,8 @@ export async function GET(req: NextRequest) {
           department: m.department?.name || null,
           designation: m.designationRef?.name || m.designation || null,
           status,
-          checkInTime: formatClockTime(record?.checkInAt),
-          checkOutTime: formatClockTime(record?.checkOutAt),
+          checkInTime: formatClockTime(record?.checkInAt, session.tenant.timezone),
+          checkOutTime: formatClockTime(record?.checkOutAt, session.tenant.timezone),
           lateMinutes: record?.lateMinutes || 0,
           needsReview,
         };
@@ -176,6 +185,7 @@ export async function GET(req: NextRequest) {
             day: "numeric",
             month: "long",
             year: "numeric",
+            timeZone: "UTC",
           }),
           totalEmployees,
           presentCount,
@@ -284,7 +294,7 @@ export async function POST(req: NextRequest) {
     const visible = visibleIds(await loadRecordScope(session), session.membership.id);
     const inView = visible ? { membershipId: { in: visible } } : {};
     const now = new Date();
-    const dateStamp = now.toISOString().split("T")[0];
+    const dateStamp = formatDayIn(now, session.tenant.timezone);
 
     let filename = `FlowHRMS_${reportType || "Report"}_${dateStamp}.csv`;
     let headers: string[] = [];
@@ -319,8 +329,8 @@ export async function POST(req: NextRequest) {
         r.membership.user.displayName,
         r.membership.user.email || "",
         r.membership.role?.name || "Employee",
-        formatClockTime(r.checkInAt) || "Not In",
-        formatClockTime(r.checkOutAt) || "Not Out",
+        formatClockTime(r.checkInAt, session.tenant.timezone) || "Not In",
+        formatClockTime(r.checkOutAt, session.tenant.timezone) || "Not Out",
         String(r.lateMinutes || 0),
         r.reviewStatus,
       ]);
@@ -359,7 +369,7 @@ export async function POST(req: NextRequest) {
         m.department?.name || "Main",
         m.branch?.name || "HQ",
         m.status,
-        formatDateIso(m.createdAt),
+        formatDayIn(m.createdAt, session.tenant.timezone),
       ]);
     } else if (kind === "leave") {
       filename = `FlowHRMS_Leaves_Register_${dateStamp}.csv`;
@@ -401,7 +411,7 @@ export async function POST(req: NextRequest) {
           String(durationDays),
           l.reason || "N/A",
           l.status,
-          formatDateIso(l.createdAt),
+          formatDayIn(l.createdAt, session.tenant.timezone),
         ];
       });
     } else if (kind === "tasks") {
@@ -439,7 +449,7 @@ export async function POST(req: NextRequest) {
         t.status,
         t.priority || "NORMAL",
         formatDateIso(t.dueDate),
-        formatDateIso(t.createdAt),
+        formatDayIn(t.createdAt, session.tenant.timezone),
       ]);
     } else {
       // Fallback: general snapshot

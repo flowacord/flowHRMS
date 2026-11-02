@@ -15,32 +15,34 @@ function shiftHoursLabel(shift: { startMinutes: number; endMinutes: number }): s
 
 export const dynamic = "force-dynamic";
 
-function formatClockTime(date?: Date | null): string | null {
+// Every time and day here is read on the company's clock: the server runs
+// on UTC, so a bare toLocaleTimeString or getDate() would be 5½ hours off.
+function formatClockTime(date: Date | null | undefined, timeZone: string): string | null {
   if (!date) return null;
   return new Date(date).toLocaleTimeString("en-IN", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
+    timeZone,
   });
 }
 
-function formatShortDate(date: Date): string {
+function formatShortDate(date: Date, timeZone: string): string {
   return date.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
+    timeZone,
   });
 }
 
-function formatActivityTime(date: Date, now: Date = new Date()): string {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function formatActivityTime(date: Date, now: Date, timeZone: string): string {
   const d = new Date(date);
-  const isToday =
-    d.getDate() === now.getDate() &&
-    d.getMonth() === now.getMonth() &&
-    d.getFullYear() === now.getFullYear();
+  const day = (at: Date) => workDateInTimezone(at, timeZone).getTime();
+  const timeStr = formatClockTime(d, timeZone) || "";
 
-  const timeStr = formatClockTime(d) || "";
-
-  if (isToday) {
+  if (day(d) === day(now)) {
     const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000);
     if (diffSec < 60) return "Just now";
     if (diffSec < 3600) {
@@ -50,18 +52,11 @@ function formatActivityTime(date: Date, now: Date = new Date()): string {
     return timeStr;
   }
 
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  const isYesterday =
-    d.getDate() === yesterday.getDate() &&
-    d.getMonth() === yesterday.getMonth() &&
-    d.getFullYear() === yesterday.getFullYear();
-
-  if (isYesterday) {
+  if (day(d) === day(now) - DAY_MS) {
     return `Yesterday, ${timeStr}`;
   }
 
-  return `${formatShortDate(d)}, ${timeStr}`;
+  return `${formatShortDate(d, timeZone)}, ${timeStr}`;
 }
 
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
@@ -82,8 +77,11 @@ export async function GET(req: NextRequest) {
     const membership = auth.membership;
     const tenantId = session.tenant.id;
     const now = new Date();
-    const workDate = workDateInTimezone(now, session.tenant.timezone);
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const tz = session.tenant.timezone;
+    const workDate = workDateInTimezone(now, tz);
+    const monthStart = new Date(Date.UTC(workDate.getUTCFullYear(), workDate.getUTCMonth(), 1));
+    const clock = (date?: Date | null) => formatClockTime(date, tz);
+    const activityTime = (date: Date) => formatActivityTime(date, now, tz);
 
     // The same rules as the web dashboard (app/(admin)/admin/page.tsx): only
     // enabled modules, and only the people this person may see — an
@@ -185,17 +183,17 @@ export async function GET(req: NextRequest) {
     // Current caller's attendance today
     const myTodayRecord = todayRecords.find((r) => r.membershipId === membership.id);
     const myIsCheckedIn = Boolean(myTodayRecord?.checkInAt && !myTodayRecord?.checkOutAt);
-    const myCheckInTime = formatClockTime(myTodayRecord?.checkInAt);
-    const myCheckOutTime = formatClockTime(myTodayRecord?.checkOutAt);
+    const myCheckInTime = clock(myTodayRecord?.checkInAt);
+    const myCheckOutTime = clock(myTodayRecord?.checkOutAt);
 
     // Days present this month for the caller
     const myDaysPresentThisMonth = myMonthAttendance.filter((r) => Boolean(r.checkInAt)).length;
     // Compute total working days so far this month (Mon-Sat)
     let totalWorkingDaysSoFar = 0;
-    const curDay = now.getDate();
+    const curDay = workDate.getUTCDate();
     for (let d = 1; d <= curDay; d++) {
-      const checkDate = new Date(now.getFullYear(), now.getMonth(), d);
-      if (checkDate.getDay() !== 0) {
+      const checkDate = new Date(Date.UTC(workDate.getUTCFullYear(), workDate.getUTCMonth(), d));
+      if (checkDate.getUTCDay() !== 0) {
         // Exclude Sundays
         totalWorkingDaysSoFar++;
       }
@@ -214,7 +212,7 @@ export async function GET(req: NextRequest) {
           id: r.id,
           name,
           location: `${branchName} Check-in`,
-          time: formatClockTime(r.checkInAt) || "",
+          time: clock(r.checkInAt) || "",
           isOnline: Boolean(r.checkInAt && !r.checkOutAt),
         };
       });
@@ -241,7 +239,7 @@ export async function GET(req: NextRequest) {
           id: `act-in-${r.id}`,
           title: "Shift Check-In",
           description: `${name} punched in (${r.reviewStatus === "PENDING" ? "Outside geofence - Needs Review" : "Verified"})`,
-          time: formatActivityTime(inDate, now),
+          time: activityTime(inDate),
           timestamp: inDate.toISOString(),
           rawTimestamp: inDate.getTime(),
           type: "ATTENDANCE",
@@ -253,7 +251,7 @@ export async function GET(req: NextRequest) {
           id: `act-out-${r.id}`,
           title: "Shift Check-Out",
           description: `${name} clocked out. Shift completed.`,
-          time: formatActivityTime(outDate, now),
+          time: activityTime(outDate),
           timestamp: outDate.toISOString(),
           rawTimestamp: outDate.getTime(),
           type: "ATTENDANCE",
@@ -269,7 +267,7 @@ export async function GET(req: NextRequest) {
         id: `act-leave-${l.id}`,
         title: "Leave Requested",
         description: `${name} submitted ${l.type.toLowerCase().replace("_", " ")} leave request (${l.reason || "No reason"})`,
-        time: formatActivityTime(lDate, now),
+        time: activityTime(lDate),
         timestamp: lDate.toISOString(),
         rawTimestamp: lDate.getTime(),
         type: "LEAVE",
@@ -284,7 +282,7 @@ export async function GET(req: NextRequest) {
         id: `act-task-${t.id}`,
         title: t.status === "COMPLETED" ? "Task Completed" : "Task Assigned",
         description: `${t.title} · Assigned to ${assigneeName}`,
-        time: formatActivityTime(tDate, now),
+        time: activityTime(tDate),
         timestamp: tDate.toISOString(),
         rawTimestamp: tDate.getTime(),
         type: "TASK",
@@ -301,7 +299,7 @@ export async function GET(req: NextRequest) {
         id: `act-audit-${a.id}`,
         title,
         description: `${title} by ${actorName}${a.reason ? ` · ${a.reason}` : ""}`,
-        time: formatActivityTime(aDate, now),
+        time: activityTime(aDate),
         timestamp: aDate.toISOString(),
         rawTimestamp: aDate.getTime(),
         type: "SYSTEM",
@@ -319,14 +317,14 @@ export async function GET(req: NextRequest) {
         membershipId: r.membershipId,
         name: member?.user?.displayName || member?.user?.email?.split("@")[0] || "Employee",
         role: member?.role?.name || "Staff",
-        checkInTime: formatClockTime(r.checkInAt) || "--",
+        checkInTime: clock(r.checkInAt) || "--",
         reason: r.checkInReason || "Punched outside branch geofence perimeter",
         distanceM: r.checkInDistanceM || 0,
       };
     });
 
-    const monthName = now.toLocaleString("en-US", { month: "long" });
-    const yearNumber = now.getFullYear();
+    const monthName = workDate.toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+    const yearNumber = workDate.getUTCFullYear();
     const periodStr = `${monthName} ${yearNumber}`;
 
     return NextResponse.json({
