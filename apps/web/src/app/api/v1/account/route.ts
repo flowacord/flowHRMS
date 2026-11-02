@@ -59,10 +59,10 @@ async function resolveUserContext(req: NextRequest) {
  */
 export async function GET(req: NextRequest) {
   try {
-    const { db, dbUser, activeMembership, tenantId, authError } = await resolveUserContext(req);
+    const { auth, db, dbUser, activeMembership, tenantId, authError } = await resolveUserContext(req);
     if (authError) return apiAuthError(authError);
 
-    if (!db || !dbUser || !tenantId) {
+    if (!auth || !db || !dbUser || !tenantId) {
       return NextResponse.json(
         { ok: false, error: "User profile not found." },
         { status: 404 }
@@ -90,6 +90,7 @@ export async function GET(req: NextRequest) {
           day: "2-digit",
           month: "short",
           year: "numeric",
+          timeZone: auth.session.tenant.timezone,
         })
       : "Not changed recently";
 

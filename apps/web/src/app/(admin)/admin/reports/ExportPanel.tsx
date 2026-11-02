@@ -18,17 +18,19 @@ export function ExportPanel({
   types,
   canExport,
   branches = [],
+  today,
 }: {
   types: Array<{ value: string; label: string }>;
   canExport: boolean;
   branches?: Array<{ id: string; name: string }>;
+  /** Today on the company's clock (YYYY-MM-DD), worked out on the server. */
+  today: string;
 }) {
   const router = useRouter();
   const { show } = useToast();
   const [pending, startTransition] = useTransition();
   const [type, setType] = useState(types[0]?.value ?? "attendance");
 
-  const today = new Date().toISOString().slice(0, 10);
   const monthStart = `${today.slice(0, 7)}-01`;
   const [from, setFrom] = useState(monthStart);
   const [to, setTo] = useState(today);

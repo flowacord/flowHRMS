@@ -80,7 +80,7 @@ Employee Code    : ${empCode}
 Email            : ${line.membership.user.email ?? "N/A"}
 Designation      : ${line.membership.designation ?? "Staff"}
 Pay Period       : 01 ${monthName.slice(0, 3)} - ${line.calendarDays} ${monthName.slice(0, 3)} ${periodDate.getUTCFullYear()}
-Disbursed On     : ${line.run.approvedAt ? new Date(line.run.approvedAt).toLocaleDateString("en-IN") : "Pending"}
+Disbursed On     : ${line.run.approvedAt ? new Date(line.run.approvedAt).toLocaleDateString("en-IN", { timeZone: auth.session.tenant.timezone }) : "Pending"}
 Status           : ${line.run.status}
 --------------------------------------------------------------------------------
 ATTENDANCE & DAYS SUMMARY:

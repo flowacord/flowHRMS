@@ -1,4 +1,5 @@
 import { apiClient } from './api';
+import { APP_TIME_ZONE } from './time';
 
 /** The shapes /api/v1/route/* answers with (apps/web/src/lib/route/serialize.ts). */
 
@@ -110,9 +111,9 @@ export const routeApi = {
   },
 };
 
-/** "11:42 am" in the phone's own time — the company's people are in one zone. */
+/** "11:42 am" in IST, whatever the phone's own time zone (lib/time.ts). */
 export function clock(iso: string): string {
-  return new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: APP_TIME_ZONE });
 }
 
 export function shiftDate(date: string, days: number): string {

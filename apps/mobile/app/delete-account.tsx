@@ -22,6 +22,7 @@ import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 import { optionalText } from '@flowhrms/validation';
 import { useFieldErrors, validateForm } from '@/lib/form-validation';
 import { FieldError } from '@/components/ui/FieldError';
+import { APP_TIME_ZONE } from '@/lib/time';
 
 /**
  * Delete account — the in-app pathway Google Play requires, because people
@@ -45,7 +46,7 @@ const STATUS_LABEL: Record<DataRequestItem['status'], string> = {
 };
 
 function formatDate(iso: string): string {
-  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso));
+  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: APP_TIME_ZONE }).format(new Date(iso));
 }
 
 export default function DeleteAccountScreen() {

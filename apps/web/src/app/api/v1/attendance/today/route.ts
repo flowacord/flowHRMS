@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
-import { isAutoCheckedOut } from "@/lib/attendance/policy";
+import { isAutoCheckedOut, workDateInTimezone } from "@/lib/attendance/policy";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 
 export const dynamic = "force-dynamic";
@@ -31,20 +31,24 @@ interface TeamRosterEntry {
   lateMinutes: number;
 }
 
-function formatClockTime(date?: Date | null): string | null {
+// Times are written on the server, which runs on UTC, so each names the
+// company's timezone; a work date is a calendar day kept at UTC midnight.
+function formatClockTime(date: Date | null | undefined, timeZone: string): string | null {
   if (!date) return null;
   return new Date(date).toLocaleTimeString("en-IN", {
     hour: "2-digit",
     minute: "2-digit",
     hour12: true,
+    timeZone,
   });
 }
 
-function formatDateStr(date: Date): string {
+function formatDateStr(date: Date, timeZone: string): string {
   return date.toLocaleDateString("en-IN", {
     weekday: "short",
     day: "numeric",
     month: "short",
+    timeZone,
   });
 }
 
@@ -69,9 +73,11 @@ export async function GET(req: NextRequest) {
     const tenantId = session.tenant.id;
     const membershipId = membership.id;
 
-    // Today's workDate at midnight UTC
-    const todayIso = new Date().toISOString().split("T")[0];
-    const workDate = new Date(`${todayIso}T00:00:00.000Z`);
+    // Today on the company's clock, kept at midnight UTC like every work date.
+    const tz = session.tenant.timezone;
+    const workDate = workDateInTimezone(new Date(), tz);
+    const todayIso = workDate.toISOString().split("T")[0];
+    const clock = (date?: Date | null) => formatClockTime(date, tz);
 
     // The one write here: visits the company's auto check-out rule has
     // already ended are closed first, so the day — and, for attendance
@@ -157,9 +163,9 @@ export async function GET(req: NextRequest) {
         id: p.id,
         sequence: p.sequence,
         checkInAt: p.checkInAt.toISOString(),
-        checkInTime: formatClockTime(p.checkInAt),
+        checkInTime: clock(p.checkInAt),
         checkOutAt: p.checkOutAt?.toISOString() ?? null,
-        checkOutTime: formatClockTime(p.checkOutAt),
+        checkOutTime: clock(p.checkOutAt),
         // The pair the auto check-out rule closed is the one ending the day.
         autoCheckOut:
           record != null &&
@@ -199,9 +205,9 @@ export async function GET(req: NextRequest) {
       return {
         id: r.id,
         workDate: r.workDate.toISOString().split("T")[0],
-        dateFormatted: formatDateStr(recDate),
-        checkInTime: formatClockTime(r.checkInAt),
-        checkOutTime: formatClockTime(r.checkOutAt),
+        dateFormatted: formatDateStr(recDate, "UTC"),
+        checkInTime: clock(r.checkInAt),
+        checkOutTime: clock(r.checkOutAt),
         autoCheckOut: isAutoCheckedOut(r),
         status: statusStr,
         lateMinutes: r.lateMinutes,
@@ -325,8 +331,8 @@ export async function GET(req: NextRequest) {
           reviewStatus: memberRecord?.reviewStatus || "NONE",
           location: memberBranchName,
           initials,
-          checkInTime: formatClockTime(memberRecord?.checkInAt),
-          checkOutTime: formatClockTime(memberRecord?.checkOutAt),
+          checkInTime: clock(memberRecord?.checkInAt),
+          checkOutTime: clock(memberRecord?.checkOutAt),
           autoCheckOut: memberRecord ? isAutoCheckedOut(memberRecord) : false,
           lateMinutes: memberRecord?.lateMinutes ?? 0,
         };
@@ -337,12 +343,12 @@ export async function GET(req: NextRequest) {
       ok: true,
       data: {
         date: todayIso,
-        dateFormatted: formatDateStr(new Date()),
+        dateFormatted: formatDateStr(new Date(), tz),
         isCheckedIn,
         isCompleted,
         status: attendanceStatus,
-        checkInTime: formatClockTime(record?.checkInAt),
-        checkOutTime: formatClockTime(record?.checkOutAt),
+        checkInTime: clock(record?.checkInAt),
+        checkOutTime: clock(record?.checkOutAt),
         checkInAt: record?.checkInAt?.toISOString() ?? null,
         checkOutAt: record?.checkOutAt?.toISOString() ?? null,
         autoCheckOut: record ? isAutoCheckedOut(record) : false,

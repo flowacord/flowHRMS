@@ -10,6 +10,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ExportPanel } from "./ExportPanel";
 import { loadBranchOptions } from "@/lib/branches/scope";
+import { workDateInTimezone } from "@/lib/attendance/policy";
 
 export const metadata: Metadata = { title: "Reports" };
 
@@ -69,6 +70,7 @@ export default async function AdminReportsPage() {
           types={available}
           canExport={canExport}
           branches={await loadBranchOptions(session.tenant.id)}
+          today={workDateInTimezone(new Date(), session.tenant.timezone).toISOString().slice(0, 10)}
         />
       )}
 

@@ -3,13 +3,14 @@ import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import type { SubscriptionStatus } from '@/lib/api-service';
+import { APP_TIME_ZONE } from '@/lib/time';
 
 /** How many days before a trial or paid period ends the banner appears. */
 const WARN_DAYS = 7;
 
 function formatDate(iso: string | null): string {
   if (!iso) return '';
-  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short' }).format(new Date(iso));
+  return new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: APP_TIME_ZONE }).format(new Date(iso));
 }
 
 /** The banner's line for this status, or null when there is nothing to say. */
