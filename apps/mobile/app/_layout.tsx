@@ -138,6 +138,7 @@ function RootLayoutNav() {
               <Stack.Screen name="delete-account" options={{ headerShown: false }} />
               <Stack.Screen name="route-day" options={{ headerShown: false }} />
               <Stack.Screen name="team-routes" options={{ headerShown: false }} />
+              <Stack.Screen name="field-visits" options={{ headerShown: false }} />
               <Stack.Screen name="route-consent" options={{ headerShown: false, presentation: 'modal' }} />
               <Stack.Screen
                 name="modal"

@@ -40,7 +40,8 @@ export function DayRouteCard({
   const open = view.checkOutAt === null;
   const time = (d: Date) => d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone });
   const map = routeMapData(route, { timeZone, open, visits });
-  const nothing = route.segments.every((s) => s.kind === "gap");
+  // Nothing at all from the phone: no position, only silence.
+  const nothing = route.last === null && route.segments.every((s) => s.kind === "gap");
 
   const status: Status = nothing
     ? { key: "route-not-shared", label: "Not shared", tone: "error" }

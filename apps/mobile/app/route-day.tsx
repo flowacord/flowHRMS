@@ -58,7 +58,8 @@ export default function RouteDayScreen() {
   const self = !params.membershipId;
   const name = data?.person.name ?? params.name ?? '';
   const day = data?.day ?? null;
-  const nothing = day ? day.segments.every((s) => s.kind === 'gap') : false;
+  // Nothing at all from the phone: no position, only silence.
+  const nothing = day ? day.last === null && day.segments.every((s) => s.kind === 'gap') : false;
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: t.colors.surfaceCanvasWarm }]} edges={['top', 'left', 'right']}>

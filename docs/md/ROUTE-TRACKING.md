@@ -53,7 +53,11 @@ Owners and managers want to see the whole working day of their field staff: wher
   - Points worse than 150 m accuracy count as "alive" but are not used for distance.
   - A step faster than 250 km/h and longer than 2 km is an impossible jump, dropped and flagged.
 - **Stops:** at least 5 minutes within 120 m. Each stop is named after the nearest company location or saved place inside that place's radius.
-- **Moves:** the stretch between stops, with road distance summed from the points. It is called Walk below 7 km/h on average, and Travel above.
+  - **Still so far.** The latest points can be a stop sooner: at least 3 points over 2 minutes, each within its own accuracy plus 25 m of their middle. A phone lying indoors wanders tens of metres while nobody moves, and that must never show as a walk.
+- **Moves:** the stretch between stops, with distance summed from the points. It is called Walk below 7 km/h on average, and Travel above.
+  - A step counts only when it is longer than the two points' accuracy added together. Each point's accuracy is taken as at most 50 m, or 20 m when the phone gave none. So wobbling in place adds nothing.
+  - A stretch under 5 minutes is dropped as wobble if it covers under 50 m, or if it never leaves the wobble around its middle.
+- **"Nothing received from the phone"** means no usable position at all. In the first minute, a single point shows on the map, not that message.
 - **Gaps:** more than 10 minutes with no point while the day is open. This includes from check-in to the first point, and from the last point to check-out or now.
   - The reason is taken from the signals around the gap: location off, permission removed, battery saver, recording stopped, or not agreed.
   - Otherwise the reason is "Nothing received from the phone".
