@@ -58,12 +58,25 @@ export type GapReason =
   | "battery_saver"
   | "stopped"
   | "not_agreed"
-  | "no_signal";
+  | "no_signal"
+  | "weak_gps";
 
 export type Segment =
   | { kind: "stop"; from: Date; to: Date; seconds: number; lat: number; lng: number; place: string | null }
   | { kind: "move"; from: Date; to: Date; seconds: number; metres: number; mode: "walk" | "travel"; path: LatLng[] }
-  | { kind: "gap"; from: Date; to: Date; seconds: number; reason: GapReason; ongoing: boolean };
+  | {
+      kind: "gap";
+      from: Date;
+      to: Date;
+      seconds: number;
+      reason: GapReason;
+      ongoing: boolean;
+      /**
+       * No GPS only: the straight line between the good fixes either side.
+       * At least that far was covered, so it counts towards the day.
+       */
+      metres?: number;
+    };
 
 export type FlagKind = "mock" | "gap" | "jump" | "visit_far" | "visit_in_gap" | "not_shared";
 
@@ -87,6 +100,19 @@ export interface DayRoute {
 export const GAP_AFTER_S = 10 * 60;
 /** Worse than this, a fix proves the phone was alive but not where. */
 export const POOR_ACCURACY_M = 150;
+/**
+ * At least this good, a fix can draw a line and add distance. Worse fixes
+ * come from mobile towers and Wi-Fi, not satellites: they hop between a few
+ * fixed spots hundreds of metres apart, and joined up they zigzag across
+ * buildings. They can still keep a stop going.
+ */
+export const TRACK_ACCURACY_M = 40;
+/**
+ * Longer than this with only rough fixes, and not where they were before,
+ * the route can't say where someone went: it says so rather than drawing a
+ * guess.
+ */
+export const WEAK_AFTER_S = 5 * 60;
 /** At least this long within STOP_RADIUS_M is a stop. */
 export const STOP_MIN_S = 5 * 60;
 export const STOP_RADIUS_M = 120;
@@ -112,7 +138,15 @@ export const VISIT_FAR_M = 500;
 /** How close in time a route point must be to vouch for a visit tap. */
 export const VISIT_WINDOW_S = 3 * 60;
 /** Map paths drop points closer than this to the previous kept one. */
-const PATH_STEP_M = 20;
+const PATH_STEP_M = 8;
+/** The shortest step that adds distance along a smoothed track. */
+const MIN_STEP_M = 8;
+/**
+ * The smoother's process noise, m²/s³: how sharply someone can speed up,
+ * slow down or turn. Low enough to iron out a satellite fix's few metres of
+ * scatter, high enough to follow a turn at a junction.
+ */
+const SMOOTH_Q = 0.5;
 const PATH_MAX_POINTS = 2500;
 
 const R = 6_371_000;
@@ -137,6 +171,7 @@ export const GAP_TEXT: Record<GapReason, string> = {
   stopped: "Route sharing was stopped on the phone",
   not_agreed: "Hasn't agreed to share their route",
   no_signal: "Nothing received from the phone",
+  weak_gps: "The phone had no GPS fix, only rough positions",
 };
 
 /** Why nothing came in between two moments, from what the phone told us. */
@@ -157,6 +192,11 @@ function minutes(seconds: number): string {
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
+}
+
+/** "The phone had no GPS fix" → "the phone had no GPS fix", for the middle of a sentence. */
+function lowerFirst(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 export function formatKm(metres: number): string {
@@ -183,11 +223,18 @@ interface Clean {
   accuracyM: number | null;
   /** Good enough to place someone (not mocked, accurate, not a jump). */
   placed: boolean;
+  /** Good enough to draw: placed, and a satellite-grade fix (TRACK_ACCURACY_M). */
+  precise: boolean;
 }
 
 /** How far this fix may be from the truth, in metres. */
 function uncertainty(c: Clean): number {
   return Math.min(c.accuracyM ?? DEFAULT_ACCURACY_M, ACCURACY_CAP_M);
+}
+
+/** A rough fix's own word on how far off it may be, uncapped. */
+function roughness(c: Clean): number {
+  return c.accuracyM ?? DEFAULT_ACCURACY_M;
 }
 
 /** Every fix within its own uncertainty of the group's middle: nobody moved. */
@@ -198,9 +245,10 @@ function keptStill(points: Clean[]): boolean {
 }
 
 /**
- * Distance along fixes, counting a step only once it is longer than the
- * two fixes' combined uncertainty — so a phone wobbling in place adds
- * nothing, while a road journey adds up as before.
+ * Distance along a smoothed track, counting a step only once it is longer
+ * than the two fixes' combined uncertainty — so a phone wobbling in place
+ * adds nothing. With a fix every few seconds the steps are short, so a
+ * walk's turns still count.
  */
 function travelledMetres(points: Clean[]): number {
   if (points.length < 2) return 0;
@@ -208,12 +256,110 @@ function travelledMetres(points: Clean[]): number {
   let anchor = points[0];
   for (const p of points.slice(1)) {
     const d = metresBetween(anchor, p);
-    if (d > uncertainty(anchor) + uncertainty(p)) {
+    if (d > Math.max(MIN_STEP_M, uncertainty(anchor) + uncertainty(p))) {
       metres += d;
       anchor = p;
     }
   }
   return metres;
+}
+
+/**
+ * Drop single fixes that leap out and straight back: a phone indoors
+ * sometimes reports a spot 60 m away, confidently, for one fix. Also drops
+ * a fix that would need an impossible speed to reach. A real detour has
+ * fixes along the way, so it is never one point.
+ */
+function dropSpikes(points: Clean[]): Clean[] {
+  if (points.length < 3) return points;
+  const out: Clean[] = [points[0]];
+  for (let k = 1; k < points.length; k++) {
+    const a = out[out.length - 1];
+    const b = points[k];
+    const c = points[k + 1];
+    const ab = metresBetween(a, b);
+    const tolerance = STILL_SLACK_M + uncertainty(b);
+    if (ab > tolerance && ab / Math.max(1, secondsBetween(a.at, b.at)) > JUMP_SPEED_MPS) continue;
+    if (c && ab > tolerance && secondsBetween(a.at, c.at) <= VISIT_WINDOW_S) {
+      const bc = metresBetween(b, c);
+      if (bc > tolerance && metresBetween(a, c) < 0.5 * Math.min(ab, bc)) continue;
+    }
+    out.push(b);
+  }
+  return out;
+}
+
+/**
+ * Kalman smoothing, forwards then back (Rauch-Tung-Striebel), as fitness
+ * and ride apps do: each fix is weighed by its own accuracy against where
+ * someone moving at a steady speed would be. The server has the whole day,
+ * so every point is placed knowing what came both before and after it.
+ * East and north are smoothed separately, in metres around the first fix.
+ */
+function smooth(points: Clean[]): Clean[] {
+  if (points.length < 3) return points;
+  const rad = Math.PI / 180;
+  const o = points[0];
+  const kx = R * rad * Math.cos(o.lat * rad);
+  const ky = R * rad;
+  const t = points.map((p) => p.at.getTime() / 1000);
+  const r = points.map((p) => Math.max(3, uncertainty(p)) ** 2);
+  // State [position, speed]; covariance [a b; b d] stored as [a, b, d].
+  type State = [number, number];
+  type Cov = [number, number, number];
+  const axis = (z: number[]): number[] => {
+    const n = z.length;
+    const filtered: State[] = [[z[0], 0]];
+    const filteredP: Cov[] = [[r[0], 0, 4]];
+    const predicted: State[] = [filtered[0]];
+    const predictedP: Cov[] = [filteredP[0]];
+    for (let k = 1; k < n; k++) {
+      const dt = Math.max(0.5, t[k] - t[k - 1]);
+      const [m0, m1] = filtered[k - 1];
+      const [a, b, d] = filteredP[k - 1];
+      const mp: State = [m0 + dt * m1, m1];
+      const Pp: Cov = [
+        a + 2 * dt * b + dt * dt * d + (SMOOTH_Q * dt ** 3) / 3,
+        b + dt * d + (SMOOTH_Q * dt ** 2) / 2,
+        d + SMOOTH_Q * dt,
+      ];
+      const s = Pp[0] + r[k];
+      const k0 = Pp[0] / s;
+      const k1 = Pp[1] / s;
+      const y = z[k] - mp[0];
+      predicted.push(mp);
+      predictedP.push(Pp);
+      filtered.push([mp[0] + k0 * y, mp[1] + k1 * y]);
+      filteredP.push([(1 - k0) * Pp[0], (1 - k0) * Pp[1], Pp[2] - k1 * Pp[1]]);
+    }
+    const out = new Array<number>(n);
+    let next = filtered[n - 1];
+    out[n - 1] = next[0];
+    for (let k = n - 2; k >= 0; k--) {
+      const dt = Math.max(0.5, t[k + 1] - t[k]);
+      const [a, b, d] = filteredP[k];
+      // Gain C = P(k) F' inverse(P-(k+1)), with F = [1 dt; 0 1].
+      const [qa, qb, qd] = predictedP[k + 1];
+      const det = qa * qd - qb * qb || 1e-9;
+      const ia = qd / det;
+      const ib = -qb / det;
+      const id = qa / det;
+      const pa = a + dt * b;
+      const pb = b + dt * d;
+      const c00 = pa * ia + pb * ib;
+      const c01 = pa * ib + pb * id;
+      const c10 = b * ia + d * ib;
+      const c11 = b * ib + d * id;
+      const e0 = next[0] - predicted[k + 1][0];
+      const e1 = next[1] - predicted[k + 1][1];
+      next = [filtered[k][0] + c00 * e0 + c01 * e1, filtered[k][1] + c10 * e0 + c11 * e1];
+      out[k] = next[0];
+    }
+    return out;
+  };
+  const xs = axis(points.map((p) => (p.lng - o.lng) * kx));
+  const ys = axis(points.map((p) => (p.lat - o.lat) * ky));
+  return points.map((p, k) => ({ ...p, lat: o.lat + ys[k] / ky, lng: o.lng + xs[k] / kx }));
 }
 
 /**
@@ -259,7 +405,15 @@ export function analyseDay(input: {
   for (const p of inWindow) {
     if (p.isMocked) {
       mock.run = { from: mock.run?.from ?? p.at, to: p.at };
-      clean.push({ at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, accuracyM: p.accuracyM, placed: false });
+      clean.push({
+        at: p.at,
+        lat: p.lat,
+        lng: p.lng,
+        batteryPct: p.batteryPct,
+        accuracyM: p.accuracyM,
+        placed: false,
+        precise: false,
+      });
       continue;
     }
     closeMock();
@@ -278,7 +432,8 @@ export function analyseDay(input: {
         });
       }
     }
-    const c: Clean = { at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, accuracyM: p.accuracyM, placed };
+    const precise = placed && (p.accuracyM ?? DEFAULT_ACCURACY_M) <= TRACK_ACCURACY_M;
+    const c: Clean = { at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, accuracyM: p.accuracyM, placed, precise };
     clean.push(c);
     if (placed) lastPlaced = c;
   }
@@ -329,7 +484,7 @@ export function analyseDay(input: {
       kind: "not_shared",
       at: g.from,
       until: tailOngoing ? null : g.to,
-      text: `Route not shared — ${GAP_TEXT[g.reason].toLowerCase()}`,
+      text: `Route not shared — ${lowerFirst(GAP_TEXT[g.reason])}`,
     });
   } else {
     for (const g of segments) {
@@ -338,7 +493,7 @@ export function analyseDay(input: {
         kind: "gap",
         at: g.from,
         until: g.ongoing ? null : g.to,
-        text: `${g.ongoing ? "No route since then" : `No route for ${minutes(g.seconds)}`} — ${GAP_TEXT[g.reason].toLowerCase()}`,
+        text: `${g.ongoing ? "No route since then" : `No route for ${minutes(g.seconds)}`} — ${lowerFirst(GAP_TEXT[g.reason])}`,
       });
     }
   }
@@ -382,23 +537,96 @@ export function analyseDay(input: {
       totals.metres += s.metres;
       totals.movingSeconds += s.seconds;
     } else if (s.kind === "stop") totals.stoppedSeconds += s.seconds;
-    else totals.gapSeconds += s.seconds;
+    else {
+      totals.gapSeconds += s.seconds;
+      totals.metres += s.metres ?? 0;
+    }
   }
   totals.metres = Math.round(totals.metres);
 
+  // Where they were last: the last good fix if it is recent, else whatever
+  // came last — and always the time the phone was last heard from.
   const lastAny = [...clean].reverse().find((c) => c.placed) ?? null;
+  const lastPrecise = [...clean].reverse().find((c) => c.precise) ?? null;
+  const where =
+    lastAny && lastPrecise && secondsBetween(lastPrecise.at, lastAny.at) <= WEAK_AFTER_S ? lastPrecise : lastAny;
   return {
     segments,
     flags,
     totals,
-    path: thin(placedPoints.map((p) => [p.lat, p.lng] as LatLng)),
-    last: lastAny ? { at: lastAny.at, lat: lastAny.lat, lng: lastAny.lng, batteryPct: lastAny.batteryPct } : null,
+    path: segments.flatMap((s) => (s.kind === "move" ? s.path : [])),
+    last:
+      lastAny && where ? { at: lastAny.at, lat: where.lat, lng: where.lng, batteryPct: lastAny.batteryPct } : null,
   };
 }
 
-/** Stops and moves inside one unbroken stretch of points. */
+/**
+ * Stops and moves inside one unbroken stretch of points.
+ *
+ * Only good fixes draw the route. Rough ones in between mean one of two
+ * things: the person stayed where they were (each rough fix is within its
+ * own accuracy of that spot), so they carry the stop on; or they didn't,
+ * and for longer than WEAK_AFTER_S that is a "no GPS" gap, not a zigzag.
+ */
 function segmentRun(run: Clean[], known: KnownSpot[]): Segment[] {
   const placed = run.filter((c) => c.placed);
+  if (placed.length === 0) return [];
+  const out: Segment[] = [];
+  let piece: Clean[] = [];
+  let rough: Clean[] = [];
+  let before: Clean | null = null;
+  const settle = (after: Clean | null) => {
+    if (rough.length === 0) return;
+    const spot = before ?? after ?? centreOf(rough);
+    const stayed =
+      rough.every((c) => metresBetween(spot, c) <= roughness(c) + STILL_SLACK_M) &&
+      (!before || !after || metresBetween(before, after) <= STOP_RADIUS_M);
+    const from = before?.at ?? rough[0].at;
+    const to = after?.at ?? rough[rough.length - 1].at;
+    if (stayed) {
+      // Still there: the rough fixes keep the stop going, at the good spot.
+      const accuracyM = before?.accuracyM ?? after?.accuracyM ?? null;
+      piece.push(...rough.map((c) => ({ ...c, lat: spot.lat, lng: spot.lng, accuracyM })));
+    } else if (secondsBetween(from, to) > WEAK_AFTER_S) {
+      out.push(...segmentPiece(piece, known));
+      piece = [];
+      const metres = before && after ? Math.round(metresBetween(before, after)) : 0;
+      const prev = out[out.length - 1];
+      if (prev?.kind === "gap" && prev.reason === "weak_gps" && prev.to.getTime() === from.getTime()) {
+        // One good fix between two stretches without GPS: still one stretch.
+        prev.to = to;
+        prev.seconds = secondsBetween(prev.from, to);
+        prev.metres = (prev.metres ?? 0) + metres;
+      } else {
+        out.push({ kind: "gap", from, to, seconds: secondsBetween(from, to), reason: "weak_gps", ongoing: false, metres });
+      }
+    }
+    rough = [];
+  };
+  for (const c of placed) {
+    if (c.precise) {
+      settle(c);
+      piece.push(c);
+      before = c;
+    } else {
+      rough.push(c);
+    }
+  }
+  settle(null);
+  out.push(...segmentPiece(piece, known));
+  return out;
+}
+
+function centreOf(points: Clean[]): { lat: number; lng: number } {
+  return {
+    lat: points.reduce((sum, p) => sum + p.lat, 0) / points.length,
+    lng: points.reduce((sum, p) => sum + p.lng, 0) / points.length,
+  };
+}
+
+/** Stops and moves along good fixes: spikes out, smoothed, then grouped. */
+function segmentPiece(piece: Clean[], known: KnownSpot[]): Segment[] {
+  const placed = smooth(dropSpikes(piece));
   if (placed.length === 0) return [];
   const out: Segment[] = [];
 
@@ -527,7 +755,7 @@ export interface StoredSummary {
   segments: Array<
     | { kind: "stop"; from: string; to: string; seconds: number; lat: number; lng: number; place: string | null }
     | { kind: "move"; from: string; to: string; seconds: number; metres: number; mode: "walk" | "travel" }
-    | { kind: "gap"; from: string; to: string; seconds: number; reason: GapReason; ongoing: boolean }
+    | { kind: "gap"; from: string; to: string; seconds: number; reason: GapReason; ongoing: boolean; metres?: number }
   >;
   flags: Array<{ kind: FlagKind; at: string; until: string | null; text: string }>;
 }
@@ -539,7 +767,9 @@ export function toStoredSummary(route: DayRoute): StoredSummary {
       const base = { from: s.from.toISOString(), to: s.to.toISOString(), seconds: s.seconds };
       if (s.kind === "move") return { kind: "move", ...base, metres: s.metres, mode: s.mode };
       if (s.kind === "stop") return { kind: "stop", ...base, lat: s.lat, lng: s.lng, place: s.place };
-      return { kind: "gap", ...base, reason: s.reason, ongoing: s.ongoing };
+      return s.metres
+        ? { kind: "gap", ...base, reason: s.reason, ongoing: s.ongoing, metres: s.metres }
+        : { kind: "gap", ...base, reason: s.reason, ongoing: s.ongoing };
     }),
     flags: route.flags.map((f) => ({
       kind: f.kind,

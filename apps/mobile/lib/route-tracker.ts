@@ -9,9 +9,16 @@ import { apiClient } from './api';
  * Route tracking on the phone (ROUTE-TRACKING.md §3).
  *
  * From check-in to check-out, for people whose company switched it on and
- * who agreed, Android records a fix about once a minute through a
+ * who agreed, Android takes a satellite fix every few seconds through a
  * foreground service — with its notification showing the whole time — and
- * this file queues the fixes and sends them in batches. The server decides
+ * this file keeps the ones that add something and sends them in batches.
+ *
+ * Why every few seconds: a fix a minute is too sparse for the GPS to stay
+ * locked, so Android answers from mobile towers and Wi-Fi instead, and
+ * fixes a minute apart joined by straight lines cut across buildings. Ride
+ * and fitness apps sample every 1–5 s for the same reason. In the
+ * background Android hands them over once a minute, so the app wakes no
+ * more often than before. The server decides
  * whether to keep going: it answers "stop" once the day has closed (by
  * check-out or automatically), tracking was switched off, or consent was
  * withdrawn. Fixes taken offline are sent later with their own times.
@@ -24,11 +31,29 @@ import { apiClient } from './api';
 export const ROUTE_TASK = 'flowhrms-route';
 const QUEUE_FILE = `${FileSystem.documentDirectory ?? ''}route-queue.json`;
 /** Send when this many fixes wait, or this long after the last send. */
-const BATCH_POINTS = 10;
+const BATCH_POINTS = 60;
 const BATCH_EVERY_MS = 3 * 60_000;
-/** Never keep more than this many unsent (about 3 days of one a minute). */
-const QUEUE_MAX = 4_500;
-const SEND_MAX = 200;
+/** Never keep more than this many unsent (a long day on the move, offline). */
+const QUEUE_MAX = 12_000;
+const SEND_MAX = 400;
+/** How often the GPS is asked for a fix, and how often the background hears. */
+const FIX_EVERY_MS = 5_000;
+const DELIVER_EVERY_MS = 60_000;
+/**
+ * Which fixes to keep. Moving: every one. Standing still: one a minute, so
+ * silence still means something stopped. Never one that is only a
+ * tower or Wi-Fi guess (worse than GOOD_FIX_M), except as that minute's
+ * sign of life.
+ */
+const KEEP_EVERY_MS = 55_000;
+const GOOD_FIX_M = 40;
+const MOVING_MPS = 0.5;
+/**
+ * Bumped whenever the recording options change. Android keeps a running
+ * task's old options across app updates, so a phone recording with an
+ * older version is restarted with the new ones the next time the app opens.
+ */
+const OPTIONS_VERSION = 2;
 
 export type SignalKind =
   | 'STARTED'
@@ -60,6 +85,10 @@ interface Queue {
   points: QueuedPoint[];
   signals: QueuedSignal[];
   lastSentAt: number;
+  /** OPTIONS_VERSION of the recording now running. */
+  optionsVersion: number;
+  /** The last fix kept, sent or not, to judge the next one against. */
+  lastKept: { at: number; lat: number; lng: number } | null;
   /** The last signal of each kind, so one cause is reported once, not every minute. */
   lastSignal: Partial<Record<SignalKind, number>>;
 }
@@ -93,7 +122,7 @@ function withQueue<T>(fn: (q: Queue) => Promise<T> | T): Promise<T> {
 }
 
 async function readQueue(): Promise<Queue> {
-  const empty: Queue = { points: [], signals: [], lastSentAt: 0, lastSignal: {} };
+  const empty: Queue = { points: [], signals: [], lastSentAt: 0, optionsVersion: 0, lastKept: null, lastSignal: {} };
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) return empty;
   try {
     const info = await FileSystem.getInfoAsync(QUEUE_FILE);
@@ -103,6 +132,8 @@ async function readQueue(): Promise<Queue> {
       points: Array.isArray(parsed.points) ? parsed.points : [],
       signals: Array.isArray(parsed.signals) ? parsed.signals : [],
       lastSentAt: typeof parsed.lastSentAt === 'number' ? parsed.lastSentAt : 0,
+      optionsVersion: typeof parsed.optionsVersion === 'number' ? parsed.optionsVersion : 0,
+      lastKept: parsed.lastKept && typeof parsed.lastKept.at === 'number' ? parsed.lastKept : null,
       lastSignal: parsed.lastSignal && typeof parsed.lastSignal === 'object' ? parsed.lastSignal : {},
     };
   } catch {
@@ -137,6 +168,25 @@ async function batteryPct(): Promise<number | null> {
   } catch {
     return null;
   }
+}
+
+function metresBetween(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const rad = Math.PI / 180;
+  const h =
+    Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
+    Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(((b.lng - a.lng) * rad) / 2) ** 2;
+  return 2 * 6_371_000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** Worth keeping? See KEEP_EVERY_MS. */
+function worthKeeping(loc: Location.LocationObject, last: Queue['lastKept']): boolean {
+  if (!last || loc.timestamp - last.at >= KEEP_EVERY_MS) return true;
+  if (loc.timestamp <= last.at) return false;
+  const accuracy = loc.coords.accuracy ?? GOOD_FIX_M;
+  if (accuracy > GOOD_FIX_M) return false;
+  const moving = (loc.coords.speed ?? 0) >= MOVING_MPS;
+  const metres = metresBetween(last, { lat: loc.coords.latitude, lng: loc.coords.longitude });
+  return moving ? metres >= 3 : metres >= Math.max(10, accuracy);
 }
 
 // ---------------------------------------------------------------- sending
@@ -193,7 +243,9 @@ TaskManager.defineTask(ROUTE_TASK, async ({ data, error }) => {
   if (locations.length === 0) return;
   const battery = await batteryPct();
   await withQueue((q) => {
-    for (const loc of locations) {
+    for (const loc of [...locations].sort((a, b) => a.timestamp - b.timestamp)) {
+      if (!worthKeeping(loc, q.lastKept)) continue;
+      q.lastKept = { at: loc.timestamp, lat: loc.coords.latitude, lng: loc.coords.longitude };
       q.points.push({
         at: new Date(loc.timestamp).toISOString(),
         lat: loc.coords.latitude,
@@ -264,11 +316,15 @@ export async function requestPermissions(): Promise<PermissionState> {
 async function startRecording(kind: 'STARTED' | 'RESUMED'): Promise<boolean> {
   try {
     await Location.startLocationUpdatesAsync(ROUTE_TASK, {
-      accuracy: Location.Accuracy.High,
-      timeInterval: 60_000,
-      // Zero: a fix every minute even when standing still, so silence
+      // Satellites, kept locked: see the note at the top of this file.
+      accuracy: Location.Accuracy.BestForNavigation,
+      timeInterval: FIX_EVERY_MS,
+      // Zero: fixes keep coming even when standing still, so silence
       // always means something stopped — never that nobody moved.
       distanceInterval: 0,
+      // In the background, Android collects the fixes and hands them over
+      // once a minute: the GPS stays on, the app sleeps in between.
+      deferredUpdatesInterval: DELIVER_EVERY_MS,
       pausesUpdatesAutomatically: false,
       activityType: Location.ActivityType.OtherNavigation,
       showsBackgroundLocationIndicator: true,
@@ -278,6 +334,9 @@ async function startRecording(kind: 'STARTED' | 'RESUMED'): Promise<boolean> {
         notificationColor: '#6366F1',
         killServiceOnDestroy: false,
       },
+    });
+    await withQueue((q) => {
+      q.optionsVersion = OPTIONS_VERSION;
     });
     await reportSignal(kind, null, 0);
     return true;
@@ -343,6 +402,7 @@ export async function syncRouteTracking(): Promise<RouteState> {
     return { kind: 'needs', need: perms, status };
   }
   if (!running) await startRecording('RESUMED');
+  else if ((await withQueue((q) => q.optionsVersion)) !== OPTIONS_VERSION) await startRecording('RESUMED');
   await flushRoute(true);
   return { kind: 'recording', since: status.checkInAt };
 }
