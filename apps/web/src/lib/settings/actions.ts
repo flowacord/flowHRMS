@@ -124,6 +124,6 @@ export async function saveNotificationSettingsAction(
     ok: true,
     message: `Notification settings saved as version ${version}.`,
     detail:
-      "Notifications appear in the app. By email, push, SMS and WhatsApp they aren't available yet.",
+      "Notifications appear in the app and are pushed to phones. By email, SMS and WhatsApp they aren't available yet.",
   };
 }

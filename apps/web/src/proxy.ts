@@ -36,6 +36,9 @@ const PUBLIC_PATHS = [
   "/api/razorpay",
   // The uptime monitor's check: "ok" or "down", nothing else.
   "/api/health",
+  // The push sender's cron run. No cookie; a shared secret is the
+  // credential, checked by the route itself.
+  "/api/push",
   // Mobile app REST API endpoints
   "/api/v1",
 ];
@@ -57,6 +60,7 @@ const MARKETING_PATHS = [
   "/verify-email",
   "/api/razorpay",
   "/api/health",
+  "/api/push",
 ];
 
 function isPublic(pathname: string): boolean {

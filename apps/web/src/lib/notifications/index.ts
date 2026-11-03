@@ -5,17 +5,19 @@ import { devFixtureOffline } from "@/lib/auth/fixture";
 import type { AppSession } from "@/lib/auth/types";
 import { approversInScope } from "@/lib/authz/record-scope";
 import { proofReviewHref } from "@/lib/tasks/links";
+import { queuePushes, sendSoon, type PushOptions } from "@/lib/push/outbox";
 
 /**
  * In-app notifications (MODULES.md: Notifications is a CORE module).
  *
- * The in-app channel is the only one built: every notice below is written
- * here and nowhere else. Push, email, WhatsApp and SMS have no provider;
+ * Every notice below is written here and nowhere else: in-app, always, and
+ * a push to each of the person's phones in the same transaction
+ * (lib/push, PUSH-NOTIFICATIONS.md). Push follows the company's switch, its
+ * tick for the event in the settings matrix (when the notice has a row
+ * there), and its quiet hours. Email, WhatsApp and SMS have no provider;
  * their catalog flags are `built: false`, and settings show them as "Not
- * available yet" rather than as switches (./channels.ts). The event ×
- * channel matrix saved at /admin/settings/notifications is not read here —
- * with in-app the only channel, and always on, there is nothing to choose.
- * Account emails (invitations, receipts) are separate: lib/email.
+ * available yet" rather than as switches (./channels.ts). Account emails
+ * (invitations, receipts) are separate: lib/email.
  *
  * Titles are ≤60 characters and never guilt-framed: state the fact and the
  * next action (voice-and-microcopy.md §10).
@@ -29,9 +31,13 @@ interface NotificationInput {
   href?: string;
 }
 
-async function create(input: NotificationInput): Promise<void> {
+async function create(input: NotificationInput, push: PushOptions = {}): Promise<void> {
   if (devFixtureOffline()) return; // dev preview session has no database
-  await getDb().notification.create({ data: input });
+  const dueNow = await getDb().$transaction(async (tx) => {
+    const notification = await tx.notification.create({ data: input });
+    return queuePushes(tx, notification, push);
+  });
+  if (dueNow > 0) sendSoon();
 }
 
 /**
@@ -78,7 +84,7 @@ async function attendanceException(
           title: "Attendance needs your review",
           body: `${session.user.displayName} checked in outside the permitted area.`,
           href: `/admin/attendance?record=${recordId}`,
-        }),
+        }, { event: "attendance_exception" }),
       ),
   );
 }
@@ -122,7 +128,7 @@ async function leaveDecision(
         : `Leave ${decision === "APPROVED" ? "approved" : "rejected"}: ${dates}`,
     body: reason,
     href: "/leave",
-  });
+  }, { event: "leave_decision" });
 }
 
 /** A new leave request for approvers. */
@@ -143,7 +149,7 @@ async function leaveRequested(
           title: `Leave request: ${dates}`,
           body: `From ${session.user.displayName}.`,
           href: `/admin/leave?request=${requestId}`,
-        }),
+        }, { event: "leave_request" }),
       ),
   );
 }
@@ -161,7 +167,7 @@ async function taskAssigned(
     title: `New task from ${session.user.displayName.split(/\s+/)[0]}`,
     body: taskTitle,
     href: `/tasks/${taskId}`,
-  });
+  }, { event: "task_assigned" });
 }
 
 /** Proof submitted — for the task creator. */
@@ -177,7 +183,7 @@ async function proofSubmitted(
     title: "Proof submitted for review",
     body: taskTitle,
     href: proofReviewHref(taskId),
-  });
+  }, { event: "proof_submitted" });
 }
 
 /** Proof decision — for the assignee. */
@@ -201,7 +207,7 @@ async function proofDecision(
     title: title.slice(0, 60),
     body: reason,
     href: `/tasks/${taskId}`,
-  });
+  }, { event: "proof_decision" });
 }
 
 /**
@@ -281,7 +287,7 @@ async function passwordChanged(session: AppSession, at: Date): Promise<void> {
     title: "Your password was changed",
     body: `Changed ${when}. If this wasn't you, change it again now and tell your admin.`,
     href: "/account",
-  });
+  }, { urgent: true });
 }
 
 export const notify = {

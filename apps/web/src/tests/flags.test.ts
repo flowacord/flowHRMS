@@ -101,7 +101,6 @@ describe("evaluateAccess", () => {
   it("never counts an unbuilt switch as on — not by default, not when a company saved it on", () => {
     for (const [module, feature] of [
       ["ATTENDANCE", "gps_capture"],
-      ["NOTIFICATIONS", "push"],
       ["NOTIFICATIONS", "email"],
     ] as const) {
       for (const features of [{}, { [`${module}.${feature}`]: { enabled: true } }]) {

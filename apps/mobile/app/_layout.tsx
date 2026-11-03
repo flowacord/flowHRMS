@@ -2,7 +2,8 @@ import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import * as Notifications from 'expo-notifications';
 import 'react-native-reanimated';
 
 import { useColorScheme } from '@/components/useColorScheme';
@@ -13,6 +14,7 @@ import { AuthProvider, useAuth } from '@/lib/auth-context';
 // because Android may start the app without one just to deliver locations.
 import '@/lib/route-tracker';
 import { RouteTrackingProvider } from '@/lib/route-context';
+import { appPathFor, forgetTappedNotification, registerForPush, useTappedNotification } from '@/lib/push';
 
 export {
   // Catch any errors thrown by the Layout component.
@@ -98,6 +100,30 @@ function AuthNavigationGate({ children }: { children: React.ReactNode }) {
       router.replace('/login');
     }
   }, [user, isLoading, segments, router]);
+
+  // Push: this phone buzzes for whoever is signed in, in their current
+  // company — registered again on each opening and after switching company.
+  const userId = user?.id;
+  const tenantId = user?.tenant?.id;
+  useEffect(() => {
+    if (userId && tenantId) void registerForPush();
+  }, [userId, tenantId]);
+
+  // A tapped notification opens its screen — once someone is signed in and
+  // the splash has handed over, including when the tap started the app.
+  const response = useTappedNotification();
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    if (isLoading || !user || !response) return;
+    if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+    const firstSegment = segments[0] as string | undefined;
+    if (!firstSegment || firstSegment === 'index' || firstSegment === 'splash') return;
+    const id = response.notification.request.identifier;
+    if (opened.current === id) return;
+    opened.current = id;
+    router.push(appPathFor(response.notification.request.content.data?.href) as never);
+    forgetTappedNotification();
+  }, [response, user, isLoading, segments, router]);
 
   return <>{children}</>;
 }

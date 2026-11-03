@@ -34,16 +34,29 @@ export const NOTIFICATION_EVENTS = [
   // is one; saved policies may hold it.
 ] as const;
 
+/**
+ * `defaultOn`: ticked for an event until the company unticks it. Push is,
+ * so a company that never opens these settings still has phones buzz.
+ */
 export const NOTIFICATION_CHANNELS = [
-  { key: "in_app", label: "In-app", alwaysOn: true },
-  { key: "push", label: "Push", alwaysOn: false },
-  { key: "email", label: "Email", alwaysOn: false },
-  { key: "whatsapp", label: "WhatsApp", alwaysOn: false },
-  { key: "sms", label: "SMS", alwaysOn: false },
+  { key: "in_app", label: "In-app", alwaysOn: true, defaultOn: true },
+  { key: "push", label: "Push", alwaysOn: false, defaultOn: true },
+  { key: "email", label: "Email", alwaysOn: false, defaultOn: false },
+  { key: "whatsapp", label: "WhatsApp", alwaysOn: false, defaultOn: false },
+  { key: "sms", label: "SMS", alwaysOn: false, defaultOn: false },
 ] as const;
 
+export type NotificationEventKey = (typeof NOTIFICATION_EVENTS)[number]["key"];
+
+/** Quiet hours until a company saves its own: 9 pm to 7 am. */
+export const DEFAULT_QUIET_HOURS: NotificationPolicy["quietHours"] = {
+  enabled: true,
+  fromMinutes: 21 * 60,
+  toMinutes: 7 * 60,
+};
+
 export interface NotificationPolicy {
-  /** "event.channel" → enabled. Absent means off. */
+  /** "event.channel" → enabled. Absent means the channel's `defaultOn`. */
   matrix: Record<string, boolean>;
   quietHours: { enabled: boolean; fromMinutes: number; toMinutes: number };
 }

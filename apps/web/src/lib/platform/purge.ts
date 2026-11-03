@@ -82,6 +82,8 @@ export async function purgeTenant(
       await tx.platformActionCode.deleteMany({ where: t });
       // consent_records and data_requests are deliberately NOT removed: they
       // are evidence and must outlive the company (DPDP Act s.6(10)).
+      await tx.pushOutbox.deleteMany({ where: t });
+      await tx.pushDevice.deleteMany({ where: t });
       await tx.notification.deleteMany({ where: t });
       await tx.userFeatureException.deleteMany({ where: t });
       await tx.tenantFeatureSetting.deleteMany({ where: t });

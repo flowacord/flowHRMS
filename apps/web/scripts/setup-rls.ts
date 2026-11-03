@@ -109,6 +109,10 @@ const TENANT_TABLES = [
   "route_points",
   "route_signals",
   "route_days",
+  // Push notifications (PUSH-NOTIFICATIONS.md): the phones that get them,
+  // and what is still to be sent to each.
+  "push_devices",
+  "push_outbox",
   // Invitation sign-in set-ups that need following up: emails and sign-in ids.
   "identity_provisioning_operations",
   // Request counters for rate limiting (hashed keys only).
