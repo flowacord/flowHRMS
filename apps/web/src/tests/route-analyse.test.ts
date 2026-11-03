@@ -293,3 +293,128 @@ describe("metresBetween", () => {
     expect(Math.abs(metresBetween(OFFICE, north(1000)) - 1000)).toBeLessThan(2);
   });
 });
+
+// ------------------------------------------------------- a fix every 5 s
+
+/** Repeatable noise: the same "random" GPS scatter on every run. */
+function scatter(seed: number) {
+  let x = seed;
+  const next = () => ((x = (x * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
+  // Roughly normal, from the sum of four uniforms.
+  return (sd: number) => ((next() + next() + next() + next() - 2) / 0.577) * sd;
+}
+const east = (m: number) => m / (111_320 * Math.cos((OFFICE.lat * Math.PI) / 180));
+
+/** A walk at 1.3 m/s, 400 m north then 300 m east, a fix every 5 s, scattered by ~5 m. */
+function walkAroundTheCorner(sd = 5, accuracyM = 8): { points: RoutePointIn[]; truth: (k: number) => [number, number] } {
+  const noise = scatter(7);
+  const truth = (k: number): [number, number] => {
+    const along = k * 5 * 1.3;
+    return along <= 400 ? [along, 0] : [400, Math.min(300, along - 400)];
+  };
+  const points: RoutePointIn[] = [];
+  for (let k = 0; k * 5 * 1.3 <= 700; k++) {
+    const [n, e] = truth(k);
+    points.push({
+      at: new Date(at("10:00").getTime() + k * 5_000),
+      lat: OFFICE.lat + (n + noise(sd)) / 111_320,
+      lng: OFFICE.lng + east(e + noise(sd)),
+      accuracyM,
+      speedMps: 1.3,
+      isMocked: false,
+      batteryPct: 80,
+    });
+  }
+  return { points, truth };
+}
+
+describe("a walk recorded every few seconds", () => {
+  const day = (points: RoutePointIn[]) =>
+    analyseDay({ points, signals: [], checkInAt: at("09:59"), checkOutAt: at("10:10"), now: at("10:10") });
+
+  it("measures the walk to within a few per cent, turn included", () => {
+    const { points } = walkAroundTheCorner();
+    const d = day(points);
+    expect(d.segments.map((s) => s.kind)).toEqual(["move"]);
+    expect(d.segments[0].kind === "move" && d.segments[0].mode).toBe("walk");
+    expect(d.totals.metres).toBeGreaterThan(665);
+    expect(d.totals.metres).toBeLessThan(735);
+  });
+
+  it("draws the line along the street, not across the scatter", () => {
+    const { points } = walkAroundTheCorner();
+    const path = day(points).path;
+    expect(path.length).toBeGreaterThan(40);
+    // Every drawn point within 10 m of the two streets walked: on the street.
+    const off = path.map(([lat, lng]) => {
+      const n = (lat - OFFICE.lat) * 111_320;
+      const e = (lng - OFFICE.lng) / east(1);
+      const toNorthStreet = n <= 400 ? Math.abs(e) : Math.hypot(e, n - 400);
+      const toEastStreet = e >= 0 && e <= 300 ? Math.abs(n - 400) : Infinity;
+      return Math.min(toNorthStreet, toEastStreet);
+    });
+    expect(Math.max(...off)).toBeLessThan(10);
+  });
+
+  it("ignores a single fix that leaps out and back", () => {
+    const { points } = walkAroundTheCorner();
+    const spiked = points.map((p, k) => (k === 30 ? { ...p, lng: p.lng + east(70), accuracyM: 12 } : p));
+    const clean = day(points).totals.metres;
+    expect(Math.abs(day(spiked).totals.metres - clean)).toBeLessThan(10);
+  });
+});
+
+describe("rough positions from mobile towers and Wi-Fi", () => {
+  const hop = [
+    [0, 0, 300],
+    [-280, 200, 200],
+    [-140, -60, 90],
+    [-280, 200, 200],
+    [0, 0, 300],
+    [-140, -60, 100],
+  ] as const;
+  /** Fixes hopping between a few fixed spots, one a minute from `from`. */
+  const rough = (from: string, count: number) =>
+    Array.from({ length: count }, (_, k) => {
+      const [n, e, acc] = hop[k % hop.length];
+      return {
+        at: new Date(at(from).getTime() + k * 60_000),
+        lat: OFFICE.lat + n / 111_320,
+        lng: OFFICE.lng + east(e),
+        accuracyM: acc,
+        speedMps: 0,
+        isMocked: false,
+        batteryPct: 80,
+      } satisfies RoutePointIn;
+    });
+
+  it("never zigzags them into a walk: an hour without GPS shows as that", () => {
+    const points = [...minutes("09:00", "09:30", () => 0), ...rough("09:31", 59), ...minutes("10:30", "11:00", () => 0)];
+    const d = analyseDay({ points, signals: [], checkInAt: at("09:00"), checkOutAt: at("11:00"), now: at("12:00") });
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop", "gap", "stop"]);
+    expect(d.segments[1]).toMatchObject({ kind: "gap", reason: "weak_gps" });
+    expect(d.totals.metres).toBe(0);
+    expect(d.path).toEqual([]);
+    expect(d.flags.map((f) => f.kind)).toEqual(["gap"]);
+    expect(d.flags[0].text).toContain("no GPS fix");
+  });
+
+  it("lets rough fixes that agree with where someone sat keep the stop going", () => {
+    const near = (from: string, count: number) =>
+      rough(from, count).map((p, k) => ({ ...p, ...north(k % 2 ? 40 : -30), accuracyM: 80 }));
+    const points = [...minutes("09:00", "09:30", () => 0), ...near("09:31", 30), ...minutes("10:01", "10:30", () => 0)];
+    const d = analyseDay({ points, signals: [], checkInAt: at("09:00"), checkOutAt: at("10:30"), now: at("12:00") });
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop"]);
+    expect(d.totals.metres).toBe(0);
+  });
+
+  it("counts at least the straight line when someone went somewhere without GPS", () => {
+    const points = [...minutes("09:00", "09:20", () => 0), ...rough("09:21", 20), ...minutes("09:41", "10:00", () => 2_000)];
+    const d = analyseDay({ points, signals: [], checkInAt: at("09:00"), checkOutAt: at("10:00"), now: at("12:00") });
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop", "gap", "stop"]);
+    expect(d.segments[1]).toMatchObject({ kind: "gap", reason: "weak_gps" });
+    const gap = d.segments[1];
+    expect(gap.kind === "gap" && Math.abs((gap.metres ?? 0) - 2_000)).toBeLessThan(5);
+    expect(Math.abs(d.totals.metres - 2_000)).toBeLessThan(5);
+  });
+});

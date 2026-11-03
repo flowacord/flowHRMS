@@ -1,6 +1,6 @@
 # FlowHRMS — Route tracking (Field visits)
 
-Version: 1.0 | Date: 2 November 2026 | Status: approved by the owner (2 Nov 2026), after reviewing a competitor demo. It reverses MODULES.md's exclusion of continuous location tracking for companies that switch it on (MODULES.md Amendment 5).
+Version: 1.1 | Date: 3 November 2026 (1.1: a fix every 5 s, rough fixes kept off the line, smoothing) | Status: approved by the owner (2 Nov 2026), after reviewing a competitor demo. It reverses MODULES.md's exclusion of continuous location tracking for companies that switch it on (MODULES.md Amendment 5).
 
 ## 1. Why
 
@@ -33,9 +33,13 @@ Owners and managers want to see the whole working day of their field staff: wher
   3. It records the `work_route` consent.
   4. It starts recording.
 - **Recording** uses `expo-location` background updates with an Android foreground service and a visible notification:
-  - a fix about every 60 s at high accuracy, even when standing still, so silence always means something stopped;
+  - a satellite fix every **5 s** (best-for-navigation accuracy), even when standing still, so silence always means something stopped. In the background Android hands the fixes over once a minute, so the app wakes no more often than before.
+    - Why 5 s: at one fix a minute the GPS can't stay locked, so Android answers from mobile towers and Wi-Fi. Those fixes hop between a few fixed spots hundreds of metres apart, and joined by straight lines they zigzag across buildings (seen on 3 Nov 2026: 2.6 km "walked" from fixes 80–300 m out). Ride and fitness apps sample every 1–5 s for the same reason.
+    - The cost: the GPS stays on during working hours, like a navigation app. Expect noticeably more battery use on a day spent outdoors.
+  - **What the phone keeps:** every fix while moving (speed at least 0.5 m/s); while still, a fix only once it is 10 m or its own accuracy away. Either way one a minute as a sign of life. A fix worse than 40 m is kept only as that sign of life.
   - each fix carries time, coordinates, accuracy, speed, the mock-location flag and battery level.
-- **Queue:** fixes go to a file queue. They are uploaded in batches of up to 200 when 10 are waiting or 3 minutes have passed, and again whenever the app opens. Offline fixes upload later with their own times, so no signal never shows as a gap.
+  - **After an app update** the running recording keeps its old settings (Android stores them). The app restarts it with the new ones the next time it is opened (`OPTIONS_VERSION`).
+- **Queue:** fixes go to a file queue (at most 12,000). They are uploaded in batches of up to 400 when 60 are waiting or 3 minutes have passed, and again whenever the app opens. Offline fixes upload later with their own times, so no signal never shows as a gap.
 - **Signals:** the phone reports when it knows why it can't record:
   - permission refused;
   - "all the time" refused;
@@ -50,12 +54,17 @@ Owners and managers want to see the whole working day of their field staff: wher
 
 - **Clean the points.**
   - Fake-GPS points are dropped and flagged.
-  - Points worse than 150 m accuracy count as "alive" but are not used for distance.
+  - Points worse than 150 m accuracy count as "alive" but place nobody.
+  - **Only good fixes (40 m or better) draw the line and add distance.** Worse ones come from towers and Wi-Fi. Between two good fixes, rough ones mean one of two things:
+    - each is within its own accuracy (plus 25 m) of where the person was, so they **stayed put**, and the stop carries on;
+    - or not. For longer than 5 minutes that is a **"no GPS" gap** (reason `weak_gps`, "The phone had no GPS fix, only rough positions"), drawn dashed, not a zigzag. It adds the straight line between the good fixes either side to the day's distance: at least that far was covered. Gaps without GPS that touch merge into one.
   - A step faster than 250 km/h and longer than 2 km is an impossible jump, dropped and flagged.
+  - **Spikes:** a single good-looking fix that leaps out and straight back within 3 minutes, or that needs over 250 km/h to reach, is dropped. A phone indoors does this, confidently, about 60 m out.
+  - **Smoothing:** the good fixes are Kalman-smoothed forwards and back (Rauch–Tung–Striebel, constant speed, each fix weighed by its own accuracy). This takes out the few metres of scatter so the line sits on the street walked. Stops and moves are then found on the smoothed track.
 - **Stops:** at least 5 minutes within 120 m. Each stop is named after the nearest company location or saved place inside that place's radius.
   - **Still so far.** The latest points can be a stop sooner: at least 3 points over 2 minutes, each within its own accuracy plus 25 m of their middle. A phone lying indoors wanders tens of metres while nobody moves, and that must never show as a walk.
 - **Moves:** the stretch between stops, with distance summed from the points. It is called Walk below 7 km/h on average, and Travel above.
-  - A step counts only when it is longer than the two points' accuracy added together. Each point's accuracy is taken as at most 50 m, or 20 m when the phone gave none. So wobbling in place adds nothing.
+  - A step counts only when it is longer than the two points' accuracy added together (and at least 8 m). Each point's accuracy is taken as at most 50 m, or 20 m when the phone gave none. So wobbling in place adds nothing. With fixes 5 s apart a walk's turns still count: a simulated 700 m walk round a corner measures within a few per cent, the line within 10 m of the street.
   - A stretch under 5 minutes is dropped as wobble if it covers under 50 m, or if it never leaves the wobble around its middle.
 - **"Nothing received from the phone"** means no usable position at all. In the first minute, a single point shows on the map, not that message.
 - **Gaps:** more than 10 minutes with no point while the day is open. This includes from check-in to the first point, and from the last point to check-out or now.
