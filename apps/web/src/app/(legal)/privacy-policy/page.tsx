@@ -226,8 +226,11 @@ export default function PrivacyPolicyPage() {
           <li>Where a company uses field visits, location is also saved at each visit tap — and you can refuse it; visits are then recorded without location.</li>
           <li>
             <strong className="text-text-primary">Route tracking.</strong> Where your company switches it on for you and you agree, the app records
-            your location about once a minute from check-in to check-out — even when the app is closed — with your battery
-            level and whether a fake-location app was used. Android shows a notification the whole time. It never records
+            your location every few seconds from check-in to check-out (about once a minute while you are still) — even
+            when the app is closed — with your battery level and whether a fake-location app was used. If you also allow
+            &ldquo;Physical activity&rdquo;, it records the steps your phone counts, which way it faces, and whether you are
+            still, walking, cycling or in a vehicle, to follow your route where GPS can&rsquo;t reach; refusing it changes
+            nothing else. Android shows a notification the whole time. It never records
             before check-in or after check-out, and stops the moment you check out. You see your own route exactly as your
             manager does. Route points are deleted after 60 days; the day&rsquo;s summary stays with your attendance. If you
             refuse, you still check in as usual and your manager sees that your route isn&rsquo;t shared. You can change your

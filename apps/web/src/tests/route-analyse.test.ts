@@ -418,3 +418,90 @@ describe("rough positions from mobile towers and Wi-Fi", () => {
     expect(Math.abs(d.totals.metres - 2_000)).toBeLessThan(5);
   });
 });
+
+// ------------------------------------------------- activity and dead reckoning
+
+describe("what the phone's sensors say", () => {
+  it("calls a crawl through traffic a drive when the phone says vehicle", () => {
+    const points = minutes("09:00", "09:30", (i) => i * 100, { activity: "vehicle" }); // ~6 km/h
+    const d = analyseDay({ points, signals: [], checkInAt: at("09:00"), checkOutAt: at("09:30"), now: at("10:00") });
+    expect(d.segments.map((s) => s.kind)).toEqual(["move"]);
+    expect(d.segments[0].kind === "move" && d.segments[0].mode).toBe("travel");
+  });
+
+  it("calls a brisk walk a walk when the phone says walking, whatever the speed", () => {
+    const points = minutes("09:00", "09:20", (i) => i * 130, { activity: "walking" }); // ~7.8 km/h
+    const d = analyseDay({ points, signals: [], checkInAt: at("09:00"), checkOutAt: at("09:20"), now: at("10:00") });
+    expect(d.segments[0].kind === "move" && d.segments[0].mode).toBe("walk");
+  });
+});
+
+describe("dead reckoning through a short stretch without GPS", () => {
+  /** The corner walk with the GPS lost from 300 m to 500 m along, and the steps the phone counted throughout. */
+  function walkWithGap(stride = 0.65, offsetDeg = 40) {
+    const { points, truth } = walkAroundTheCorner();
+    const along = (p: RoutePointIn) => ((p.at.getTime() - at("10:00").getTime()) / 1000) * 1.3;
+    const kept = points.filter((p) => along(p) < 300 || along(p) > 500);
+    const noise = scatter(11);
+    const steps = [];
+    const end = points[points.length - 1].at.getTime();
+    for (let t = at("10:00").getTime(); t < end; t += 2_000) {
+      const a = ((t - at("10:00").getTime()) / 1000) * 1.3;
+      const bearing = a <= 400 ? 0 : 90; // north, then east
+      steps.push({
+        at: new Date(t),
+        steps: Math.round((2 * 1.3) / stride),
+        // The phone sits in a pocket at its own angle to the way they walk.
+        headingDeg: (bearing + offsetDeg + noise(4) + 360) % 360,
+      });
+    }
+    return { points: kept, steps, truth };
+  }
+  const day = (points: RoutePointIn[], steps?: Array<{ at: Date; steps: number; headingDeg: number | null }>) =>
+    analyseDay({ points, steps, signals: [], checkInAt: at("09:59"), checkOutAt: at("10:10"), now: at("10:10") });
+  const offStreet = (path: Array<[number, number]>) =>
+    Math.max(
+      ...path.map(([lat, lng]) => {
+        const n = (lat - OFFICE.lat) * 111_320;
+        const e = (lng - OFFICE.lng) / east(1);
+        const toNorth = n <= 400 ? Math.abs(e) : Math.hypot(e, n - 400);
+        const toEast = e >= 0 && e <= 300 ? Math.abs(n - 400) : Infinity;
+        return Math.min(toNorth, toEast);
+      }),
+    );
+
+  it("follows the walk round the corner, where a straight line would cut it", () => {
+    const { points, steps } = walkWithGap();
+    const without = day(points);
+    const withSteps = day(points, steps);
+    const nearCorner = (path: Array<[number, number]>) =>
+      Math.min(...path.map(([lat, lng]) => Math.hypot((lat - OFFICE.lat) * 111_320 - 400, (lng - OFFICE.lng) / east(1))));
+    // Without steps: a straight line across the corner, ~60 m short.
+    expect(without.totals.metres).toBeLessThan(660);
+    expect(nearCorner(without.path)).toBeGreaterThan(60);
+    // With them: round the corner, on the streets, and the right length.
+    expect(nearCorner(withSteps.path)).toBeLessThan(15);
+    expect(offStreet(withSteps.path)).toBeLessThan(15);
+    expect(withSteps.totals.metres).toBeGreaterThan(665);
+    expect(withSteps.totals.metres).toBeLessThan(735);
+    expect(withSteps.segments.map((s) => s.kind)).toEqual(["move"]);
+  });
+
+  it("never dead-reckons a drive: too few steps for the distance", () => {
+    const { points } = walkWithGap();
+    const few = [{ at: new Date(at("10:00").getTime() + 260_000), steps: 12, headingDeg: 10 }];
+    expect(day(points, few).totals.metres).toBe(day(points).totals.metres);
+  });
+
+  it("leaves a gap longer than ten minutes alone", () => {
+    const points = [...minutes("09:00", "09:20", () => 0), ...minutes("09:32", "09:50", () => 600)];
+    const steps = Array.from({ length: 300 }, (_, k) => ({
+      at: new Date(at("09:21").getTime() + k * 2_000),
+      steps: 3,
+      headingDeg: 0,
+    }));
+    const d = analyseDay({ points, steps, signals: [], checkInAt: at("09:00"), checkOutAt: at("09:50"), now: at("10:00") });
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop", "gap", "stop"]);
+    expect(d.path).toEqual([]);
+  });
+});

@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.flowhrms'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.flowhrmsmotion"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // The same Play services location library expo-location uses.
+  implementation 'com.google.android.gms:play-services-location:21.0.1'
+}

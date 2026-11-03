@@ -4,6 +4,14 @@ import * as TaskManager from 'expo-task-manager';
 import * as Battery from 'expo-battery';
 import * as FileSystem from 'expo-file-system/legacy';
 import { apiClient } from './api';
+import {
+  activitiesAt,
+  drainSteps,
+  requestMotionPermission,
+  startMotion,
+  stopMotion,
+  type Activity,
+} from './motion';
 
 /**
  * Route tracking on the phone (ROUTE-TRACKING.md §3).
@@ -13,12 +21,17 @@ import { apiClient } from './api';
  * foreground service — with its notification showing the whole time — and
  * this file keeps the ones that add something and sends them in batches.
  *
- * Why every few seconds: a fix a minute is too sparse for the GPS to stay
- * locked, so Android answers from mobile towers and Wi-Fi instead, and
- * fixes a minute apart joined by straight lines cut across buildings. Ride
- * and fitness apps sample every 1–5 s for the same reason. In the
+ * Why every 2 s: a fix a minute is too sparse for the GPS to stay locked,
+ * so Android answers from mobile towers and Wi-Fi instead, and fixes a
+ * minute apart joined by straight lines cut across buildings. Navigation
+ * and fitness apps sample every 1–2 s for the same reason. In the
  * background Android hands them over once a minute, so the app wakes no
- * more often than before. The server decides
+ * more often than before.
+ *
+ * Alongside, when the person allows "Physical activity" (./motion.ts):
+ * steps with the way the phone faced, so the server can follow a walk
+ * through a short stretch without GPS, and what they were doing (still,
+ * walking, in a vehicle), attached to each fix. The server decides
  * whether to keep going: it answers "stop" once the day has closed (by
  * check-out or automatically), tracking was switched off, or consent was
  * withdrawn. Fixes taken offline are sent later with their own times.
@@ -34,10 +47,12 @@ const QUEUE_FILE = `${FileSystem.documentDirectory ?? ''}route-queue.json`;
 const BATCH_POINTS = 60;
 const BATCH_EVERY_MS = 3 * 60_000;
 /** Never keep more than this many unsent (a long day on the move, offline). */
-const QUEUE_MAX = 12_000;
-const SEND_MAX = 400;
+const QUEUE_MAX = 20_000;
+const SEND_MAX = 450;
+const STEPS_MAX = 20_000;
+const SEND_STEPS_MAX = 900;
 /** How often the GPS is asked for a fix, and how often the background hears. */
-const FIX_EVERY_MS = 5_000;
+const FIX_EVERY_MS = 2_000;
 const DELIVER_EVERY_MS = 60_000;
 /**
  * Which fixes to keep. Moving: every one. Standing still: one a minute, so
@@ -53,7 +68,7 @@ const MOVING_MPS = 0.5;
  * task's old options across app updates, so a phone recording with an
  * older version is restarted with the new ones the next time the app opens.
  */
-const OPTIONS_VERSION = 2;
+const OPTIONS_VERSION = 3;
 
 export type SignalKind =
   | 'STARTED'
@@ -73,6 +88,13 @@ interface QueuedPoint {
   speedMps: number | null;
   isMocked: boolean;
   batteryPct: number | null;
+  activity: Activity | null;
+}
+
+interface QueuedStep {
+  at: string;
+  steps: number;
+  headingDeg: number | null;
 }
 
 interface QueuedSignal {
@@ -83,8 +105,11 @@ interface QueuedSignal {
 
 interface Queue {
   points: QueuedPoint[];
+  steps: QueuedStep[];
   signals: QueuedSignal[];
   lastSentAt: number;
+  /** Asked for "Physical activity" already (Android shows it once anyway). */
+  motionAsked: boolean;
   /** OPTIONS_VERSION of the recording now running. */
   optionsVersion: number;
   /** The last fix kept, sent or not, to judge the next one against. */
@@ -122,7 +147,16 @@ function withQueue<T>(fn: (q: Queue) => Promise<T> | T): Promise<T> {
 }
 
 async function readQueue(): Promise<Queue> {
-  const empty: Queue = { points: [], signals: [], lastSentAt: 0, optionsVersion: 0, lastKept: null, lastSignal: {} };
+  const empty: Queue = {
+    points: [],
+    steps: [],
+    signals: [],
+    lastSentAt: 0,
+    motionAsked: false,
+    optionsVersion: 0,
+    lastKept: null,
+    lastSignal: {},
+  };
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) return empty;
   try {
     const info = await FileSystem.getInfoAsync(QUEUE_FILE);
@@ -130,8 +164,10 @@ async function readQueue(): Promise<Queue> {
     const parsed = JSON.parse(await FileSystem.readAsStringAsync(QUEUE_FILE)) as Partial<Queue>;
     return {
       points: Array.isArray(parsed.points) ? parsed.points : [],
+      steps: Array.isArray(parsed.steps) ? parsed.steps : [],
       signals: Array.isArray(parsed.signals) ? parsed.signals : [],
       lastSentAt: typeof parsed.lastSentAt === 'number' ? parsed.lastSentAt : 0,
+      motionAsked: parsed.motionAsked === true,
       optionsVersion: typeof parsed.optionsVersion === 'number' ? parsed.optionsVersion : 0,
       lastKept: parsed.lastKept && typeof parsed.lastKept.at === 'number' ? parsed.lastKept : null,
       lastSignal: parsed.lastSignal && typeof parsed.lastSignal === 'object' ? parsed.lastSignal : {},
@@ -144,6 +180,7 @@ async function readQueue(): Promise<Queue> {
 async function writeQueue(q: Queue): Promise<void> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) return;
   if (q.points.length > QUEUE_MAX) q.points = q.points.slice(-QUEUE_MAX);
+  if (q.steps.length > STEPS_MAX) q.steps = q.steps.slice(-STEPS_MAX);
   try {
     await FileSystem.writeAsStringAsync(QUEUE_FILE, JSON.stringify(q));
   } catch {
@@ -186,7 +223,7 @@ function worthKeeping(loc: Location.LocationObject, last: Queue['lastKept']): bo
   if (accuracy > GOOD_FIX_M) return false;
   const moving = (loc.coords.speed ?? 0) >= MOVING_MPS;
   const metres = metresBetween(last, { lat: loc.coords.latitude, lng: loc.coords.longitude });
-  return moving ? metres >= 3 : metres >= Math.max(10, accuracy);
+  return moving ? metres >= 2 : metres >= Math.max(10, accuracy);
 }
 
 // ---------------------------------------------------------------- sending
@@ -203,8 +240,12 @@ export async function flushRoute(force = false): Promise<'continue' | 'stop' | n
   try {
     const batch = await withQueue((q) => {
       const due = force || q.points.length >= BATCH_POINTS || Date.now() - q.lastSentAt >= BATCH_EVERY_MS;
-      if (!due || (q.points.length === 0 && q.signals.length === 0)) return null;
-      return { points: q.points.slice(0, SEND_MAX), signals: q.signals.slice(0, 50) };
+      if (!due || (q.points.length === 0 && q.steps.length === 0 && q.signals.length === 0)) return null;
+      return {
+        points: q.points.slice(0, SEND_MAX),
+        steps: q.steps.slice(0, SEND_STEPS_MAX),
+        signals: q.signals.slice(0, 50),
+      };
     });
     if (!batch) return null;
 
@@ -218,8 +259,10 @@ export async function flushRoute(force = false): Promise<'continue' | 'stop' | n
 
     await withQueue((q) => {
       const sentPoints = new Set(batch.points.map((p) => p.at));
+      const sentSteps = new Set(batch.steps.map((p) => p.at));
       const sentSignals = new Set(batch.signals.map((s) => `${s.at}|${s.kind}`));
       q.points = q.points.filter((p) => !sentPoints.has(p.at));
+      q.steps = q.steps.filter((p) => !sentSteps.has(p.at));
       q.signals = q.signals.filter((s) => !sentSignals.has(`${s.at}|${s.kind}`));
       q.lastSentAt = Date.now();
     });
@@ -241,10 +284,19 @@ TaskManager.defineTask(ROUTE_TASK, async ({ data, error }) => {
   }
   const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations ?? [];
   if (locations.length === 0) return;
+  // Android may have restarted the app just to deliver these: start the
+  // step counter and activity again (it does nothing when already running).
+  startMotion();
   const battery = await batteryPct();
+  const sorted = [...locations].sort((a, b) => a.timestamp - b.timestamp);
+  const doing = activitiesAt(sorted.map((loc) => loc.timestamp));
+  const steps = drainSteps();
   await withQueue((q) => {
-    for (const loc of [...locations].sort((a, b) => a.timestamp - b.timestamp)) {
-      if (!worthKeeping(loc, q.lastKept)) continue;
+    for (const s of steps) {
+      q.steps.push({ at: new Date(s.at).toISOString(), steps: s.steps, headingDeg: s.headingDeg });
+    }
+    sorted.forEach((loc, k) => {
+      if (!worthKeeping(loc, q.lastKept)) return;
       q.lastKept = { at: loc.timestamp, lat: loc.coords.latitude, lng: loc.coords.longitude };
       q.points.push({
         at: new Date(loc.timestamp).toISOString(),
@@ -254,8 +306,9 @@ TaskManager.defineTask(ROUTE_TASK, async ({ data, error }) => {
         speedMps: loc.coords.speed !== null && loc.coords.speed >= 0 ? loc.coords.speed : null,
         isMocked: Boolean((loc as { mocked?: boolean }).mocked),
         batteryPct: battery,
+        activity: doing[k],
       });
-    }
+    });
   });
   try {
     if (await Battery.isLowPowerModeEnabledAsync()) await reportSignal('BATTERY_SAVER', null, 3 * 60 * 60_000);
@@ -275,6 +328,7 @@ export async function isRecording(): Promise<boolean> {
 }
 
 async function stopRecording(): Promise<void> {
+  stopMotion();
   if (await isRecording()) {
     try {
       await Location.stopLocationUpdatesAsync(ROUTE_TASK);
@@ -338,6 +392,7 @@ async function startRecording(kind: 'STARTED' | 'RESUMED'): Promise<boolean> {
     await withQueue((q) => {
       q.optionsVersion = OPTIONS_VERSION;
     });
+    startMotion();
     await reportSignal(kind, null, 0);
     return true;
   } catch (err) {
@@ -401,8 +456,16 @@ export async function syncRouteTracking(): Promise<RouteState> {
     await flushRoute(true);
     return { kind: 'needs', need: perms, status };
   }
+  // People who turned sharing on before steps were recorded are asked once.
+  if (!(await withQueue((q) => q.motionAsked))) {
+    await withQueue((q) => {
+      q.motionAsked = true;
+    });
+    await requestMotionPermission();
+  }
   if (!running) await startRecording('RESUMED');
   else if ((await withQueue((q) => q.optionsVersion)) !== OPTIONS_VERSION) await startRecording('RESUMED');
+  else startMotion();
   await flushRoute(true);
   return { kind: 'recording', since: status.checkInAt };
 }
@@ -415,6 +478,11 @@ export async function turnOnRouteSharing(): Promise<RouteState> {
     await flushRoute(true);
     return status ? { kind: 'needs', need: perms, status } : { kind: 'off' };
   }
+  // Optional: steps and activity. Refusing changes nothing else.
+  await withQueue((q) => {
+    q.motionAsked = true;
+  });
+  await requestMotionPermission();
   if (status?.record && !(await isRecording())) await startRecording('STARTED');
   await flushRoute(true);
   return status?.record ? { kind: 'recording', since: status.checkInAt } : { kind: 'off' };

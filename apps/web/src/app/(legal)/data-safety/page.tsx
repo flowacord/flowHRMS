@@ -78,6 +78,8 @@ export default function DataSafetyPage() {
           rows={[
             ["Personal info", "Name, email address, mobile number; employee code, designation and department; company name and address (owners)", "Account, sign-in, employment record", "Yes"],
             ["Precise location", "Latitude, longitude and accuracy at the moment you check in or out", "Record attendance and confirm the place of work", "Yes, to check in from the Attendance screen"],
+            ["Precise location — route", "Your position every few seconds from check-in to check-out, with battery level, only where your company switches route tracking on for you and you agree", "Show your working day's route and distance to you and your manager", "Optional"],
+            ["Fitness info — physical activity", "Steps the phone counts, which way it faces, and whether you are still, walking, cycling or in a vehicle — during route tracking only, if you allow it", "Follow your route where GPS can't reach, and tell walking from driving", "Optional"],
             ["Photos", "Profile photo; photos you attach as proof of a task", "Profile, ID card, proof of work", "Optional"],
             ["Files and documents", "Documents you upload, such as ID or address proof; receipts", "Employment records your company needs; expenses", "Optional"],
             ["Pay information", "Salary details and payslips your employer prepares", "To show you your pay", "Set by your employer"],
@@ -98,7 +100,9 @@ export default function DataSafetyPage() {
           head={["Permission", "When it is used"]}
           minWidth={480}
           rows={[
-            ["Location — while using the app", "When you check in or out, and on the Attendance screen to show your position first. Never in the background."],
+            ["Location — while using the app", "When you check in or out, and on the Attendance screen to show your position first."],
+            ["Location — all the time", "Only for route tracking, where your company switches it on for you and you agree: from check-in to check-out, with a notification showing the whole time."],
+            ["Physical activity", "Only during route tracking, if you allow it: steps and whether you are walking or in a vehicle. Refusing it changes nothing else."],
             ["Camera", "Only when you choose to take a photo, for example as proof of a task."],
             ["Photos and files", "Only the items you pick with Android's picker, to upload them."],
           ]}
@@ -109,7 +113,7 @@ export default function DataSafetyPage() {
       <LegalSection id="not-collected" title="What the app does not collect">
         <List>
           <li>Biometric data — no fingerprint, face or voice recognition.</li>
-          <li>Location in the background or between check-in and check-out.</li>
+          <li>Location before check-in or after check-out, or in the background at all unless route tracking applies to you.</li>
           <li>Contacts, call logs, SMS, or your photo gallery beyond the items you pick.</li>
           <li>Advertising IDs, browsing history or usage analytics.</li>
           <li>Bank account numbers — FlowHRMS has no fields for them.</li>

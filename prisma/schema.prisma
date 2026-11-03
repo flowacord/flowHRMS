@@ -205,6 +205,7 @@ model Tenant {
   fieldLegs         FieldLeg[]
   fieldConveyances  FieldConveyance[]
   routePoints       RoutePoint[]
+  routeSteps        RouteStep[]
   routeSignals      RouteSignal[]
   routeDays         RouteDay[]
   pushDevices       PushDevice[]
@@ -466,6 +467,7 @@ model AttendanceRecord {
   punches    AttendancePunch[]
   fieldTrips FieldTrip[]
   routePoints  RoutePoint[]
+  routeSteps   RouteStep[]
   routeSignals RouteSignal[]
   routeDay     RouteDay?
 
@@ -1750,6 +1752,9 @@ model RoutePoint {
   /// The phone said the position came from a mock-location app.
   isMocked     Boolean  @default(false)
   batteryPct   Int?
+  /// What Android's activity recognition said: still, walking, running,
+  /// cycling or vehicle. Null when unknown or not allowed.
+  activity     String?
 
   tenant Tenant           @relation(fields: [tenantId], references: [id])
   record AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
@@ -1778,6 +1783,32 @@ model RouteSignal {
   @@unique([membershipId, at, kind])
   @@index([tenantId, recordId, at])
   @@map("route_signals")
+}
+
+/// Steps the phone counted in one 2-second bucket, with the way it faced
+/// (ROUTE-TRACKING.md §3). Only buckets with steps. Dead reckoning follows
+/// a walk through a short stretch without GPS from these. Same retention
+/// as the points.
+model RouteStep {
+  id           BigInt   @id @default(autoincrement())
+  tenantId     String   @db.Uuid
+  membershipId String   @db.Uuid
+  recordId     String   @db.Uuid
+  /// The start of the bucket, by the phone's clock.
+  at           DateTime
+  steps        Int
+  /// Degrees from north; null when the phone kept turning.
+  headingDeg   Float?
+  receivedAt   DateTime @default(now())
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id])
+  record AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
+
+  /// A batch sent twice is stored once.
+  @@unique([membershipId, at])
+  @@index([tenantId, recordId, at])
+  @@index([tenantId, at])
+  @@map("route_steps")
 }
 
 /// One working day's route at a glance: where the person was last seen,
