@@ -40,8 +40,7 @@ const UNBUILT_FEATURES = [
   "TASKS.gps_proof",
   "TASKS.daily_report",
   // Hardening batch 7: read only to paint a status, never to send. notify()
-  // writes in-app notices and nothing else (lib/notifications/index.ts).
-  "NOTIFICATIONS.push",
+  // writes in-app notices and pushes (lib/push), nothing else.
   "NOTIFICATIONS.email",
   "NOTIFICATIONS.whatsapp",
   "NOTIFICATIONS.sms",
@@ -83,9 +82,9 @@ describe("feature switches nothing reads", () => {
       ]),
     );
     expect(switchableFeatures("PAYROLL")).toEqual([]);
-    // Notifications keeps no switches: in-app is always on, and nothing
-    // else sends. Performance's switches are read, and stay.
-    expect(switchableFeatures("NOTIFICATIONS")).toEqual([]);
+    // Notifications keeps one switch, push: in-app is always on, and
+    // nothing else sends. Performance's switches are read, and stay.
+    expect(switchableFeatures("NOTIFICATIONS").map((f) => f.key)).toEqual(["push"]);
     expect(switchableFeatures("PERFORMANCE").map((f) => f.key)).toEqual([
       "leaderboard",
       "rewards",

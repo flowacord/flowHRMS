@@ -51,9 +51,7 @@ export function evaluateAccess(input: {
 
   // Module (tenant scope). CORE modules are always on.
   const moduleDef = MODULES[moduleKey];
-  const moduleEnabled =
-    moduleDef.category === "CORE" || entitlements.modules[moduleKey] === true;
-  if (!moduleEnabled) {
+  if (!moduleOn(entitlements, moduleKey)) {
     return deny(
       "module-disabled",
       `${moduleDef.name} is turned off for your company. Your company owner can turn it on in Module Management.`,
@@ -68,17 +66,7 @@ export function evaluateAccess(input: {
     if (!isFeatureBuilt(moduleKey, feature)) {
       return deny("feature-disabled", "This isn't available yet.");
     }
-    const featureId = `${moduleKey}.${feature}`;
-    const setting = entitlements.features[featureId];
-    const catalogDefault = FEATURES.find(
-      (f) => f.module === moduleKey && f.key === feature,
-    )?.defaultEnabled;
-    let featureEnabled = setting ? setting.enabled : (catalogDefault ?? false);
-
-    const exception = entitlements.userExceptions[featureId];
-    if (exception !== undefined) featureEnabled = exception;
-
-    if (!featureEnabled) {
+    if (!featureSwitchOn(entitlements, moduleKey, feature)) {
       return deny(
         "feature-disabled",
         `This feature is turned off for your company.`,
@@ -95,6 +83,43 @@ export function evaluateAccess(input: {
   }
 
   return { allowed: true, reason: "ok" };
+}
+
+function moduleOn(entitlements: TenantEntitlements, moduleKey: ModuleKey): boolean {
+  return MODULES[moduleKey].category === "CORE" || entitlements.modules[moduleKey] === true;
+}
+
+/** The company's switch for a feature, or its catalog default; then the person's exception. */
+function featureSwitchOn(
+  entitlements: TenantEntitlements,
+  moduleKey: ModuleKey,
+  feature: string,
+): boolean {
+  const featureId = `${moduleKey}.${feature}`;
+  const setting = entitlements.features[featureId];
+  const catalogDefault = FEATURES.find(
+    (f) => f.module === moduleKey && f.key === feature,
+  )?.defaultEnabled;
+  const exception = entitlements.userExceptions[featureId];
+  if (exception !== undefined) return exception;
+  return setting ? setting.enabled : (catalogDefault ?? false);
+}
+
+/**
+ * Module and feature on for a person — the first two steps of
+ * evaluateAccess, without a session or permission. For work done for
+ * someone who isn't the one asking, like pushing them a notice (lib/push).
+ */
+export function isFeatureOn(
+  entitlements: TenantEntitlements,
+  moduleKey: ModuleKey,
+  feature: string,
+): boolean {
+  return (
+    moduleOn(entitlements, moduleKey) &&
+    isFeatureBuilt(moduleKey, feature) &&
+    featureSwitchOn(entitlements, moduleKey, feature)
+  );
 }
 
 /** Read a policy value for a policy-scope flag (grace minutes, radius, …). */

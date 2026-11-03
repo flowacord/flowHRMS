@@ -5,11 +5,12 @@ import { STATUS, type Status } from "@/lib/status";
 /**
  * What each notification channel can truthfully be shown as.
  *
- * notify() (./index.ts) writes the in-app notice and nothing else. Push,
- * email, SMS and WhatsApp are catalog features marked `built: false`, so a
- * company's saved "on" — or the catalog default, which was on for push and
- * email — delivers nothing, and showing it as Enabled told owners their
- * people were being emailed and buzzed when nobody was (hardening batch 7).
+ * notify() (./index.ts) writes the in-app notice, and queues a push to the
+ * person's phones (lib/push). Email, SMS and WhatsApp are catalog features
+ * marked `built: false`, so a company's saved "on" — or the catalog
+ * default, which is on for email — delivers nothing, and showing it as
+ * Enabled told owners their people were being emailed when nobody was
+ * (hardening batch 7).
  *
  * The notification settings and the daily report both ask here, so they
  * cannot disagree. When a channel is built, dropping its `built: false`
@@ -28,6 +29,8 @@ export interface ChannelState {
   label: string;
   /** In-app: every event, for everyone — not a choice. */
   alwaysOn: boolean;
+  /** Ticked for an event the company hasn't saved a choice for. */
+  defaultOn: boolean;
   /** Does anything actually reach a person this way? */
   delivers: boolean;
   /** Why not, shown beside the disabled control. Absent when it delivers. */
@@ -52,26 +55,28 @@ function choosableChannelKeys(): Set<string> {
 export function notificationChannelStates(
   isSwitchedOn: (featureKey: string) => boolean,
 ): ChannelState[] {
-  return NOTIFICATION_CHANNELS.map(({ key, label, alwaysOn }): ChannelState => {
+  return NOTIFICATION_CHANNELS.map(({ key, label, alwaysOn, defaultOn }): ChannelState => {
     if (alwaysOn) {
-      return { key, label, alwaysOn, delivers: true, status: STATUS.enabled };
+      return { key, label, alwaysOn, defaultOn, delivers: true, status: STATUS.enabled };
     }
     if (!isFeatureBuilt("NOTIFICATIONS", key)) {
       return {
         key,
         label,
         alwaysOn,
+        defaultOn,
         delivers: false,
         reason: STATUS.notAvailableYet.label,
         status: STATUS.notAvailableYet,
       };
     }
     return isSwitchedOn(key)
-      ? { key, label, alwaysOn, delivers: true, status: STATUS.enabled }
+      ? { key, label, alwaysOn, defaultOn, delivers: true, status: STATUS.enabled }
       : {
           key,
           label,
           alwaysOn,
+          defaultOn,
           delivers: false,
           reason: "Switched off in Module Management",
           status: STATUS.disabled,
@@ -100,4 +105,20 @@ export function choosableMatrix(
     }
   }
   return kept;
+}
+
+/**
+ * Does the company want this event sent on this channel? Its saved tick,
+ * else the channel's default — the same answer the settings matrix shows.
+ * Whether the channel delivers at all is asked separately.
+ */
+export function eventWanted(
+  matrix: Readonly<Record<string, boolean>> | undefined,
+  event: string,
+  channelKey: (typeof NOTIFICATION_CHANNELS)[number]["key"],
+): boolean {
+  const channel = NOTIFICATION_CHANNELS.find((c) => c.key === channelKey);
+  if (!channel) return false;
+  if (channel.alwaysOn) return true;
+  return matrix?.[`${event}.${channelKey}`] ?? channel.defaultOn;
 }

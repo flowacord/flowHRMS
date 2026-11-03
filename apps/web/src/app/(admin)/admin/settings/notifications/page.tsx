@@ -52,10 +52,11 @@ export default async function NotificationSettingsPage() {
       </div>
 
       <Alert variant="info" title="In-app notifications are always on">
-        Everything appears in the app&apos;s notifications. Notifications by
-        email, push, SMS and WhatsApp aren&apos;t available yet, so they
-        can&apos;t be switched on. Account emails — invitations, email
-        confirmation, password changes and payment receipts — are still sent.
+        Everything appears in the app&apos;s notifications, and push sends it
+        to people&apos;s phones too. Notifications by email, SMS and WhatsApp
+        aren&apos;t available yet, so they can&apos;t be switched on. Account
+        emails — invitations, email confirmation, password changes and
+        payment receipts — are still sent.
       </Alert>
 
       <NotificationMatrix

@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabase';
 import { onSessionExpired } from './api';
+import { unregisterPush } from './push';
 import { authService, settingsService, featureService, workspaceService, WorkspaceItem } from './api-service';
 
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
@@ -459,6 +460,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const signOut = async (): Promise<void> => {
     try {
+      // While the session still works: this phone stops buzzing for them.
+      await unregisterPush();
       await clearSession();
     } finally {
       setUser(null);

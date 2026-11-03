@@ -57,6 +57,7 @@ model User {
   notifications      Notification[]         @relation("notificationUser")
   demoRequestsHandled DemoRequest[]         @relation("demoRequestHandler")
   provisioningOperations IdentityProvisioningOperation[]
+  pushDevices        PushDevice[]
 
   @@map("users")
 }
@@ -206,7 +207,9 @@ model Tenant {
   routePoints       RoutePoint[]
   routeSignals      RouteSignal[]
   routeDays         RouteDay[]
-  billingPlan       BillingPlan?          @relation(fields: [billingPlanId], references: [id])
+  pushDevices       PushDevice[]
+  pushOutbox        PushOutbox[]
+  billingPlan      BillingPlan?          @relation(fields: [billingPlanId], references: [id])
 
   @@map("tenants")
 }
@@ -976,6 +979,7 @@ model Notification {
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
   user   User   @relation("notificationUser", fields: [userId], references: [id])
+  pushes PushOutbox[]
 
   @@index([tenantId, userId, readAt])
   @@map("notifications")
@@ -2450,4 +2454,65 @@ model FieldConveyance {
 
   @@index([tenantId, membershipId, month])
   @@map("field_conveyances")
+}
+
+// ------------------------------------------------------- push notifications
+
+/// A phone that gets push notifications for one person in one company
+/// (PUSH-NOTIFICATIONS.md). The token is Expo's. A phone that signs in as
+/// someone else, or switches company, moves its row instead of adding one.
+/// Deleted at sign-out; switched off when Expo says the app is gone.
+model PushDevice {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @db.Uuid
+  userId     String    @db.Uuid
+  token      String    @unique
+  /// "android" or "ios".
+  platform   String
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime  @default(now())
+  disabledAt DateTime?
+
+  tenant Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushes PushOutbox[]
+
+  @@index([tenantId, userId])
+  @@map("push_devices")
+}
+
+enum PushStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+/// The outbox: one row per notification per phone, written in the same
+/// transaction as the notification, and sent by lib/push/sender.ts.
+model PushOutbox {
+  id               String     @id @default(uuid()) @db.Uuid
+  tenantId         String     @db.Uuid
+  notificationId   String     @db.Uuid
+  deviceId         String     @db.Uuid
+  status           PushStatus @default(PENDING)
+  attempts         Int        @default(0)
+  /// When it may next be tried: after quiet hours, a retry's wait, or a
+  /// sender's claim running out.
+  nextAttemptAt    DateTime   @default(now())
+  /// Expo's ticket, to ask later whether it reached the phone's push service.
+  ticketId         String?
+  error            String?
+  createdAt        DateTime   @default(now())
+  sentAt           DateTime?
+  receiptCheckedAt DateTime?
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  device       PushDevice   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([status, sentAt])
+  @@index([notificationId])
+  @@index([deviceId])
+  @@map("push_outbox")
 }

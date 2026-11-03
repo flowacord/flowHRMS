@@ -10,6 +10,7 @@ import { useToast } from "@/components/ui/Toast";
 import type { ChannelState } from "@/lib/notifications/channels";
 import { saveNotificationSettingsAction } from "@/lib/settings/actions";
 import {
+  DEFAULT_QUIET_HOURS,
   NOTIFICATION_EVENTS,
   type NotificationPolicy,
 } from "@/lib/settings/constants";
@@ -50,18 +51,14 @@ export function NotificationMatrix({
     policy?.matrix ?? {},
   );
   const [quiet, setQuiet] = useState(
-    policy?.quietHours ?? {
-      enabled: true,
-      fromMinutes: 21 * 60,
-      toMinutes: 7 * 60,
-    },
+    policy?.quietHours ?? DEFAULT_QUIET_HOURS,
   );
 
   const isOn = (event: string, channel: ChannelState) => {
     if (channel.alwaysOn) return true;
     // Nothing goes out this way, whatever an earlier save ticked.
     if (!channel.delivers) return false;
-    return matrix[`${event}.${channel.key}`] ?? false;
+    return matrix[`${event}.${channel.key}`] ?? channel.defaultOn;
   };
 
   /** Read out with the checkbox, so a disabled box says why. */
@@ -199,16 +196,18 @@ export function NotificationMatrix({
           </table>
         </div>
         <p className="px-5 pb-5 text-caption text-text-secondary">
-          In-app is always on, so nothing is missed. Notifications by email,
-          push, SMS and WhatsApp aren&apos;t available yet; everything appears
-          in the app&apos;s notifications.
+          In-app is always on, so nothing is missed. Push reaches the phones
+          of people signed in to the FlowHRMS app who allowed notifications;
+          everything else that notifies someone, such as field visit updates
+          and expense decisions, is pushed too. Email, SMS and WhatsApp
+          aren&apos;t available yet.
         </p>
       </Card>
 
       <Card>
         <CardHeader
           title="Quiet hours for employees"
-          meta="In-app notices never wake anyone, so there is nothing to hold yet."
+          meta="Push notifications wait until quiet hours end. In-app notices arrive straight away; they never wake anyone."
         />
         <Checkbox
           checked={quiet.enabled}
@@ -236,7 +235,8 @@ export function NotificationMatrix({
           </div>
         )}
         <p className="mt-2 text-caption text-text-secondary">
-          Saved for when notifications by push, SMS or WhatsApp are available.
+          Push waits until quiet hours end; so will SMS and WhatsApp, when
+          they are available.
         </p>
 
         <div className="mt-4">

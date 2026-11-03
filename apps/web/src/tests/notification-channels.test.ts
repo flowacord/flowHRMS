@@ -7,9 +7,10 @@ import { STATUS } from "@/lib/status";
 
 /**
  * Notification channels say only what they do (hardening batch 7). notify()
- * writes in-app notices and nothing else, yet push and email defaulted on
+ * wrote in-app notices and nothing else, yet push and email defaulted on
  * and the settings matrix and daily report showed them "Enabled". These
- * pin the honest version: in-app works, the rest are "Not available yet"
+ * pin the honest version: in-app always works; push works when the
+ * company's switch is on (lib/push); the rest are "Not available yet"
  * whatever a company's switch says, and a save cannot store a tick for them.
  */
 
@@ -48,20 +49,25 @@ const catalogDefaults = (feature: string) =>
   }).allowed;
 
 describe("notification channel states", () => {
-  it("in-app is the one channel that delivers, and it is always on", () => {
+  it("in-app always delivers; push too, when the company's switch is on", () => {
     const states = notificationChannelStates(() => true);
     const delivering = states.filter((c) => c.delivers).map((c) => c.key);
-    expect(delivering).toEqual(["in_app"]);
+    expect(delivering).toEqual(["in_app", "push"]);
+    expect(
+      notificationChannelStates(() => false).filter((c) => c.delivers).map((c) => c.key),
+    ).toEqual(["in_app"]);
     const inApp = states.find((c) => c.key === "in_app")!;
     expect(inApp.alwaysOn).toBe(true);
     expect(inApp.status).toBe(STATUS.enabled);
     expect(inApp.reason).toBeUndefined();
   });
 
-  it("push, email, SMS and WhatsApp read Not available yet — even switched on", () => {
+  it("email, SMS and WhatsApp read Not available yet — even switched on", () => {
     for (const switchedOn of [true, false]) {
-      const others = notificationChannelStates(() => switchedOn).filter((c) => !c.alwaysOn);
-      expect(others.map((c) => c.label)).toEqual(["Push", "Email", "WhatsApp", "SMS"]);
+      const others = notificationChannelStates(() => switchedOn).filter(
+        (c) => !c.alwaysOn && c.key !== "push",
+      );
+      expect(others.map((c) => c.label)).toEqual(["Email", "WhatsApp", "SMS"]);
       for (const c of others) {
         expect(c.delivers).toBe(false);
         expect(c.status).toBe(STATUS.notAvailableYet);
@@ -70,23 +76,26 @@ describe("notification channel states", () => {
     }
   });
 
-  it("the catalog still defaults push and email on, but neither counts as on or shows as Enabled", () => {
+  it("the catalog still defaults email on, but it doesn't count as on or show as Enabled", () => {
     // The trap this closes: evaluateAccess said yes, and nothing was sent.
-    expect(catalogDefaults("push")).toBe(false);
     expect(catalogDefaults("email")).toBe(false);
     const states = notificationChannelStates(catalogDefaults);
-    for (const key of ["push", "email"]) {
-      expect(states.find((c) => c.key === key)!.status).not.toBe(STATUS.enabled);
-    }
+    expect(states.find((c) => c.key === "email")!.status).not.toBe(STATUS.enabled);
   });
 
-  it("never asks the company's switch about a channel that isn't built", () => {
+  it("push is on by default, and shows as Enabled", () => {
+    expect(catalogDefaults("push")).toBe(true);
+    const push = notificationChannelStates(catalogDefaults).find((c) => c.key === "push")!;
+    expect(push).toMatchObject({ delivers: true, defaultOn: true, status: STATUS.enabled });
+  });
+
+  it("asks the company's switch only about channels that are built", () => {
     const asked: string[] = [];
     notificationChannelStates((key) => {
       asked.push(key);
       return true;
     });
-    expect(asked).toEqual([]);
+    expect(asked).toEqual(["push"]);
   });
 
   it("once a channel is built, the company's switch decides", () => {
@@ -128,15 +137,15 @@ describe("the events the matrix lists", () => {
 });
 
 describe("saving the event × channel matrix", () => {
-  it("drops ticks for channels nothing sends on", () => {
+  it("drops ticks for channels nothing sends on, and keeps push's", () => {
     expect(
       choosableMatrix({
         "leave_request.email": true,
-        "leave_request.push": true,
+        "leave_request.push": false,
         "task_assigned.sms": true,
         "proof_decision.whatsapp": false,
       }),
-    ).toEqual({});
+    ).toEqual({ "leave_request.push": false });
   });
 
   it("does not store in-app, which is always on", () => {
