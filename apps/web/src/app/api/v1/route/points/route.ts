@@ -19,6 +19,13 @@ const pointSchema = z.object({
   speedMps: z.number().min(0).max(500).nullable().optional(),
   isMocked: z.boolean().optional(),
   batteryPct: z.number().int().min(0).max(100).nullable().optional(),
+  activity: z.enum(["still", "walking", "running", "cycling", "vehicle"]).nullable().optional(),
+});
+
+const stepSchema = z.object({
+  at: when,
+  steps: z.number().int().min(1).max(100),
+  headingDeg: z.number().min(0).max(360).nullable().optional(),
 });
 
 const signalSchema = z.object({
@@ -38,6 +45,7 @@ const signalSchema = z.object({
 
 const bodySchema = z.object({
   points: z.array(pointSchema).max(500).default([]),
+  steps: z.array(stepSchema).max(1000).default([]),
   signals: z.array(signalSchema).max(50).default([]),
 });
 
@@ -74,7 +82,9 @@ export async function POST(req: NextRequest) {
         speedMps: p.speedMps ?? null,
         isMocked: p.isMocked ?? false,
         batteryPct: p.batteryPct ?? null,
+        activity: p.activity ?? null,
       })),
+      steps: parsed.data.steps.map((s) => ({ at: s.at, steps: s.steps, headingDeg: s.headingDeg ?? null })),
       signals: parsed.data.signals.map((s) => ({ at: s.at, kind: s.kind, detail: s.detail ?? null })),
     });
     return NextResponse.json({ ok: true, data: result });

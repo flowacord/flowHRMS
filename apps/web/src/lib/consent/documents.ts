@@ -718,13 +718,45 @@ const PRIVACY_V4: ConsentDocument = {
   }),
 };
 
+/**
+ * Version 5 (4 Nov 2026): route tracking 1.2 (ROUTE-TRACKING.md). A fix
+ * every few seconds instead of about once a minute, so the route follows the
+ * streets; and, only if the person also allows "Physical activity" on the
+ * phone, steps, the way the phone faces and what they were doing, for dead
+ * reckoning and to tell walking from driving.
+ */
+function routeV5(doc: ConsentDocument, from: string, to: string): ConsentDocument {
+  const swap = (text: string) => text.replace(from, to);
+  const sections = doc.sections.map((section) => ({
+    ...section,
+    ...(section.paragraphs ? { paragraphs: section.paragraphs.map(swap) } : {}),
+    ...(section.items ? { items: section.items.map(swap) } : {}),
+    ...(section.rows ? { rows: section.rows.map(([what, why]): [string, string] => [swap(what), swap(why)]) } : {}),
+  }));
+  // The text being replaced must be there: a silent no-op would publish v5 saying v4.
+  if (JSON.stringify(sections) === JSON.stringify(doc.sections)) throw new Error(`${doc.key} v5: text to replace not found`);
+  return { ...doc, version: 5, sections };
+}
+
+const EMPLOYEE_V5: ConsentDocument = routeV5(
+  EMPLOYEE_V4,
+  "your location about once a minute from check-in to check-out, with your phone's battery level, whether location was switched off, and whether a fake-location app was used.",
+  "your location every few seconds from check-in to check-out (about once a minute while you are still), with your phone's battery level, whether location was switched off, and whether a fake-location app was used; and, if you also allow “Physical activity” on your phone, the steps it counts, which way it is facing, and whether you are still, walking, cycling or in a vehicle.",
+);
+
+const PRIVACY_V5: ConsentDocument = routeV5(
+  PRIVACY_V4,
+  "the FlowHRMS app records their location about once a minute from check-in to check-out, including when the app is closed, with a notification shown on the phone throughout.",
+  "the FlowHRMS app records their location every few seconds from check-in to check-out (about once a minute while they are still), including when the app is closed, with a notification shown on the phone throughout. If the employee also allows “Physical activity”, the app records the steps the phone counts, which way it is facing, and whether they are still, walking, cycling or in a vehicle, to follow the route through short stretches where GPS can't reach and to tell walking from driving. Refusing it changes nothing else.",
+);
+
 /** The current version of every document. Append new versions; never edit. */
 export const CURRENT_DOCUMENTS: Record<DocumentKey, ConsentDocument> = {
   account_holder: ACCOUNT_HOLDER_V1,
   customer_terms: CUSTOMER_TERMS_V3,
-  employee: EMPLOYEE_V4,
+  employee: EMPLOYEE_V5,
   terms: TERMS_V3,
-  privacy: PRIVACY_V4,
+  privacy: PRIVACY_V5,
 };
 
 /**

@@ -19,13 +19,13 @@ describe("notices that mention field visits", () => {
     expect(canonicalBody(CURRENT_DOCUMENTS.terms)).toContain("at field-visit taps where a company uses");
     const p = canonicalBody(CURRENT_DOCUMENTS.privacy);
     expect(p).toContain("field-visit taps where their company uses field visits), the route during working hours");
-    expect(p).toContain("about once a minute from check-in to check-out");
+    expect(p).toContain("every few seconds from check-in to check-out");
   });
 
   it("keep the visit location consent optional", () => {
     const visit = CURRENT_DOCUMENTS.employee.purposes.find((p) => p.key === "visit_location");
     expect(visit?.required).toBe(false);
-    expect(CURRENT_DOCUMENTS.employee.version).toBe(4);
+    expect(CURRENT_DOCUMENTS.employee.version).toBe(5);
   });
 });
 
@@ -38,8 +38,11 @@ describe("notices that mention route tracking", () => {
     expect(e).toContain("Never before check-in or after check-out");
     expect(e).toContain("deleted after 60 days");
     expect(e).toContain("never stops you checking in");
+    // v5: steps and activity, only if the person allows them on the phone.
+    expect(e).toContain("if you also allow “Physical activity” on your phone, the steps it counts");
+    expect(canonicalBody(CURRENT_DOCUMENTS.privacy)).toContain("Refusing it changes nothing else.");
     const route = CURRENT_DOCUMENTS.employee.purposes.find((p) => p.key === "work_route");
     expect(route?.required).toBe(false);
-    expect(CURRENT_DOCUMENTS.privacy.version).toBe(4);
+    expect(CURRENT_DOCUMENTS.privacy.version).toBe(5);
   });
 });

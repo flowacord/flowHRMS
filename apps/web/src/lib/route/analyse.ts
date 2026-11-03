@@ -19,6 +19,9 @@ export type RouteSignalKind =
   | "BATTERY_SAVER"
   | "CONSENT_MISSING";
 
+/** What Android's activity recognition said the person was doing. */
+export type RouteActivity = "still" | "walking" | "running" | "cycling" | "vehicle";
+
 export interface RoutePointIn {
   at: Date;
   lat: number;
@@ -27,6 +30,14 @@ export interface RoutePointIn {
   speedMps: number | null;
   isMocked: boolean;
   batteryPct: number | null;
+  activity?: RouteActivity | null;
+}
+
+/** Steps the phone counted in one 2-second bucket, and the way it faced. */
+export interface RouteStepIn {
+  at: Date;
+  steps: number;
+  headingDeg: number | null;
 }
 
 export interface RouteSignalIn {
@@ -147,6 +158,18 @@ const MIN_STEP_M = 8;
  * scatter, high enough to follow a turn at a junction.
  */
 const SMOOTH_Q = 0.5;
+/**
+ * Dead reckoning: a GPS gap this long (or shorter, down to DR_MIN_S) with
+ * at least DR_MIN_STEPS steps is walked through from the step counter and
+ * the phone's direction, then fitted to the good fixes either side.
+ */
+export const DR_MIN_S = 10;
+export const DR_MAX_S = 10 * 60;
+const DR_MIN_STEPS = 10;
+/** How far off a dead-reckoned point may be, for the smoother. */
+const DR_ACCURACY_M = 15;
+/** A step's length when the day has no walk with GPS to measure it from. */
+export const DEFAULT_STRIDE_M = 0.72;
 const PATH_MAX_POINTS = 2500;
 
 const R = 6_371_000;
@@ -225,6 +248,15 @@ interface Clean {
   placed: boolean;
   /** Good enough to draw: placed, and a satellite-grade fix (TRACK_ACCURACY_M). */
   precise: boolean;
+  activity: RouteActivity | null;
+  /** Worked out by dead reckoning, not measured. */
+  estimated?: boolean;
+}
+
+/** Steps for the day, and a step's length for this person. */
+interface Motion {
+  steps: RouteStepIn[];
+  strideM: number;
 }
 
 /** How far this fix may be from the truth, in metres. */
@@ -376,6 +408,8 @@ export function analyseDay(input: {
   visits?: TappedVisit[];
   /** Checked out between punches: not working, so never a gap. */
   breaks?: Array<{ from: Date; to: Date }>;
+  /** Steps from the phone, when the person allowed "Physical activity". */
+  steps?: RouteStepIn[];
 }): DayRoute {
   const known = input.known ?? [];
   const start = input.checkInAt;
@@ -413,6 +447,7 @@ export function analyseDay(input: {
         accuracyM: p.accuracyM,
         placed: false,
         precise: false,
+        activity: p.activity ?? null,
       });
       continue;
     }
@@ -433,11 +468,23 @@ export function analyseDay(input: {
       }
     }
     const precise = placed && (p.accuracyM ?? DEFAULT_ACCURACY_M) <= TRACK_ACCURACY_M;
-    const c: Clean = { at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, accuracyM: p.accuracyM, placed, precise };
+    const c: Clean = {
+      at: p.at,
+      lat: p.lat,
+      lng: p.lng,
+      batteryPct: p.batteryPct,
+      accuracyM: p.accuracyM,
+      placed,
+      precise,
+      activity: p.activity ?? null,
+    };
     clean.push(c);
     if (placed) lastPlaced = c;
   }
   closeMock();
+
+  const daySteps = [...(input.steps ?? [])].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const motion: Motion = { steps: daySteps, strideM: strideFor(clean, daySteps) };
 
   // 2. Split the day at every silence longer than GAP_AFTER_S.
   // Any point — even a mocked or inaccurate one — proves the phone was
@@ -466,14 +513,14 @@ export function analyseDay(input: {
   let run: Clean[] = [];
   for (const c of clean) {
     if (secondsBetween(cursor, c.at) > GAP_AFTER_S) {
-      segments.push(...segmentRun(run, known));
+      segments.push(...segmentRun(run, known, motion));
       run = [];
       gap(cursor, c.at, false);
     }
     run.push(c);
     cursor = c.at;
   }
-  segments.push(...segmentRun(run, known));
+  segments.push(...segmentRun(run, known, motion));
   const tailOngoing = input.checkOutAt === null;
   gap(cursor, end, tailOngoing);
 
@@ -563,12 +610,14 @@ export function analyseDay(input: {
 /**
  * Stops and moves inside one unbroken stretch of points.
  *
- * Only good fixes draw the route. Rough ones in between mean one of two
- * things: the person stayed where they were (each rough fix is within its
- * own accuracy of that spot), so they carry the stop on; or they didn't,
- * and for longer than WEAK_AFTER_S that is a "no GPS" gap, not a zigzag.
+ * Only good fixes draw the route. Between two of them, a short stretch
+ * without GPS that the person walked is followed by dead reckoning. Rough
+ * fixes otherwise mean one of two things: the person stayed where they were
+ * (each rough fix is within its own accuracy of that spot), so they carry
+ * the stop on; or they didn't, and for longer than WEAK_AFTER_S that is a
+ * "no GPS" gap, not a zigzag.
  */
-function segmentRun(run: Clean[], known: KnownSpot[]): Segment[] {
+function segmentRun(run: Clean[], known: KnownSpot[], motion: Motion): Segment[] {
   const placed = run.filter((c) => c.placed);
   if (placed.length === 0) return [];
   const out: Segment[] = [];
@@ -576,6 +625,12 @@ function segmentRun(run: Clean[], known: KnownSpot[]): Segment[] {
   let rough: Clean[] = [];
   let before: Clean | null = null;
   const settle = (after: Clean | null) => {
+    const walked = before && after ? deadReckon(before, after, motion) : null;
+    if (walked) {
+      piece.push(...walked);
+      rough = [];
+      return;
+    }
     if (rough.length === 0) return;
     const spot = before ?? after ?? centreOf(rough);
     const stayed =
@@ -617,6 +672,141 @@ function segmentRun(run: Clean[], known: KnownSpot[]): Segment[] {
   return out;
 }
 
+/**
+ * What most of a stretch's fixes say the person was doing: the activity
+ * at least ACTIVITY_SHARE of them agree on, else null (go by speed).
+ * "Still" must be nearly unanimous.
+ */
+const ACTIVITY_SHARE = 0.5;
+function activityOf(stretch: Clean[]): RouteActivity | null {
+  const counts = new Map<RouteActivity, number>();
+  for (const c of stretch) if (c.activity) counts.set(c.activity, (counts.get(c.activity) ?? 0) + 1);
+  let best: RouteActivity | null = null;
+  let most = 0;
+  for (const [kind, n] of counts) {
+    if (n > most) {
+      best = kind;
+      most = n;
+    }
+  }
+  if (!best) return null;
+  const share = most / stretch.length;
+  if (best === "still") return share >= 0.8 ? "still" : null;
+  return share >= ACTIVITY_SHARE ? best : null;
+}
+
+/**
+ * This person's step length today, from walks with good GPS: the GPS
+ * distance over the steps counted in the same minutes. A minute counts when
+ * it has plenty of steps and good fixes; without enough of them, a typical
+ * adult stride.
+ */
+function strideFor(clean: Clean[], steps: RouteStepIn[]): number {
+  if (steps.length === 0) return DEFAULT_STRIDE_M;
+  const minute = (d: Date) => Math.floor(d.getTime() / 60_000);
+  const stepsIn = new Map<number, number>();
+  for (const s of steps) stepsIn.set(minute(s.at), (stepsIn.get(minute(s.at)) ?? 0) + s.steps);
+  const good = new Map<number, Clean[]>();
+  for (const c of clean) {
+    if (!c.precise || (c.accuracyM ?? DEFAULT_ACCURACY_M) > 20) continue;
+    const k = minute(c.at);
+    if ((stepsIn.get(k) ?? 0) < 40) continue;
+    const list = good.get(k) ?? [];
+    list.push(c);
+    good.set(k, list);
+  }
+  let metres = 0;
+  let counted = 0;
+  for (const [k, points] of good) {
+    if (points.length < 10) continue;
+    // Fixes about 10 s apart: long enough steps that the GPS scatter barely adds.
+    let last = points[0];
+    let m = 0;
+    for (const p of points) {
+      if (secondsBetween(last.at, p.at) >= 10) {
+        m += metresBetween(last, p);
+        last = p;
+      }
+    }
+    metres += m;
+    counted += stepsIn.get(k) ?? 0;
+  }
+  if (counted < 200) return DEFAULT_STRIDE_M;
+  return Math.min(1.0, Math.max(0.45, metres / counted));
+}
+
+/**
+ * Dead reckoning through a GPS gap from `a` to `b` (both good fixes): add
+ * up each bucket's steps, one stride each, the way the phone faced. Which
+ * way the phone faces against the way the person walks isn't known (hand,
+ * pocket, bag), so the walked shape is turned to run from `a` towards `b`,
+ * and what is left over is shared out along it (Bowditch's rule) so it ends
+ * exactly on `b`. Null when it can't be trusted — too few steps, a
+ * vehicle, steps that can't explain the distance, a shape that doesn't fit
+ * — and the gap is then handled as before.
+ */
+function deadReckon(a: Clean, b: Clean, motion: Motion): Clean[] | null {
+  const seconds = secondsBetween(a.at, b.at);
+  if (seconds < DR_MIN_S || seconds > DR_MAX_S) return null;
+  if (a.activity === "vehicle" || b.activity === "vehicle") return null;
+  const buckets = motion.steps.filter((s) => s.at.getTime() > a.at.getTime() && s.at.getTime() < b.at.getTime());
+  const total = buckets.reduce((sum, s) => sum + s.steps, 0);
+  if (total < DR_MIN_STEPS) return null;
+
+  const rad = Math.PI / 180;
+  const kx = R * rad * Math.cos(a.lat * rad);
+  const ky = R * rad;
+  const target = { x: (b.lng - a.lng) * kx, y: (b.lat - a.lat) * ky };
+  const straight = Math.hypot(target.x, target.y);
+  const length = total * motion.strideM;
+  // Fewer steps than the distance needs: they rode or drove part of it.
+  if (length < 0.7 * straight) return null;
+
+  // The walked shape, with each bucket's heading (the last known one when
+  // the phone gave none for a bucket).
+  let heading = buckets.find((s) => s.headingDeg !== null)?.headingDeg ?? null;
+  if (heading === null) return null;
+  const shape: Array<{ at: Date; x: number; y: number; along: number }> = [];
+  let x = 0;
+  let y = 0;
+  let along = 0;
+  for (const s of buckets) {
+    if (s.headingDeg !== null) heading = s.headingDeg;
+    const d = s.steps * motion.strideM;
+    x += d * Math.sin(heading * rad);
+    y += d * Math.cos(heading * rad);
+    along += d;
+    shape.push({ at: s.at, x, y, along });
+  }
+  const reach = Math.hypot(x, y);
+  // A walk out and back to nearly the same spot can't be turned to fit;
+  // a short one adds little, so leave it.
+  if (reach < 15 || reach < 0.25 * along) return null;
+  const turn = Math.atan2(target.x, target.y) - Math.atan2(x, y);
+  const cos = Math.cos(turn);
+  const sin = Math.sin(turn);
+  // Turning a vector clockwise by `turn` in (east, north).
+  const turned = shape.map((p) => ({ ...p, x: p.x * cos + p.y * sin, y: -p.x * sin + p.y * cos }));
+  const end = turned[turned.length - 1];
+  const misfit = { x: target.x - end.x, y: target.y - end.y };
+  if (Math.hypot(misfit.x, misfit.y) > Math.max(30, 0.5 * along)) return null;
+
+  return turned.map((p) => {
+    const share = p.along / along;
+    return {
+      at: p.at,
+      lat: a.lat + (p.y + misfit.y * share) / ky,
+      lng: a.lng + (p.x + misfit.x * share) / kx,
+      batteryPct: a.batteryPct,
+      accuracyM: DR_ACCURACY_M,
+      placed: true,
+      precise: true,
+      activity: "walking" as const,
+      estimated: true,
+    };
+  });
+}
+
 function centreOf(points: Clean[]): { lat: number; lng: number } {
   return {
     lat: points.reduce((sum, p) => sum + p.lat, 0) / points.length,
@@ -630,7 +820,9 @@ function segmentPiece(piece: Clean[], known: KnownSpot[]): Segment[] {
   if (placed.length === 0) return [];
   const out: Segment[] = [];
 
-  // Find stops: grow a cluster while points stay near its centre.
+  // Find stops: grow a cluster while points stay near its centre — and
+  // near where it began, or a slow or closely sampled walk would drag the
+  // centre along with it and pass for a stop.
   type Stop = { i: number; j: number; lat: number; lng: number };
   const stops: Stop[] = [];
   let i = 0;
@@ -638,7 +830,11 @@ function segmentPiece(piece: Clean[], known: KnownSpot[]): Segment[] {
     let lat = placed[i].lat;
     let lng = placed[i].lng;
     let j = i;
-    while (j + 1 < placed.length && metresBetween({ lat, lng }, placed[j + 1]) <= STOP_RADIUS_M) {
+    while (
+      j + 1 < placed.length &&
+      metresBetween({ lat, lng }, placed[j + 1]) <= STOP_RADIUS_M &&
+      metresBetween(placed[i], placed[j + 1]) <= STOP_RADIUS_M
+    ) {
       j++;
       const n = j - i + 1;
       lat += (placed[j].lat - lat) / n;
@@ -666,13 +862,24 @@ function segmentPiece(piece: Clean[], known: KnownSpot[]): Segment[] {
     // Jitter, not a journey: hardly anywhere, or never further than the
     // GPS's own wobble from where it started.
     if (seconds < STOP_MIN_S && (metres < 50 || keptStill(stretch))) return;
+    const doing = activityOf(stretch);
+    // The phone's own sensors say nobody moved: the GPS wandered.
+    if (doing === "still" && metres < 200) return;
+    const mode =
+      doing === "walking" || doing === "running"
+        ? "walk"
+        : doing === "cycling" || doing === "vehicle"
+          ? "travel"
+          : seconds > 0 && metres / seconds < WALK_MAX_MPS
+            ? "walk"
+            : "travel";
     out.push({
       kind: "move",
       from: placed[from].at,
       to: placed[to].at,
       seconds,
       metres: Math.round(metres),
-      mode: seconds > 0 && metres / seconds < WALK_MAX_MPS ? "walk" : "travel",
+      mode,
       path: thin(placed.slice(from, to + 1).map((p) => [p.lat, p.lng] as LatLng)),
     });
   };

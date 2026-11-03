@@ -107,6 +107,7 @@ const TENANT_TABLES = [
   // Route tracking (ROUTE-TRACKING.md): where enrolled people were between
   // check-in and check-out, what their phone reported, and each day's summary.
   "route_points",
+  "route_steps",
   "route_signals",
   "route_days",
   // Push notifications (PUSH-NOTIFICATIONS.md): the phones that get them,

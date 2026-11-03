@@ -66,6 +66,7 @@ export async function purgeTenant(
       await tx.fieldPlace.deleteMany({ where: t });
       // Route tracking also hangs off the working day (and cascades from it).
       await tx.routePoint.deleteMany({ where: t });
+      await tx.routeStep.deleteMany({ where: t });
       await tx.routeSignal.deleteMany({ where: t });
       await tx.routeDay.deleteMany({ where: t });
       // Punches cascade from their day record (schema onDelete: Cascade).

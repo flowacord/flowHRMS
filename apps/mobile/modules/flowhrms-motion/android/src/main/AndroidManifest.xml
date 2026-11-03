@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Android 10+: steps and activity (walking, in a vehicle) need this. -->
+  <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+  <!-- Android 9 and older use Play services' own permission. -->
+  <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" />
+
+  <application>
+    <receiver
+      android:name="expo.modules.flowhrmsmotion.ActivityReceiver"
+      android:exported="false" />
+  </application>
+</manifest>

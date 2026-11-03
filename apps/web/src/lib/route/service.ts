@@ -20,6 +20,7 @@ import {
   type DayRoute,
   type KnownSpot,
   type LiveStatus,
+  type RouteActivity,
   type RouteSignalKind,
 } from "./analyse";
 
@@ -103,6 +104,14 @@ export interface PointInput {
   speedMps: number | null;
   isMocked: boolean;
   batteryPct: number | null;
+  activity: RouteActivity | null;
+}
+
+/** Steps the phone counted in one 2-second bucket. */
+export interface StepInput {
+  at: Date;
+  steps: number;
+  headingDeg: number | null;
 }
 
 export interface SignalInput {
@@ -126,7 +135,7 @@ export interface IngestResult {
  */
 export async function ingestRoute(
   session: AppSession,
-  input: { points: PointInput[]; signals: SignalInput[] },
+  input: { points: PointInput[]; signals: SignalInput[]; steps?: StepInput[] },
   now = new Date(),
 ): Promise<IngestResult> {
   const tenantId = session.tenant.id;
@@ -138,7 +147,8 @@ export async function ingestRoute(
   const believable = <T extends { at: Date }>(x: T) => x.at.getTime() <= now.getTime() + CLOCK_AHEAD_MS;
   const points = input.points.filter(believable);
   const signals = input.signals.filter(believable);
-  const times = [...points, ...signals].map((x) => x.at.getTime());
+  const steps = (input.steps ?? []).filter(believable);
+  const times = [...points, ...signals, ...steps].map((x) => x.at.getTime());
 
   // The punches these times could belong to.
   const punches =
@@ -202,11 +212,21 @@ export async function ingestRoute(
           speedMps: p.speedMps,
           isMocked: p.isMocked,
           batteryPct: p.batteryPct,
+          activity: p.activity,
         },
       ];
     });
     accepted = rows.length;
     if (rows.length) await db.routePoint.createMany({ data: rows, skipDuplicates: true });
+  }
+  if (recording && standing.consented && steps.length) {
+    const rows = steps.flatMap((s) => {
+      const recordId = recordFor(s.at);
+      if (!recordId) return [];
+      touched.add(recordId);
+      return [{ tenantId, membershipId, recordId, at: s.at, steps: s.steps, headingDeg: s.headingDeg }];
+    });
+    if (rows.length) await db.routeStep.createMany({ data: rows, skipDuplicates: true });
   }
 
   for (const recordId of touched) await refreshRouteDay(tenantId, recordId, now);
@@ -243,11 +263,25 @@ async function dayInputs(tenantId: string, recordId: string) {
     return prevOut ? [{ from: prevOut, to: p.checkInAt }] : [];
   });
 
-  const [points, signals, visits, branches, places, meta] = await Promise.all([
+  const [points, steps, signals, visits, branches, places, meta] = await Promise.all([
     db.routePoint.findMany({
       where: { tenantId, recordId },
       orderBy: { at: "asc" },
-      select: { at: true, lat: true, lng: true, accuracyM: true, speedMps: true, isMocked: true, batteryPct: true },
+      select: {
+        at: true,
+        lat: true,
+        lng: true,
+        accuracyM: true,
+        speedMps: true,
+        isMocked: true,
+        batteryPct: true,
+        activity: true,
+      },
+    }),
+    db.routeStep.findMany({
+      where: { tenantId, recordId },
+      orderBy: { at: "asc" },
+      select: { at: true, steps: true, headingDeg: true },
     }),
     db.routeSignal.findMany({
       where: {
@@ -288,11 +322,18 @@ async function dayInputs(tenantId: string, recordId: string) {
     checkInAt: first,
     checkOutAt: lastOut,
     breaks,
-    points,
+    points: points.map((p) => ({ ...p, activity: asActivity(p.activity) })),
+    steps,
     signals,
     known,
     visits: visits.map((v) => ({ at: v.arrivedAt, lat: v.arriveLat, lng: v.arriveLng, placeName: v.placeName })),
   };
+}
+
+const ACTIVITIES: readonly RouteActivity[] = ["still", "walking", "running", "cycling", "vehicle"];
+
+function asActivity(value: string | null): RouteActivity | null {
+  return ACTIVITIES.includes(value as RouteActivity) ? (value as RouteActivity) : null;
 }
 
 /** Re-analyse a day and store its summary and last position. */
@@ -336,6 +377,7 @@ function purgeOldPointsLater(tenantId: string): void {
       const cutoff = new Date(Date.now() - ROUTE_RETENTION_DAYS * 86_400_000);
       // Every day is summarised on each upload, so its summary outlives this.
       await getDb().routePoint.deleteMany({ where: { tenantId, at: { lt: cutoff } } });
+      await getDb().routeStep.deleteMany({ where: { tenantId, at: { lt: cutoff } } });
       await getDb().routeSignal.deleteMany({ where: { tenantId, at: { lt: cutoff } } });
     } catch (error) {
       console.error("[route:purge-failed]", error);

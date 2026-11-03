@@ -87,7 +87,11 @@ export default function RouteConsentScreen() {
 
   const points = [
     { icon: CalendarClock, title: 'Only during work', body: 'From the moment you check in until you check out. Never before, never after, never on days off.' },
-    { icon: MapPinned, title: 'What is recorded', body: 'Your location about once a minute, your battery level, and whether location was switched off or a fake-location app was used.' },
+    {
+      icon: MapPinned,
+      title: 'What is recorded',
+      body: 'Your location every few seconds (about once a minute while you’re still), your battery level, and whether location was switched off or a fake-location app was used. If you also allow Physical activity: your steps, which way the phone faces, and whether you’re walking or in a vehicle — so your route is followed where GPS can’t reach.',
+    },
     { icon: BellRing, title: 'Always visible', body: 'A notification stays on your phone the whole time it records, and it stops by itself when you check out.' },
     { icon: Eye, title: 'Who sees it', body: 'Your reporting manager, your department head and company admins. You see your own route exactly as they do.' },
     { icon: Trash2, title: 'How long', body: 'Route points are deleted after 60 days. The day’s summary — distance, stops, times — stays with your attendance.' },
