@@ -39,3 +39,7 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Firebase config for push: kept out of this public repository; builds get it
+# from the EAS file variable GOOGLE_SERVICES_JSON (app.config.ts)
+google-services.json
