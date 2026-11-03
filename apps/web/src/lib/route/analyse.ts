@@ -90,6 +90,18 @@ export const POOR_ACCURACY_M = 150;
 /** At least this long within STOP_RADIUS_M is a stop. */
 export const STOP_MIN_S = 5 * 60;
 export const STOP_RADIUS_M = 120;
+/**
+ * Keeping still, before STOP_MIN_S has passed: the latest fixes, at least
+ * STILL_MIN_POINTS over STILL_MIN_S, every one within its own accuracy
+ * (plus STILL_SLACK_M) of their middle. A phone indoors wanders tens of
+ * metres while nobody moves; that wander is never a journey.
+ */
+export const STILL_MIN_S = 2 * 60;
+export const STILL_MIN_POINTS = 3;
+export const STILL_SLACK_M = 25;
+/** The accuracy assumed when the phone gave none, and the most any fix is allowed. */
+const DEFAULT_ACCURACY_M = 20;
+const ACCURACY_CAP_M = 50;
 /** Faster than this over more than JUMP_MIN_M can't be a road journey. */
 export const JUMP_SPEED_MPS = 70; // ~250 km/h
 export const JUMP_MIN_M = 2000;
@@ -168,8 +180,40 @@ interface Clean {
   lat: number;
   lng: number;
   batteryPct: number | null;
+  accuracyM: number | null;
   /** Good enough to place someone (not mocked, accurate, not a jump). */
   placed: boolean;
+}
+
+/** How far this fix may be from the truth, in metres. */
+function uncertainty(c: Clean): number {
+  return Math.min(c.accuracyM ?? DEFAULT_ACCURACY_M, ACCURACY_CAP_M);
+}
+
+/** Every fix within its own uncertainty of the group's middle: nobody moved. */
+function keptStill(points: Clean[]): boolean {
+  const lat = points.reduce((sum, p) => sum + p.lat, 0) / points.length;
+  const lng = points.reduce((sum, p) => sum + p.lng, 0) / points.length;
+  return points.every((p) => metresBetween({ lat, lng }, p) <= uncertainty(p) + STILL_SLACK_M);
+}
+
+/**
+ * Distance along fixes, counting a step only once it is longer than the
+ * two fixes' combined uncertainty — so a phone wobbling in place adds
+ * nothing, while a road journey adds up as before.
+ */
+function travelledMetres(points: Clean[]): number {
+  if (points.length < 2) return 0;
+  let metres = 0;
+  let anchor = points[0];
+  for (const p of points.slice(1)) {
+    const d = metresBetween(anchor, p);
+    if (d > uncertainty(anchor) + uncertainty(p)) {
+      metres += d;
+      anchor = p;
+    }
+  }
+  return metres;
 }
 
 /**
@@ -215,7 +259,7 @@ export function analyseDay(input: {
   for (const p of inWindow) {
     if (p.isMocked) {
       mock.run = { from: mock.run?.from ?? p.at, to: p.at };
-      clean.push({ at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, placed: false });
+      clean.push({ at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, accuracyM: p.accuracyM, placed: false });
       continue;
     }
     closeMock();
@@ -234,7 +278,7 @@ export function analyseDay(input: {
         });
       }
     }
-    const c: Clean = { at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, placed };
+    const c: Clean = { at: p.at, lat: p.lat, lng: p.lng, batteryPct: p.batteryPct, accuracyM: p.accuracyM, placed };
     clean.push(c);
     if (placed) lastPlaced = c;
   }
@@ -372,7 +416,13 @@ function segmentRun(run: Clean[], known: KnownSpot[]): Segment[] {
       lat += (placed[j].lat - lat) / n;
       lng += (placed[j].lng - lng) / n;
     }
-    if (secondsBetween(placed[i].at, placed[j].at) >= STOP_MIN_S) {
+    const cluster = placed.slice(i, j + 1);
+    const stillSoFar =
+      j === placed.length - 1 &&
+      cluster.length >= STILL_MIN_POINTS &&
+      secondsBetween(placed[i].at, placed[j].at) >= STILL_MIN_S &&
+      keptStill(cluster);
+    if (secondsBetween(placed[i].at, placed[j].at) >= STOP_MIN_S || stillSoFar) {
       stops.push({ i, j, lat, lng });
       i = j + 1;
     } else {
@@ -382,10 +432,12 @@ function segmentRun(run: Clean[], known: KnownSpot[]): Segment[] {
 
   const move = (from: number, to: number) => {
     if (to <= from) return;
-    let metres = 0;
-    for (let k = from + 1; k <= to; k++) metres += metresBetween(placed[k - 1], placed[k]);
+    const stretch = placed.slice(from, to + 1);
+    const metres = travelledMetres(stretch);
     const seconds = secondsBetween(placed[from].at, placed[to].at);
-    if (metres < 50 && seconds < STOP_MIN_S) return; // jitter, not a journey
+    // Jitter, not a journey: hardly anywhere, or never further than the
+    // GPS's own wobble from where it started.
+    if (seconds < STOP_MIN_S && (metres < 50 || keptStill(stretch))) return;
     out.push({
       kind: "move",
       from: placed[from].at,

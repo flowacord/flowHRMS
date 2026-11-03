@@ -205,6 +205,77 @@ describe("analyseDay", () => {
   });
 });
 
+/**
+ * A phone lying still indoors (3 Nov 2026, a test check-in at 9:29 am):
+ * one fix a minute, wandering up to 54 m and back with accuracy ±12–57 m.
+ * Before this rule the first minutes showed as a 108 m walk; once five
+ * minutes had passed they turned into a stop.
+ */
+const BED: Array<[string, number, number]> = [
+  ["09:30", 0, 17],
+  ["09:31", 54, 36],
+  ["09:32", 0, 18],
+  ["09:33", 4, 19],
+  ["09:34", 18, 57],
+  ["09:35", 7, 12],
+  ["09:36", 2, 20],
+  ["09:37", 0, 20],
+  ["09:38", 7, 27],
+  ["09:39", 2, 24],
+  ["09:40", 5, 30],
+  ["09:41", 2, 13],
+  ["09:42", 6, 20],
+];
+const bed = (upTo: string) =>
+  BED.filter(([hhmm]) => hhmm <= upTo).map(([hhmm, m, acc]) => point(hhmm, m, { accuracyM: acc }));
+const liveDay = (points: RoutePointIn[], nowAt: string) =>
+  analyseDay({ points, signals: [], checkInAt: at("09:29"), checkOutAt: null, now: at(nowAt) });
+
+describe("keeping still while the GPS wobbles", () => {
+  it("never shows a wobble as a walk, however early you look", () => {
+    for (const upTo of ["09:31", "09:32", "09:33", "09:34", "09:36", "09:42"]) {
+      const day = liveDay(bed(upTo), upTo);
+      expect(day.segments.some((s) => s.kind === "move"), `at ${upTo}`).toBe(false);
+      expect(day.totals.metres, `at ${upTo}`).toBe(0);
+    }
+  });
+
+  it("calls it stopped from two minutes on, before the five-minute stop rule", () => {
+    const early = liveDay(bed("09:32"), "09:32");
+    expect(early.segments.map((s) => s.kind)).toEqual(["stop"]);
+    const later = liveDay(bed("09:42"), "09:42");
+    expect(later.segments.map((s) => s.kind)).toEqual(["stop"]);
+    expect(later.totals.stoppedSeconds).toBe(12 * 60);
+  });
+
+  it("still has a position to show in the first minute", () => {
+    const first = liveDay(bed("09:30"), "09:30");
+    expect(first.last).not.toBeNull();
+    expect(first.totals.metres).toBe(0);
+  });
+
+  it("still sees someone walk off after sitting still", () => {
+    const points = [...bed("09:36"), ...minutes("09:37", "09:50", (i) => 100 + i * 80)]; // ~1.3 m/s
+    const day = liveDay(points, "09:50");
+    expect(day.segments.map((s) => s.kind)).toEqual(["stop", "move"]);
+    const walk = day.segments[1];
+    expect(walk.kind === "move" && walk.mode).toBe("walk");
+    expect(day.totals.metres).toBeGreaterThan(1000);
+  });
+
+  it("doesn't add the wobble at a traffic signal to a drive's distance", () => {
+    const points = [
+      ...minutes("09:00", "09:10", (i) => i * 500, { accuracyM: 25 }), // 5 km
+      ...minutes("09:11", "09:14", (i) => 5_000 + (i % 2 ? 40 : 0), { accuracyM: 25 }), // waiting
+      ...minutes("09:15", "09:24", (i) => 5_500 + i * 500, { accuracyM: 25 }), // 5 km more
+    ];
+    const day = analyseDay({ points, signals: [], checkInAt: at("09:00"), checkOutAt: at("09:24"), now: at("10:00") });
+    expect(day.segments.map((s) => s.kind)).toEqual(["move"]);
+    expect(day.totals.metres).toBeGreaterThan(9_950);
+    expect(day.totals.metres).toBeLessThan(10_050); // the old sum of every step said 10,080
+  });
+});
+
 describe("liveStatus", () => {
   const now = at("12:00");
   it("reads the team map's states", () => {
