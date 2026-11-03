@@ -659,7 +659,7 @@ export default function RoleResolvedDashboardScreen() {
               checkInTime={myCheckInTime || 'Not Clocked In'}
               onCheckOut={handleCheckOut}
               onCheckIn={handleCheckIn}
-              onLogFieldVisit={() => router.push('/(tabs)/tasks')}
+              onLogFieldVisit={() => router.push('/field-visits' as never)}
             />
             <RouteStatusPill />
 

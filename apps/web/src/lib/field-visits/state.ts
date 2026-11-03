@@ -371,6 +371,29 @@ export function mayViewTrip(input: Parameters<typeof mayDecideTrip>[0]): boolean
   return input.person.membershipId === input.viewerMembershipId || mayDecideTrip(input);
 }
 
+// ---------------------------------------------------------------- updates
+
+/** A status update ("stuck in traffic") is a few words, not a report. */
+export const UPDATE_MAX = 280;
+/** More than this in one working day is a phone call, not an update. */
+export const UPDATES_PER_DAY = 50;
+
+/** What the reporting manager reads when someone sends an update while working. */
+export function updateNoticeText(input: {
+  name: string;
+  text: string;
+  timeZone: string;
+  at: Date;
+  placeName: string | null;
+  out: boolean;
+}): { title: string; body: string } {
+  const where = input.placeName ? `at ${input.placeName}` : input.out ? "out on a trip" : null;
+  return {
+    title: `Update from ${firstName(input.name)}`.slice(0, 60),
+    body: `${input.text} — ${[formatClockTime(input.at, input.timeZone), where].filter(Boolean).join(", ")}`,
+  };
+}
+
 // ---------------------------------------------------------------- times
 
 /** The calendar day (YYYY-MM-DD) an instant falls on, in a timezone. */
