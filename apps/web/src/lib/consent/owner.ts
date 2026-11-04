@@ -1,9 +1,25 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
-import { CURRENT_DOCUMENTS } from "./documents";
+import { CURRENT_DOCUMENTS, type DocumentKey } from "./documents";
 import { choicesFor, type PurposeChoice } from "./chain";
-import { appendConsents } from "./record";
+import { appendConsents, publishedNotice } from "./record";
+
+/** The Terms and Privacy Policy versions a new company's consent points at. */
+const LINKED_DOCUMENTS: DocumentKey[] = ["terms", "privacy"];
+
+/**
+ * Every notice appendOwnerConsents needs published. A caller that makes
+ * something it can't undo before the company (the mobile sign-up makes the
+ * sign-in first) checks this first, so a missing notice stops it before
+ * anything exists — not halfway, with a sign-in and no company.
+ */
+export const OWNER_NOTICE_KEYS: DocumentKey[] = ["account_holder", "customer_terms", ...LINKED_DOCUMENTS];
+
+/** Throws, naming the first notice that isn't published as this build expects. */
+export async function ownerNoticesReady(): Promise<void> {
+  for (const key of OWNER_NOTICE_KEYS) await publishedNotice(key);
+}
 
 /**
  * The two notices a company owner accepts when a company is created — the
@@ -68,7 +84,7 @@ export async function appendOwnerConsents(
       ...base,
       noticeKey: "customer_terms",
       purposes: input.choices.company,
-      withDocuments: ["terms", "privacy"],
+      withDocuments: LINKED_DOCUMENTS,
     },
   ]);
 }
