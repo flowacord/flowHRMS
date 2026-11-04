@@ -10,8 +10,9 @@ import { createClient } from "@supabase/supabase-js";
 import type { AuthError, UserResponse } from "@supabase/supabase-js";
 import { resolveApiAuth } from "@/lib/auth/api-auth";
 import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
-import { publishedNotice, requestMeta } from "@/lib/consent/record";
-import { appendOwnerConsents, ownerConsentChoicesFromBody } from "@/lib/consent/owner";
+import { requestMeta } from "@/lib/consent/record";
+import { appendOwnerConsents, ownerConsentChoicesFromBody, ownerNoticesReady } from "@/lib/consent/owner";
+import { leftOverSignIn } from "@/lib/signup/left-over-sign-in";
 import { sendOwnerVerification } from "@/lib/signup/owner-verification";
 
 export const dynamic = "force-dynamic";
@@ -138,12 +139,13 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // The notices must be published before anything is created: otherwise the
-    // company's consent write fails AFTER the sign-in account exists, and
-    // every retry would then be refused as "already registered".
+    // Every notice the company's consent records point at — the two accepted
+    // here AND the Terms and Privacy Policy linked to them — must be published
+    // before anything is created: otherwise the consent write fails AFTER the
+    // sign-in exists. (Checking only the first two let a missing Privacy
+    // Policy v5 through, and left sign-ins with no company.)
     try {
-      await publishedNotice("account_holder");
-      await publishedNotice("customer_terms");
+      await ownerNoticesReady();
     } catch (noticeErr) {
       console.error("[MOBILE_SIGN_UP] Notices not ready:", noticeErr);
       return NextResponse.json(
@@ -177,13 +179,20 @@ export async function POST(req: NextRequest) {
 
         if (supaErr) {
           const msg = supaErr.message.toLowerCase();
-          if (
+          const exists =
             supaErr.status === 422 ||
             msg.includes("already") ||
             msg.includes("registered") ||
             msg.includes("exists") ||
-            msg.includes("unique")
-          ) {
+            msg.includes("unique");
+          // An earlier attempt may have made this sign-in and then failed to
+          // set up the company: carry on with it, if the password proves it's
+          // theirs and it belongs to no FlowHRMS account.
+          const leftOver = exists ? await leftOverSignIn(normEmail, password) : null;
+          if (leftOver) {
+            console.info(`[MOBILE_SIGN_UP] Continuing with the unlinked sign-in ${leftOver} an earlier attempt left.`);
+            supaAuthUserId = leftOver;
+          } else if (exists) {
             return NextResponse.json(
               {
                 ok: false,
@@ -193,15 +202,16 @@ export async function POST(req: NextRequest) {
               },
               { status: 409 }
             );
+          } else {
+            console.error("[MOBILE_SIGN_UP] Auth account creation failed:", supaErr.message);
+            return NextResponse.json(
+              { ok: false, error: "We couldn't create your sign-in. Please try again." },
+              { status: 400 }
+            );
           }
-          console.error("[MOBILE_SIGN_UP] Auth account creation failed:", supaErr.message);
-          return NextResponse.json(
-            { ok: false, error: "We couldn't create your sign-in. Please try again." },
-            { status: 400 }
-          );
+        } else {
+          supaAuthUserId = supaUser?.user?.id ?? null;
         }
-
-        supaAuthUserId = supaUser?.user?.id ?? null;
       } catch (err: unknown) {
         console.error("[MOBILE_SIGN_UP] Auth account creation threw:", err);
         return NextResponse.json(
