@@ -1,135 +1,316 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { View, ActivityIndicator, StyleSheet, Text } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ConsentModal } from '@/components/ui/ConsentModal';
-import { useAuth } from '@/lib/auth-context';
-import { featureService } from '@/lib/api-service';
-import { useToast } from '@/components/ui/Toast';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ArrowLeft, CheckCircle2, ExternalLink, ShieldCheck } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
+import { Card } from '@/components/ui/Card';
+import { useToast } from '@/components/ui/Toast';
+import { NoticeView } from '@/components/consent/NoticeView';
+import { useAuth } from '@/lib/auth-context';
+import { featureService } from '@/lib/api-service';
+import { setConsentScreenOpen } from '@/lib/api';
+import { allRequiredTicked, type AppNotice } from '@/lib/consent-notice';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
+import { APP_TIME_ZONE } from '@/lib/time';
+
+/**
+ * Privacy & consent — where the app sends anyone the server says has a
+ * notice to accept (CONSENT_REQUIRED: a new person, or a notice that
+ * changed), and where anyone can see what they agreed to.
+ *
+ * It shows the notices the server says apply to THIS person, in full — the
+ * employee notice for staff, the owner's two for a company owner — never a
+ * text of the app's own, because the consent recorded points at exactly
+ * that published text. It is an ordinary screen, not a modal, so messages
+ * and errors show above it.
+ */
+
+type Document = AppNotice & {
+  state: 'current' | 'outdated' | 'withdrawn' | 'missing';
+  grantedAt: string | null;
+  granted: string[];
+};
+
+function formatDate(iso: string): string {
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: APP_TIME_ZONE,
+  }).format(new Date(iso));
+}
 
 export default function ConsentScreen() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
   const toast = useToast();
-  const colorScheme = useColorScheme();
-  const t = getTheme(colorScheme);
+  const t = getTheme(useColorScheme());
 
   const [loading, setLoading] = useState(true);
-  const [standing, setStanding] = useState<{
-    accepted: boolean;
-    consent: any;
-    notices: Array<{ key: string; purposes: Array<{ key: string; required: boolean }> }>;
-  }>({
-    accepted: false,
-    consent: null,
-    notices: [],
-  });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [documents, setDocuments] = useState<Document[]>([]);
+  const [ticked, setTicked] = useState<Record<string, string[]>>({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  /**
-   * Fetch live DPDP consent status from the server
-   */
-  const loadConsentStanding = useCallback(async () => {
+  // While this screen is open, calls still running behind it must not open
+  // another copy of it on top (lib/api.ts).
+  useEffect(() => {
+    setConsentScreenOpen(true);
+    return () => setConsentScreenOpen(false);
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      setLoading(true);
       const res = await featureService.getConsentStanding();
-      setStanding({
-        accepted: Boolean(res.accepted),
-        consent: res.consent,
-        notices: res.notices,
-      });
-    } catch (err: any) {
-      // Never assume consent is on record when it can't be checked.
-      console.warn('Failed to load consent standing:', err);
-      setStanding({ accepted: false, consent: null, notices: [] });
-      toast.error('Consent Unavailable', 'Could not load your consent status. Please try again.');
+      if (res.documents.length === 0) {
+        setLoadError('The notice could not be loaded. Please try again in a minute.');
+      }
+      setDocuments(res.documents);
+    } catch {
+      setLoadError('Could not load your privacy notice. Check your connection and try again.');
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, []);
 
   useEffect(() => {
-    loadConsentStanding();
-  }, [loadConsentStanding]);
+    load();
+  }, [load]);
 
-  /**
-   * Record new consent if not already on record
-   */
-  const handleAgree = async () => {
-    if (standing.accepted) {
-      router.back();
-      return;
-    }
-    if (standing.notices.length === 0) {
-      toast.error('Consent Unavailable', 'Could not load the notice to accept. Please try again.');
-      return;
-    }
+  const pending = documents.filter((d) => d.state !== 'current');
+  const ready = pending.length > 0 && pending.every((d) => allRequiredTicked(d, ticked[d.key] ?? []));
 
-    try {
-      // "Agree" grants the purposes each notice REQUIRES. Optional purposes
-      // are only ever granted by ticking them, so none are sent here.
-      const choices: Record<string, string[]> = {};
-      for (const notice of standing.notices) {
-        choices[notice.key] = notice.purposes.filter((p) => p.required).map((p) => p.key);
-      }
-      const res = await featureService.recordConsent({ choices });
-
-      if (res.ok || res.success) {
-        toast.success('Consent On Record', 'Your consent has been recorded.');
-        setStanding({ accepted: true, consent: res.consent, notices: [] });
-        setTimeout(() => {
-          router.back();
-        }, 500);
-      } else {
-        toast.error('Record Notice', res.error || 'Could not save your consent. Please try again.');
-      }
-    } catch (e: any) {
-      toast.error('Network Warning', 'Could not save your consent. Check your connection and try again.');
-    }
+  const leave = () => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/(tabs)' as never);
   };
 
-  const handleDecline = () => {
-    if (standing.accepted) {
-      router.back();
+  const agree = async () => {
+    if (!ready || saving) return;
+    setSaving(true);
+    setSaveError(null);
+    const choices: Record<string, string[]> = {};
+    for (const d of pending) choices[d.key] = ticked[d.key] ?? [];
+    const res = await featureService.recordConsent({ choices }).catch(() => ({
+      ok: false as const,
+      error: 'Could not save your consent. Check your connection and try again.',
+    }));
+    setSaving(false);
+    if (res.ok) {
+      toast.success('Thank you', 'Your consent is recorded.');
+      leave();
     } else {
-      toast.info('Consent Required', 'DPDP 2023 consent is needed to access workforce features.');
-      router.back();
+      setSaveError(('error' in res && res.error) || 'Could not save your consent. Please try again.');
     }
   };
 
-  if (loading) {
-    return (
-      <View style={[styles.loadingContainer, { backgroundColor: t.colors.surfaceCanvasWarm }]}>
-        <ActivityIndicator size="large" color={t.colors.brandPrimary} />
-        <Text style={[styles.loadingText, { color: t.colors.textSecondary }]}>
-          Checking privacy and consent registry…
-        </Text>
-      </View>
+  const decline = () => {
+    Alert.alert(
+      'Sign out?',
+      "FlowHRMS can't be used without agreeing to this notice. You can sign in again at any time and read it again.",
+      [
+        { text: 'Go back to the notice', style: 'cancel' },
+        {
+          text: 'Sign out',
+          style: 'destructive',
+          onPress: async () => {
+            await signOut();
+            router.replace('/login' as never);
+          },
+        },
+      ],
     );
-  }
+  };
+
+  const name = user?.name?.split(/\s+/)[0];
 
   return (
-    <ConsentModal
-      visible={true}
-      userName={user?.name || standing.consent?.acceptedBy || 'User'}
-      alreadyAccepted={standing.accepted}
-      consentDetails={standing.consent}
-      onAgree={handleAgree}
-      onDecline={handleDecline}
-      onClose={() => router.back()}
-    />
+    <SafeAreaView style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]} edges={['top', 'bottom']}>
+      <View style={[styles.header, { backgroundColor: t.colors.surfaceDefault, borderBottomColor: t.colors.borderSubtle }]}>
+        {pending.length === 0 && (
+          <TouchableOpacity
+            style={[styles.backBtn, { backgroundColor: t.colors.surfaceSunken }]}
+            onPress={leave}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            activeOpacity={0.7}
+          >
+            <ArrowLeft size={20} color={t.colors.brandNavy} />
+          </TouchableOpacity>
+        )}
+        <View style={styles.flex}>
+          <Text style={[styles.headerTitle, { color: t.colors.brandNavy }]} accessibilityRole="header">
+            {pending.length > 0 ? 'Before you continue' : 'Privacy & consent'}
+          </Text>
+          <Text style={[styles.headerSubtitle, { color: t.colors.textSecondary }]}>
+            Digital Personal Data Protection Act, 2023
+          </Text>
+        </View>
+        <ShieldCheck size={22} color={t.colors.brandPrimary} />
+      </View>
+
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color={t.colors.brandPrimary} />
+          <Text style={[styles.muted, { color: t.colors.textSecondary }]}>Loading your privacy notice…</Text>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.scroll}>
+          {loadError ? (
+            <Card statusTone="error" style={styles.spacing}>
+              <Text style={[styles.body, { color: t.colors.status.error.text }]}>{loadError}</Text>
+              <TouchableOpacity
+                style={[styles.secondaryBtn, { borderColor: t.colors.borderStrong }]}
+                onPress={load}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.secondaryBtnText, { color: t.colors.textPrimary }]}>Try again</Text>
+              </TouchableOpacity>
+            </Card>
+          ) : pending.length > 0 ? (
+            <Text style={[styles.intro, { color: t.colors.textSecondary }]}>
+              {name ? `${name}, please` : 'Please'} read how your personal data is used in FlowHRMS
+              {pending.some((d) => d.state === 'outdated') ? ' — the notice has changed since you last agreed —' : ''}{' '}
+              and tick the boxes to give your consent. Boxes marked Optional can be left unticked.
+            </Text>
+          ) : (
+            <Card statusTone="success" style={styles.spacing}>
+              <View style={styles.row}>
+                <CheckCircle2 size={18} color={t.colors.status.success.fg} />
+                <Text style={[styles.cardTitle, { color: t.colors.textPrimary }]}>Your consent is on record</Text>
+              </View>
+              {documents.map((d) => (
+                <Text key={d.key} style={[styles.body, { color: t.colors.textSecondary }]}>
+                  {d.title} v{d.version}
+                  {d.grantedAt ? ` · agreed ${formatDate(d.grantedAt)}` : ''}
+                </Text>
+              ))}
+            </Card>
+          )}
+
+          {(pending.length > 0 ? pending : documents).map((d) => (
+            <NoticeView
+              key={d.key}
+              notice={d}
+              readOnly={d.state === 'current'}
+              startOpen={d.state !== 'current'}
+              ticked={d.state === 'current' ? d.granted : ticked[d.key] ?? []}
+              onChange={(next) => {
+                setSaveError(null);
+                setTicked((prev) => ({ ...prev, [d.key]: next }));
+              }}
+            />
+          ))}
+
+          {pending.length > 0 && (
+            <View style={styles.spacing}>
+              {saveError && (
+                <Card statusTone="error" style={styles.spacing}>
+                  <Text style={[styles.body, { color: t.colors.status.error.text }]} accessibilityLiveRegion="polite">
+                    {saveError}
+                  </Text>
+                </Card>
+              )}
+              <TouchableOpacity
+                style={[
+                  styles.primaryBtn,
+                  { backgroundColor: ready ? t.colors.brandPrimary : t.colors.surfaceSunken },
+                ]}
+                onPress={agree}
+                disabled={!ready || saving}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !ready || saving }}
+              >
+                {saving ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={[styles.primaryBtnText, { color: ready ? '#FFFFFF' : t.colors.textDisabled }]}>
+                    I agree — continue
+                  </Text>
+                )}
+              </TouchableOpacity>
+              <Text style={[styles.hint, { color: ready ? t.colors.status.success.fg : t.colors.textTertiary }]}>
+                {ready ? 'All required boxes are ticked.' : 'Tick every box marked Required to continue.'}
+              </Text>
+              <TouchableOpacity style={styles.textBtn} onPress={decline} accessibilityRole="button">
+                <Text style={[styles.textBtnText, { color: t.colors.textSecondary }]}>I don't agree — sign out</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          <Card style={styles.spacing}>
+            {pending.length === 0 && !loadError && (
+              <Text style={[styles.body, { color: t.colors.textSecondary }]}>
+                To withdraw an optional consent, sign in at hrms.flowacord.com and open Account → Privacy & consent.
+                To leave FlowHRMS, use Menu → Delete Account.
+              </Text>
+            )}
+            {[
+              { label: 'Privacy Policy', url: LEGAL_URLS.privacyPolicy },
+              { label: 'Terms of Service', url: LEGAL_URLS.terms },
+            ].map((link) => (
+              <TouchableOpacity
+                key={link.label}
+                style={styles.linkRow}
+                onPress={() => openWebPage(link.url)}
+                accessibilityRole="link"
+                activeOpacity={0.7}
+              >
+                <ExternalLink size={15} color={t.colors.brandPrimary} />
+                <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>{link.label}</Text>
+              </TouchableOpacity>
+            ))}
+            <Text style={[styles.muted, { color: t.colors.textTertiary }]}>
+              Questions or a grievance? Write to help@flowacord.com.
+            </Text>
+          </Card>
+        </ScrollView>
+      )}
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  loadingContainer: {
-    flex: 1,
+  container: { flex: 1 },
+  flex: { flex: 1 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+  },
+  backBtn: { width: 38, height: 38, borderRadius: 10, justifyContent: 'center', alignItems: 'center' },
+  headerTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.2 },
+  headerSubtitle: { fontSize: 12, marginTop: 1 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  scroll: { padding: 16, paddingBottom: 40 },
+  spacing: { marginBottom: 14 },
+  intro: { fontSize: 14, lineHeight: 21, marginBottom: 14 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  cardTitle: { fontSize: 15, fontWeight: '700' },
+  body: { fontSize: 14, lineHeight: 20, marginBottom: 4 },
+  muted: { fontSize: 12, lineHeight: 17, marginTop: 6 },
+  primaryBtn: { minHeight: 50, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  primaryBtnText: { fontSize: 15, fontWeight: '700' },
+  hint: { fontSize: 12, textAlign: 'center', marginTop: 8 },
+  textBtn: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  textBtnText: { fontSize: 14, fontWeight: '600' },
+  secondaryBtn: {
+    minHeight: 44,
+    borderRadius: 10,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
+    marginTop: 10,
   },
-  loadingText: {
-    fontSize: 13,
-    fontWeight: '500',
-  },
+  secondaryBtnText: { fontSize: 14, fontWeight: '600' },
+  linkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40 },
+  linkText: { fontSize: 14, fontWeight: '600' },
 });
