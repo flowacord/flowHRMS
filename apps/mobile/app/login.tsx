@@ -33,7 +33,7 @@ import {
 } from 'lucide-react-native';
 import { getTheme, FlowTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
-import { ConsentModal } from '@/components/ui/ConsentModal';
+import { SignUpConsentSheet } from '@/components/consent/SignUpConsentSheet';
 import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/lib/auth-context';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
@@ -92,7 +92,10 @@ export default function LoginScreen() {
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [teamSize, setTeamSize] = useState('11-50');
-  const [consentAgreed, setConsentAgreed] = useState(false);
+  // The boxes ticked on the owner notices (SignUpConsentSheet), or null until
+  // the person has read and agreed to them.
+  const [consentChoices, setConsentChoices] = useState<Record<string, string[]> | null>(null);
+  const consentAgreed = consentChoices !== null;
 
   // Modals
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
@@ -210,7 +213,8 @@ export default function LoginScreen() {
     }
     signUpErrors.resetErrors();
     if (!consentAgreed) {
-      toast.error('Please review and agree to DPDP Act 2023 terms to proceed.');
+      // Show the notices to read and agree to, rather than only saying so.
+      setConsentModalVisible(true);
       return;
     }
 
@@ -225,6 +229,7 @@ export default function LoginScreen() {
         teamSize,
         industry: checked.data.industry,
         dpdpConsent: consentAgreed,
+        consents: consentChoices ?? undefined,
       });
       setLoading(false);
       const serverErrors = shownFieldErrors(res.fieldErrors, [
@@ -763,7 +768,10 @@ export default function LoginScreen() {
                 {/* DPDP Consent Checkbox */}
                 <TouchableOpacity
                   style={styles.consentRow}
-                  onPress={() => setConsentAgreed(!consentAgreed)}
+                  // Agreeing means reading the notices: the box opens them.
+                  onPress={() => (consentAgreed ? setConsentChoices(null) : setConsentModalVisible(true))}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: consentAgreed }}
                   activeOpacity={0.8}
                 >
                   <View
@@ -776,14 +784,14 @@ export default function LoginScreen() {
                     {consentAgreed && <CheckCircle2 size={13} color="#FFFFFF" />}
                   </View>
                   <Text style={[styles.consentText, { color: t.colors.textSecondary }]}>
-                    I agree to the processing of employee data under the{' '}
+                    I have read and agree to the{' '}
                     <Text
                       style={{ color: FlowTheme.colors.brandPrimary, fontWeight: '600' }}
                       onPress={() => setConsentModalVisible(true)}
                     >
-                      DPDP Act 2023
+                      privacy notices
                     </Text>{' '}
-                    and Terms of Service.
+                    (DPDP Act 2023), the Terms of Service and the Privacy Policy.
                   </Text>
                 </TouchableOpacity>
 
@@ -912,14 +920,13 @@ export default function LoginScreen() {
       </Modal>
 
       {/* DPDP Consent Modal */}
-      <ConsentModal
+      <SignUpConsentSheet
         visible={consentModalVisible}
-        userName={fullName || 'Company Administrator'}
-        onAgree={() => {
-          setConsentAgreed(true);
+        initial={consentChoices}
+        onAgree={(choices) => {
+          setConsentChoices(choices);
           setConsentModalVisible(false);
         }}
-        onDecline={() => setConsentModalVisible(false)}
         onClose={() => setConsentModalVisible(false)}
       />
     </SafeAreaView>

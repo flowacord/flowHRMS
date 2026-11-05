@@ -1,4 +1,5 @@
 import { apiClient } from './api';
+import type { AppNotice } from './consent-notice';
 
 export interface ApiResponse<T = unknown> {
   ok: boolean;
@@ -35,6 +36,8 @@ export const authService = {
     teamSize: string;
     industry: string;
     dpdpConsent: boolean;
+    /** The boxes ticked on each notice shown (GET /auth/sign-up/notices). */
+    consents?: Record<string, string[]>;
   }) {
     const res = await apiClient<any>('/auth/sign-up', {
       method: 'POST',
@@ -46,6 +49,13 @@ export const authService = {
     return { ok: false, error: res.error || res.data?.error || 'Sign up failed', fieldErrors: res.fieldErrors };
   },
 };
+
+/** The notices a new company owner accepts, in full: shown before the account is created. */
+export async function fetchSignUpNotices(): Promise<{ ok: true; notices: AppNotice[] } | { ok: false; error: string }> {
+  const res = await apiClient<any>('/auth/sign-up/notices', { method: 'GET' });
+  if (res.data?.ok && Array.isArray(res.data.notices)) return { ok: true, notices: res.data.notices as AppNotice[] };
+  return { ok: false, error: res.error || 'Could not load the notices. Check your connection and try again.' };
+}
 
 // 2. Attendance Service
 export const attendanceService = {
@@ -678,6 +688,17 @@ export const featureService = {
     return {
       accepted: Boolean(res.data?.accepted),
       consent: res.data?.consent ?? null,
+      /**
+       * Every notice that applies to this person, in full, and where they
+       * stand on it. Empty from a server older than this app.
+       */
+      documents: (res.data?.documents ?? []) as Array<
+        AppNotice & {
+          state: 'current' | 'outdated' | 'withdrawn' | 'missing';
+          grantedAt: string | null;
+          granted: string[];
+        }
+      >,
       /** Notices still needing a decision, each with its purposes. */
       notices: (res.data?.notices ?? []) as Array<{
         key: string;

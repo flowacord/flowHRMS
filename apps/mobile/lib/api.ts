@@ -39,7 +39,7 @@ interface RequestOptions extends RequestInit {
  * that needs a session and has none is never sent.
  */
 const STORAGE_KEY_TOKEN = "flowhrms_auth_token";
-const NO_SESSION_ENDPOINTS = ["/auth/sign-in", "/auth/sign-up"];
+const NO_SESSION_ENDPOINTS = ["/auth/sign-in", "/auth/sign-up", "/auth/sign-up/notices"];
 
 async function storedToken(): Promise<string | null> {
   try {
@@ -103,9 +103,26 @@ function routeSignedOut() {
  * the subscription screen. Throttled so a screenful of calls navigates once.
  */
 let lastGateRedirect = 0;
+
+/**
+ * True while the consent screen is open (app/consent.tsx sets it). Calls
+ * still running behind it — the route tracker, a screen refreshing — keep
+ * getting CONSENT_REQUIRED until the person agrees; without this, each one
+ * opened ANOTHER consent screen on top, blank, every few seconds, so the
+ * boxes someone had ticked seemed to vanish and "I agree" never stuck.
+ */
+let consentScreenOpen = false;
+export function setConsentScreenOpen(open: boolean) {
+  consentScreenOpen = open;
+  // Calls that were already on their way when consent was recorded still
+  // come back CONSENT_REQUIRED: don't send the person straight back.
+  if (!open) lastGateRedirect = Date.now();
+}
+
 function routeAccountGate(code: string | undefined) {
   const target = code === "CONSENT_REQUIRED" ? "/consent" : code === "WORKSPACE_PAUSED" ? "/subscription" : null;
   if (!target || Date.now() - lastGateRedirect < 3000) return;
+  if (target === "/consent" && consentScreenOpen) return;
   lastGateRedirect = Date.now();
   try {
     router.push(target as never);

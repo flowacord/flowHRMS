@@ -4,6 +4,7 @@ import type { AppSession } from "@/lib/auth/types";
 import { recordAuditEvent } from "@/lib/audit";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
 import { choicesFor, requiredNoticeKeys } from "@/lib/consent/chain";
+import { appNotice } from "@/lib/consent/app-notice";
 import {
   consentStandings,
   NoticeNotPublished,
@@ -58,8 +59,19 @@ async function standingFor(session: AppSession, roleName: string) {
       role: roleName,
       purposes: granted,
     },
+    // Every notice that applies to this person, in full, with where they
+    // stand on it: the app shows THIS text, never one of its own. Who issues
+    // it: the employer for the employee notice, Flowacord for the owner's.
+    documents: standings.map((s) => ({
+      ...appNotice(s.key),
+      issuedBy: s.key === "employee" ? session.tenant.name : "Flowacord",
+      state: s.status.state,
+      grantedAt: s.status.state === "current" ? s.status.grantedAt.toISOString() : null,
+      granted: s.status.state === "current" ? s.status.choices.filter((c) => c.granted).map((c) => c.key) : [],
+    })),
     // What still needs a decision, with the boxes to show. Nothing is
     // pre-ticked: only purposes the person sends back count as granted.
+    // (Kept for app builds that predate `documents`.)
     notices: outstanding.map((key) => {
       const doc = CURRENT_DOCUMENTS[key];
       return {
