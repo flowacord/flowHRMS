@@ -29,6 +29,7 @@ import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useAuth } from '@/lib/auth-context';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 
 interface FAQItem {
   id: string;
@@ -252,6 +253,34 @@ export default function HelpScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* Privacy and legal: the published pages Google Play and the notices point to. */}
+        <Card style={styles.legalCard}>
+          <Text style={[styles.legalTitle, { color: t.colors.brandNavy }]} accessibilityRole="header">
+            Privacy and legal
+          </Text>
+          {[
+            { label: 'Privacy Policy', onPress: () => openWebPage(LEGAL_URLS.privacyPolicy), external: true },
+            { label: 'Terms of Service', onPress: () => openWebPage(LEGAL_URLS.terms), external: true },
+            { label: 'What the app collects (data safety)', onPress: () => openWebPage(LEGAL_URLS.dataSafety), external: true },
+            { label: 'Delete my account', onPress: () => router.push('/delete-account'), external: false },
+          ].map((link) => (
+            <TouchableOpacity
+              key={link.label}
+              style={styles.legalRow}
+              onPress={link.onPress}
+              accessibilityRole="link"
+              activeOpacity={0.7}
+            >
+              {link.external ? (
+                <ExternalLink size={16} color={t.colors.brandPrimary} />
+              ) : (
+                <FileText size={16} color={t.colors.brandPrimary} />
+              )}
+              <Text style={[styles.legalLink, { color: t.colors.brandPrimary }]}>{link.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </Card>
+
         {/* 5. Frequently Asked Questions */}
         <View style={styles.faqSectionHeader}>
           <HelpCircle size={17} color={t.colors.brandPrimary} />
@@ -441,6 +470,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 2,
   },
+  legalCard: { marginBottom: 20 },
+  legalTitle: { fontSize: 15, fontWeight: '700', marginBottom: 6 },
+  legalRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 44 },
+  legalLink: { fontSize: 14, fontWeight: '600', flexShrink: 1 },
   faqSectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
