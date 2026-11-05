@@ -20,6 +20,7 @@ import {
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 
 interface ConsentModalProps {
   visible: boolean;
@@ -359,6 +360,28 @@ export function ConsentModal({
                 Signed-in users can also raise requests from Account → Privacy &
                 consent.
               </Text>
+
+              {/* Read before ticking: the documents the third box accepts. */}
+              <TouchableOpacity
+                style={styles.legalLinkRow}
+                onPress={() => openWebPage(LEGAL_URLS.privacyPolicy)}
+                accessibilityRole="link"
+                accessibilityLabel="Read the Privacy Policy"
+                activeOpacity={0.7}
+              >
+                <ExternalLink size={15} color={t.colors.brandPrimary} />
+                <Text style={[styles.legalLinkText, { color: t.colors.brandPrimary }]}>Read the Privacy Policy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.legalLinkRow}
+                onPress={() => openWebPage(LEGAL_URLS.terms)}
+                accessibilityRole="link"
+                accessibilityLabel="Read the Terms of Service"
+                activeOpacity={0.7}
+              >
+                <ExternalLink size={15} color={t.colors.brandPrimary} />
+                <Text style={[styles.legalLinkText, { color: t.colors.brandPrimary }]}>Read the Terms of Service</Text>
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -676,6 +699,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginBottom: 2,
   },
+  legalLinkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, marginTop: 4 },
+  legalLinkText: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
   legalClauseBody: {
     fontSize: 11,
     lineHeight: 16,

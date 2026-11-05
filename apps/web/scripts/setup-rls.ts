@@ -14,10 +14,25 @@
  * decoration — it would never be consulted on the path we actually use.
  * Locking the tables to the owner is the honest version of that promise.
  *
+ * Two fences, both about Supabase's public Data API (the REST API that the
+ * publishable key in the app and on the website can reach):
+ *
+ * 1. RLS on EVERY table in `public`: the list below, and any table it
+ *    misses (catalogue tables, `_prisma_migrations`, anything a future
+ *    migration adds). No policies, so the API roles see nothing.
+ * 2. The API roles (`anon`, `authenticated`) lose their table, sequence and
+ *    function privileges in `public`, now and for objects created later.
+ *    Supabase grants them everything by default; FlowHRMS never uses the
+ *    Data API (the server connects as the owner; the apps use Supabase only
+ *    for sign-in), so nothing needs them.
+ *
+ * Neither fence stops the SERVICE ROLE key: it bypasses RLS by design. That
+ * key stays on the server only (never in the app, never in git).
+ *
  * Usage:
- *   npx tsx scripts/setup-rls.ts            apply
- *   npx tsx scripts/setup-rls.ts --status   report only
- *   npx tsx scripts/setup-rls.ts --rollback undo
+ *   npx tsx scripts/setup-rls.ts            apply (safe to repeat)
+ *   npx tsx scripts/setup-rls.ts --status   report only, changes nothing
+ *   npx tsx scripts/setup-rls.ts --rollback undo both fences
  */
 import { config as loadEnv } from "dotenv";
 import { Client } from "pg";
@@ -133,75 +148,108 @@ const mode = process.argv.includes("--rollback")
     ? "status"
     : "apply";
 
-async function report() {
-  const { rows } = await client.query(
-    `select c.relname as table, c.relrowsecurity as rls_enabled,
-            (select count(*) from pg_policies p
-              where p.schemaname = 'public' and p.tablename = c.relname) as policies
-     from pg_class c
-     join pg_namespace n on n.oid = c.relnamespace
-     where n.nspname = 'public' and c.relkind = 'r'
-       and c.relname = any($1)
+/** Supabase's public Data API roles. */
+const API_ROLES = "anon, authenticated";
+
+/** Every ordinary or partitioned table in `public`, so nothing can be missed. */
+async function publicTables(): Promise<string[]> {
+  const { rows } = await client.query<{ table: string }>(
+    `select c.relname as table
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = 'public' and c.relkind in ('r', 'p')
      order by c.relname`,
-    [TENANT_TABLES],
   );
-  const on = rows.filter((r) => r.rls_enabled).length;
-  console.table(rows);
-  console.log(`RLS enabled on ${on} of ${rows.length} tenant tables.`);
+  return rows.map((r) => r.table);
+}
+
+/** Prints the state of both fences. True when everything is fenced. */
+async function report(): Promise<boolean> {
+  const { rows } = await client.query<{ table: string; rls: boolean; policies: number }>(
+    `select c.relname as table, c.relrowsecurity as rls,
+            (select count(*) from pg_policies p
+              where p.schemaname = 'public' and p.tablename = c.relname)::int as policies
+     from pg_class c join pg_namespace n on n.oid = c.relnamespace
+     where n.nspname = 'public' and c.relkind in ('r', 'p')
+     order by c.relname`,
+  );
+  const off = rows.filter((r) => !r.rls);
+  const withPolicies = rows.filter((r) => r.policies > 0);
+  const grants = await client.query<{ grantee: string; objects: number }>(
+    `select grantee, count(*)::int as objects from (
+       select grantee, table_name as name from information_schema.role_table_grants
+         where table_schema = 'public' and grantee in ('anon', 'authenticated')
+       union
+       select grantee, object_name from information_schema.role_usage_grants
+         where object_schema = 'public' and grantee in ('anon', 'authenticated')
+       union
+       select grantee, routine_name from information_schema.role_routine_grants
+         where routine_schema = 'public' and grantee in ('anon', 'authenticated')
+     ) g group by grantee order by grantee`,
+  );
+  const missing = TENANT_TABLES.filter((t) => !rows.some((r) => r.table === t));
+
+  console.log(`RLS on ${rows.length - off.length} of ${rows.length} tables in public.`);
+  for (const r of off) console.log(`  RLS OFF      ${r.table}`);
+  for (const r of withPolicies) {
+    console.log(`  has policy   ${r.table} (${r.policies}): a policy can open a table to the API roles`);
+  }
+  if (grants.rows.length === 0) console.log("API roles (anon, authenticated): no privileges in public.");
+  for (const g of grants.rows) console.log(`  ${g.grantee} still has privileges on ${g.objects} object(s) in public`);
+  for (const t of missing) console.log(`  (listed but not in the database: ${t})`);
+  return off.length === 0 && withPolicies.length === 0 && grants.rows.length === 0;
 }
 
 async function main() {
   await client.connect();
 
   if (mode === "status") {
-    await report();
+    if (!(await report())) process.exitCode = 1;
     return;
   }
 
-  for (const table of TENANT_TABLES) {
-    const exists = await client.query(
-      `select 1 from information_schema.tables
-       where table_schema = 'public' and table_name = $1`,
-      [table],
-    );
-    if (exists.rowCount === 0) {
-      console.warn(`skipped ${table} — not found`);
-      continue;
+  const tables = await publicTables();
+  const unlisted = tables.filter((t) => !TENANT_TABLES.includes(t));
+  if (unlisted.length > 0) console.log(`Also fencing tables not on the list: ${unlisted.join(", ")}`);
+
+  // All or nothing: a failure part-way leaves the database as it was.
+  await client.query("begin");
+  try {
+    for (const table of tables) {
+      if (mode === "rollback") {
+        await client.query(`alter table public."${table}" disable row level security`);
+      } else {
+        // No permissive policy: nothing may read these tables through the
+        // API keys. The application connects as the owner and is unaffected.
+        await client.query(`alter table public."${table}" enable row level security`);
+      }
+      await client.query(`drop policy if exists "stf_owner_only" on public."${table}"`);
     }
 
-    if (mode === "rollback") {
-      // Rollback path, written before the apply path was ever run.
-      await client.query(
-        `alter table public."${table}" disable row level security`,
-      );
-      await client.query(
-        `drop policy if exists "stf_owner_only" on public."${table}"`,
-      );
-      continue;
+    const verb = mode === "rollback" ? "grant" : "revoke";
+    const dir = mode === "rollback" ? "to" : "from";
+    for (const kind of ["tables", "sequences", "functions"]) {
+      await client.query(`${verb} all on all ${kind} in schema public ${dir} ${API_ROLES}`);
+      // Objects a later migration creates (as this same owner) follow suit.
+      await client.query(`alter default privileges in schema public ${verb} all on ${kind} ${dir} ${API_ROLES}`);
     }
-
-    await client.query(
-      `alter table public."${table}" enable row level security`,
-    );
-    // No permissive policy for anon/authenticated: nothing may read these
-    // tables through the API keys. The application connects as the owner
-    // and is unaffected.
-    await client.query(
-      `drop policy if exists "stf_owner_only" on public."${table}"`,
-    );
+    await client.query("commit");
+  } catch (e) {
+    await client.query("rollback");
+    throw e;
   }
 
   console.log(
     mode === "rollback"
-      ? "RLS disabled on all tenant tables."
-      : "RLS enabled on all tenant tables.",
+      ? `RLS off, and Supabase's default API-role privileges restored, on ${tables.length} tables.`
+      : `RLS on, and API-role privileges removed, on ${tables.length} tables.`,
   );
-  await report();
+  const fenced = await report();
+  if (mode === "apply" && !fenced) process.exitCode = 1;
 }
 
 main()
   .catch((e) => {
-    console.error(e);
-    process.exit(1);
+    console.error(e?.message ?? e);
+    process.exitCode = 1;
   })
   .finally(() => client.end());
