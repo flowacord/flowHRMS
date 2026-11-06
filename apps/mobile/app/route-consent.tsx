@@ -1,16 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Location from 'expo-location';
-import { BellRing, CalendarClock, Eye, MapPinned, Route, ShieldCheck, Trash2 } from 'lucide-react-native';
+import { Ban, BellRing, CalendarClock, ExternalLink, Eye, MapPinned, Route, ShieldCheck, Trash2 } from 'lucide-react-native';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Button } from '@/components/ui/Button';
 import { useToast } from '@/components/ui/Toast';
+import { useRouteTracking } from '@/lib/route-context';
 import {
   fetchRouteStatus,
   permissionState,
+  requestNotificationPermission,
   setRouteConsent,
   turnOnRouteSharing,
   type PermissionState,
@@ -20,13 +23,17 @@ import {
 /**
  * Route sharing — the disclosure shown before any system prompt (Google
  * Play's "prominent disclosure" for background location; ROUTE-TRACKING.md
- * §3). Says what is recorded, when, who sees it and for how long, then
- * asks. Saying no never stops anyone checking in.
+ * §3). Says what is recorded, when (including in the background, with the
+ * app closed), why, who sees it, that it isn't sold or used for ads, and
+ * for how long, then asks: location first, then (Android 13+)
+ * notifications, so the recording notice can always be seen. Saying no
+ * never stops anyone checking in.
  */
 export default function RouteConsentScreen() {
   const t = getTheme(useColorScheme());
   const router = useRouter();
   const toast = useToast();
+  const { notNow } = useRouteTracking();
   const [status, setStatus] = useState<RouteStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [need, setNeed] = useState<PermissionState | null>(null);
@@ -82,19 +89,41 @@ export default function RouteConsentScreen() {
       } catch {}
       if ((await permissionState()) === 'ready') return finish();
     }
+    // Android may still offer its own prompt once more; otherwise Settings.
+    if (need === 'notifications' && (await requestNotificationPermission())) return finish();
     Linking.openSettings();
   }
+
+  async function notNowPressed() {
+    await notNow();
+    router.back();
+  }
+
+  const retentionDays = status?.retentionDays ?? 60;
 
   const points = [
     { icon: CalendarClock, title: 'Only during work', body: 'From the moment you check in until you check out. Never before, never after, never on days off.' },
     {
       icon: MapPinned,
       title: 'What is recorded',
-      body: 'Your location every few seconds (about once a minute while you’re still), your battery level, and whether location was switched off or a fake-location app was used. If you also allow Physical activity: your steps, which way the phone faces, and whether you’re walking or in a vehicle — so your route is followed where GPS can’t reach.',
+      body: 'Your location every few seconds (about once a minute while you’re still), your battery level, and whether location was switched off or a fake-location app was used. If you also allow Physical activity: your steps, which way the phone faces, and whether you’re walking or in a vehicle — so your route is followed where GPS can’t reach. Separately, checking in or out records where you are at that moment, and so does marking a field visit if you allowed it.',
     },
-    { icon: BellRing, title: 'Always visible', body: 'A notification stays on your phone the whole time it records, and it stops by itself when you check out.' },
-    { icon: Eye, title: 'Who sees it', body: 'Your reporting manager, your department head and company admins. You see your own route exactly as they do.' },
-    { icon: Trash2, title: 'How long', body: 'Route points are deleted after 60 days. The day’s summary — distance, stops, times — stays with your attendance.' },
+    {
+      icon: BellRing,
+      title: 'Always visible',
+      body: 'A notification stays on your phone the whole time it records, and it stops by itself when you check out. Route sharing needs notifications allowed for FlowHRMS, so you can always see when your route is recorded — without them it doesn’t record.',
+    },
+    {
+      icon: Eye,
+      title: 'Who sees it',
+      body: 'You, your reporting manager, the head of your department, your company’s owner and admins, and anyone else your company allows to see everyone’s field visits. You see your own route exactly as they do.',
+    },
+    {
+      icon: Ban,
+      title: 'Not sold, not for ads',
+      body: 'Your location is never sold, never shared for advertising and never used for ads. It goes only to your company, through FlowHRMS. Flowacord, which runs FlowHRMS, processes it only to provide the service.',
+    },
+    { icon: Trash2, title: 'How long', body: `Route points are deleted after ${retentionDays} days. The day’s summary — distance, stops, times — stays with your attendance.` },
     { icon: ShieldCheck, title: 'Your choice', body: 'Saying no never stops you checking in. Your manager will see that your route isn’t shared. Change it any time in Privacy & consent.' },
   ];
 
@@ -102,6 +131,16 @@ export default function RouteConsentScreen() {
     foreground: {
       title: 'Location is blocked for FlowHRMS',
       body: 'Open Settings → Permissions → Location and choose “Allow all the time”.',
+      button: 'Open settings',
+    },
+    precise: {
+      title: 'Turn on Precise location',
+      body: 'Your route needs your exact location — an approximate one can be off by a kilometre or more, so nothing is recorded with it. Open Settings → Permissions → Location and turn on “Use precise location”.',
+      button: 'Open settings',
+    },
+    notifications: {
+      title: 'Turn on notifications for FlowHRMS',
+      body: 'Route sharing needs notifications so you can always see when your route is recorded. Nothing is recorded until they’re on. Open Settings → Notifications and allow them for FlowHRMS.',
       button: 'Open settings',
     },
     background: {
@@ -126,8 +165,8 @@ export default function RouteConsentScreen() {
         <Text style={[styles.title, { color: t.colors.textPrimary }]}>Share your work route</Text>
         <Text style={[styles.lede, { color: t.colors.textSecondary }]}>
           Your company records the route of its field team during working hours, so travel and visits are counted fairly.
-          FlowHRMS collects your location in the background — even when the app is closed — only between check-in and
-          check-out.
+          FlowHRMS collects your location data in the background to record your work route — even when the app is closed
+          or not in use — only between check-in and check-out.
         </Text>
 
         <View style={[styles.card, { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderSubtle }]}>
@@ -143,6 +182,17 @@ export default function RouteConsentScreen() {
             </View>
           ))}
         </View>
+
+        {/* The full rules, before agreeing: the Privacy Policy covers route tracking. */}
+        <TouchableOpacity
+          style={styles.link}
+          onPress={() => openWebPage(LEGAL_URLS.privacyPolicy)}
+          accessibilityRole="link"
+          activeOpacity={0.7}
+        >
+          <ExternalLink size={15} color={t.colors.brandPrimary} />
+          <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>Read the Privacy Policy</Text>
+        </TouchableOpacity>
 
         {need && need !== 'ready' && (
           <View style={[styles.need, { backgroundColor: t.colors.status.warning.bg, borderColor: t.colors.status.warning.border }]}>
@@ -162,7 +212,7 @@ export default function RouteConsentScreen() {
             {status?.consented ? 'Turn on route sharing' : 'Agree and turn on'}
           </Button>
         )}
-        <Button size="lg" variant="tertiary" onPress={() => router.back()} disabled={busy}>
+        <Button size="lg" variant="tertiary" onPress={notNowPressed} disabled={busy}>
           Not now
         </Button>
       </View>
@@ -183,4 +233,6 @@ const styles = StyleSheet.create({
   pointBody: { fontSize: 14, lineHeight: 20, marginTop: 2 },
   need: { borderRadius: 14, borderWidth: 1, padding: 14, gap: 4 },
   actions: { padding: 16, gap: 8, borderTopWidth: 1 },
+  link: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40 },
+  linkText: { fontSize: 14, fontWeight: '600' },
 });

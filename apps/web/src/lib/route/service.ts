@@ -6,6 +6,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import type { AppSession } from "@/lib/auth/types";
 import { consentStandings } from "@/lib/consent/record";
 import { isVisitStale } from "@/lib/attendance/policy";
+import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 import { effectiveRadiusM } from "@/lib/attendance/policy";
 import { fieldVisitsReady } from "@/lib/field-visits/service";
@@ -76,6 +77,17 @@ async function openPunch(tenantId: string, membershipId: string, at: Date) {
 export async function routeStanding(session: AppSession, now = new Date()): Promise<RouteStanding> {
   const tenantId = session.tenant.id;
   const membershipId = session.membership.id;
+  // A day the company closes automatically at the end of the shift closes
+  // here too. Auto check-out has no scheduler — it settles when attendance
+  // is read — so without this a phone left recording in a pocket was told
+  // to "continue", and its points accepted, until someone opened the
+  // attendance screen (or for up to 18 hours). The check-out time written
+  // is the shift end, so points after it land on no day and are dropped.
+  try {
+    await settleAutoCheckOuts({ tenantId, timezone: session.tenant.timezone, membershipId, now });
+  } catch (err) {
+    console.error("[route] auto check-out could not be settled", err);
+  }
   const [ready, member, consented, day] = await Promise.all([
     fieldVisitsReady(session),
     getDb().tenantMembership.findUnique({ where: { id: membershipId }, select: { routeTracking: true } }),

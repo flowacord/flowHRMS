@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { DayPicker, RouteHeader } from '@/components/route/RouteHeader';
 import { RouteMapView } from '@/components/route/RouteMapView';
 import { RouteFlags, RouteMetrics, RouteTimeline } from '@/components/route/RouteDetails';
+import { RouteSharingControl } from '@/components/route/RouteSharingControl';
 import { clock, routeApi, type DayRoute } from '@/lib/route-api';
 
 /**
@@ -144,6 +145,9 @@ export default function RouteDayScreen() {
               )}
             </>
           )}
+
+          {/* Your own switch: stop (or turn on) route sharing, any day. */}
+          {self && <RouteSharingControl />}
         </ScrollView>
       )}
     </SafeAreaView>

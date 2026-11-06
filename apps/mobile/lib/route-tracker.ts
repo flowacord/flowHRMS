@@ -3,10 +3,12 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as Battery from 'expo-battery';
 import * as FileSystem from 'expo-file-system/legacy';
-import { apiClient } from './api';
+import * as Notifications from 'expo-notifications';
+import { apiClient, hasSession } from './api';
 import {
   activitiesAt,
   drainSteps,
+  motionPermissionMissing,
   requestMotionPermission,
   startMotion,
   stopMotion,
@@ -177,6 +179,22 @@ async function readQueue(): Promise<Queue> {
   }
 }
 
+/**
+ * Forget everything queued. On sign-out, so nothing one person recorded is
+ * ever sent later under whoever signs in next on this phone. In the queue's
+ * own turn, so a write already under way can't bring it back.
+ */
+function clearQueue(): Promise<void> {
+  const run = lock.then(async () => {
+    if (Platform.OS === 'web' || !FileSystem.documentDirectory) return;
+    try {
+      await FileSystem.deleteAsync(QUEUE_FILE, { idempotent: true });
+    } catch {}
+  });
+  lock = run.catch(() => undefined);
+  return run;
+}
+
 async function writeQueue(q: Queue): Promise<void> {
   if (Platform.OS === 'web' || !FileSystem.documentDirectory) return;
   if (q.points.length > QUEUE_MAX) q.points = q.points.slice(-QUEUE_MAX);
@@ -284,6 +302,22 @@ TaskManager.defineTask(ROUTE_TASK, async ({ data, error }) => {
   }
   const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations ?? [];
   if (locations.length === 0) return;
+  // Nobody signed in (signed out, or the session ended while the app was
+  // closed): stop, and keep nothing — never a fix recorded for no one.
+  if (!(await hasSession())) {
+    await stopRecording();
+    await clearQueue();
+    return;
+  }
+  // Android 13+ with notifications refused: the service's notification is
+  // hidden, so the person can't see that their route is recorded. Stop,
+  // and keep nothing from this batch (D5).
+  if (!(await notificationsAllowed())) {
+    await stopRecording();
+    await reportSignal(...signalFor('notifications'), 0);
+    await flushRoute(true);
+    return;
+  }
   // Android may have restarted the app just to deliver these: start the
   // step counter and activity again (it does nothing when already running).
   startMotion();
@@ -336,24 +370,120 @@ async function stopRecording(): Promise<void> {
   }
 }
 
-export type PermissionState = 'ready' | 'foreground' | 'background' | 'services';
+/**
+ * What's missing before recording can run:
+ * - `services`: the phone's location is off;
+ * - `foreground`: no location permission;
+ * - `precise`: only Approximate location (Android 12+ / iOS 14+). A route
+ *   from approximate fixes is useless, so it never records on one (D8);
+ * - `background`: no "Allow all the time";
+ * - `notifications`: Android 13+ with notifications refused. The recording
+ *   notification would be hidden, so it never records then (D5).
+ */
+export type PermissionState = 'ready' | 'foreground' | 'precise' | 'background' | 'services' | 'notifications';
+
+/**
+ * Details sent with PERMISSION_DENIED, so the cause can be told apart. The
+ * kinds are a database enum on the server: the existing one is reused.
+ */
+const APPROXIMATE_ONLY = 'approximate_only';
+const NOTIFICATIONS_OFF = 'notifications_off';
+
+/** The signal each missing piece is reported as. */
+function signalFor(need: Exclude<PermissionState, 'ready'>): [SignalKind, string | null] {
+  switch (need) {
+    case 'services':
+      return ['LOCATION_OFF', null];
+    case 'background':
+      return ['BACKGROUND_DENIED', null];
+    case 'precise':
+      return ['PERMISSION_DENIED', APPROXIMATE_ONLY];
+    case 'notifications':
+      return ['PERMISSION_DENIED', NOTIFICATIONS_OFF];
+    default:
+      return ['PERMISSION_DENIED', null];
+  }
+}
+
+/** Precise location, not only Approximate. Systems with no such choice count as precise. */
+function isPrecise(fg: Location.LocationPermissionResponse): boolean {
+  if (Platform.OS === 'android') return fg.android ? fg.android.accuracy === 'fine' : true;
+  if (Platform.OS === 'ios') return fg.ios ? fg.ios.accuracy !== 'reduced' : true;
+  return true;
+}
+
+/**
+ * From Android 13 (API 33) notifications need the person's permission.
+ * Without it, a foreground service's notification shows only in the Task
+ * Manager, not in the notification shade.
+ */
+function notificationsMatter(): boolean {
+  return Platform.OS === 'android' && Number(Platform.Version) >= 33;
+}
+
+/**
+ * Whether the recording notification can be seen. A failed check counts as
+ * no: route sharing never records where the person might not see it.
+ */
+export async function notificationsAllowed(): Promise<boolean> {
+  if (!notificationsMatter()) return true;
+  try {
+    return (await Notifications.getPermissionsAsync()).granted;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ask for notifications if Android still offers the prompt; true when
+ * they're allowed. Push registration asks too (./push.ts), but it may have
+ * been refused, or skipped on a build without push.
+ */
+export async function requestNotificationPermission(): Promise<boolean> {
+  if (!notificationsMatter()) return true;
+  try {
+    let permission = await Notifications.getPermissionsAsync();
+    if (permission.granted) return true;
+    if (!permission.canAskAgain) return false;
+    // Android 13 shows the prompt only once the app has a channel: the same
+    // channel, with the same settings, as push registration (./push.ts).
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'Notifications',
+      importance: Notifications.AndroidImportance.HIGH,
+    });
+    permission = await Notifications.requestPermissionsAsync();
+    return permission.granted;
+  } catch {
+    return false;
+  }
+}
 
 /** What's missing before recording can run, without asking for anything. */
 export async function permissionState(): Promise<PermissionState> {
   if (!(await Location.hasServicesEnabledAsync().catch(() => true))) return 'services';
   const fg = await Location.getForegroundPermissionsAsync();
   if (fg.status !== 'granted') return 'foreground';
+  if (!isPrecise(fg)) return 'precise';
   const bg = await Location.getBackgroundPermissionsAsync();
   if (bg.status !== 'granted') return 'background';
+  if (!(await notificationsAllowed())) return 'notifications';
   return 'ready';
 }
 
-/** Ask for what's missing. Android shows "Allow all the time" in system settings. */
+/**
+ * Ask for what's missing. Android shows "Allow all the time" in system
+ * settings. Location comes first, straight after the disclosure; then
+ * notifications, which the disclosure also explains.
+ */
 export async function requestPermissions(): Promise<PermissionState> {
   const fg = await Location.requestForegroundPermissionsAsync();
   if (fg.status !== 'granted') {
     await reportSignal('PERMISSION_DENIED', null, 0);
     return 'foreground';
+  }
+  if (!isPrecise(fg)) {
+    await reportSignal(...signalFor('precise'), 0);
+    return 'precise';
   }
   const bg = await Location.requestBackgroundPermissionsAsync();
   if (bg.status !== 'granted') {
@@ -364,10 +494,31 @@ export async function requestPermissions(): Promise<PermissionState> {
     await reportSignal('LOCATION_OFF', null, 0);
     return 'services';
   }
+  if (!(await requestNotificationPermission())) {
+    await reportSignal(...signalFor('notifications'), 0);
+    return 'notifications';
+  }
   return 'ready';
 }
 
-async function startRecording(kind: 'STARTED' | 'RESUMED'): Promise<boolean> {
+/**
+ * Whether this app process has started the recording itself. After a phone
+ * restart or an app update, Android can bring a recording back with no
+ * foreground service — and so no notification — while the app is closed
+ * (expo-location starts the service only with the app in front). The boot
+ * and update restarts are switched off (plugins/withoutTaskRestartOnBoot.js);
+ * this is the second fence: the first time the app is in front in a
+ * process, a recording that should run is started again, notification and
+ * all, even if Android says one is running.
+ */
+let startedThisProcess = false;
+
+async function startRecording(kind: 'STARTED' | 'RESUMED' | null): Promise<boolean> {
+  // Never without a notification the person can see (D5), whoever calls.
+  if (!(await notificationsAllowed())) {
+    await reportSignal(...signalFor('notifications'), 0);
+    return false;
+  }
   try {
     await Location.startLocationUpdatesAsync(ROUTE_TASK, {
       // Satellites, kept locked: see the note at the top of this file.
@@ -392,8 +543,9 @@ async function startRecording(kind: 'STARTED' | 'RESUMED'): Promise<boolean> {
     await withQueue((q) => {
       q.optionsVersion = OPTIONS_VERSION;
     });
+    startedThisProcess = true;
     startMotion();
-    await reportSignal(kind, null, 0);
+    if (kind) await reportSignal(kind, null, 0);
     return true;
   } catch (err) {
     await reportSignal('PERMISSION_DENIED', err instanceof Error ? err.message.slice(0, 200) : null, 0);
@@ -450,24 +602,54 @@ export async function syncRouteTracking(): Promise<RouteState> {
   }
   const perms = await permissionState();
   if (perms !== 'ready') {
-    await reportSignal(
-      perms === 'services' ? 'LOCATION_OFF' : perms === 'background' ? 'BACKGROUND_DENIED' : 'PERMISSION_DENIED',
-    );
+    // Notifications refused, or switched to Approximate, mid-day: stop now.
+    // The first would record unseen, the second a useless route.
+    if (running && (perms === 'notifications' || perms === 'precise')) await stopRecording();
+    await reportSignal(...signalFor(perms));
     await flushRoute(true);
     return { kind: 'needs', need: perms, status };
   }
-  // People who turned sharing on before steps were recorded are asked once.
-  if (!(await withQueue((q) => q.motionAsked))) {
-    await withQueue((q) => {
-      q.motionAsked = true;
-    });
-    await requestMotionPermission();
-  }
+  // "Physical activity" is never asked from here: that would be a system
+  // prompt out of the blue, with nothing on screen to explain it (D7).
+  // People who turned sharing on before steps were recorded get an
+  // explanation first (motionNeedsExplaining / askForMotion, called from
+  // lib/route-context.tsx).
   if (!running) await startRecording('RESUMED');
   else if ((await withQueue((q) => q.optionsVersion)) !== OPTIONS_VERSION) await startRecording('RESUMED');
+  // Running, but not started by this process (a restart after reboot or an
+  // update): start it again in front, so its notification shows.
+  else if (!startedThisProcess) await startRecording(null);
   else startMotion();
   await flushRoute(true);
   return { kind: 'recording', since: status.checkInAt };
+}
+
+/**
+ * Whether to explain, then ask for, "Physical activity": Android would show
+ * the prompt and it was never asked (the person turned sharing on before
+ * steps were recorded). Optional throughout: refusing changes nothing else.
+ */
+export async function motionNeedsExplaining(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  if (await withQueue((q) => q.motionAsked)) return false;
+  if (!motionPermissionMissing()) {
+    // Already allowed, or nothing to ask: never explain it.
+    await withQueue((q) => {
+      q.motionAsked = true;
+    });
+    return false;
+  }
+  return true;
+}
+
+/** After the explanation: ask once (`ask`), or remember "Not now". */
+export async function askForMotion(ask: boolean): Promise<void> {
+  await withQueue((q) => {
+    q.motionAsked = true;
+  });
+  if (!ask) return;
+  await requestMotionPermission();
+  if (await isRecording()) startMotion();
 }
 
 /** After the person agrees on the disclosure screen: ask, then start. */
@@ -486,6 +668,45 @@ export async function turnOnRouteSharing(): Promise<RouteState> {
   if (status?.record && !(await isRecording())) await startRecording('STARTED');
   await flushRoute(true);
   return status?.record ? { kind: 'recording', since: status.checkInAt } : { kind: 'off' };
+}
+
+/**
+ * Signing out, or being signed out: stop recording and forget the queue.
+ *
+ * `send`: while the session still works, send what's waiting first, so the
+ * day isn't missing it. False when the server has already refused the
+ * session (there is no one to send it as).
+ */
+export async function stopRouteSharingOnSignOut(send = true): Promise<void> {
+  if (Platform.OS === 'web') return;
+  if (send && (await hasSession())) {
+    if (await isRecording()) await reportSignal('STOPPED', 'signed_out', 0);
+    await flushRoute(true).catch(() => null);
+  }
+  await stopRecording();
+  await clearQueue();
+}
+
+/**
+ * "Stop sharing my route": the person withdraws the optional route consent
+ * (the employee notice's `work_route` purpose). What was recorded with
+ * consent is sent first, then the choice is saved, then recording stops.
+ * Checking in carries on as before. Turning it back on is the disclosure
+ * screen (app/route-consent.tsx) again.
+ */
+export async function withdrawRouteConsent(): Promise<{ ok: boolean; message: string }> {
+  if (Platform.OS !== 'web') {
+    if (await isRecording()) await reportSignal('STOPPED', 'no_consent', 0);
+    await flushRoute(true).catch(() => null);
+  }
+  const res = await setRouteConsent(false);
+  if (!res.ok) return res;
+  if (Platform.OS !== 'web') {
+    await stopRecording();
+    // Anything recorded in the moment between sending and stopping.
+    await flushRoute(true).catch(() => null);
+  }
+  return res;
 }
 
 /** Check-out: send everything and stop. The server would say "stop" anyway. */

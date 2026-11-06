@@ -189,7 +189,10 @@ const secondsBetween = (a: Date, b: Date) => Math.max(0, Math.round((b.getTime()
 /** The gap reason a person reads, sentence case, no full stop. */
 export const GAP_TEXT: Record<GapReason, string> = {
   location_off: "Location was switched off on the phone",
-  permission: "Location permission was taken away",
+  // PERMISSION_DENIED / BACKGROUND_DENIED. The phone also sends PERMISSION_DENIED
+  // for Approximate-only location and for notifications refused on Android 13+
+  // (details "approximate_only", "notifications_off"): it never records then.
+  permission: "Location or notification permission was taken away",
   battery_saver: "Battery saver stopped the phone sending",
   stopped: "Route sharing was stopped on the phone",
   not_agreed: "Hasn't agreed to share their route",

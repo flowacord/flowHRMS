@@ -41,6 +41,16 @@ function safely<T>(fn: () => T, fallback: T): T {
   }
 }
 
+/**
+ * Whether asking for "Physical activity" would show Android's prompt: the
+ * module is here, Android 10+ (a runtime permission only from then), and it
+ * isn't allowed yet. Callers explain it before asking (route-tracker.ts).
+ */
+export function motionPermissionMissing(): boolean {
+  if (!native || Number(Platform.Version) < 29) return false;
+  return !safely(() => native.hasPermission(), false);
+}
+
 /** Ask for "Physical activity" once. Refusing changes nothing else. */
 export async function requestMotionPermission(): Promise<boolean> {
   if (!native) return false;

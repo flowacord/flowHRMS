@@ -10,8 +10,10 @@ import { clock } from '@/lib/route-api';
 const NEED_TEXT = {
   consent: 'You haven’t agreed to share your route',
   foreground: 'Location is blocked for FlowHRMS',
+  precise: 'Needs Precise location',
   background: 'Needs “Allow all the time”',
   services: 'Your phone’s location is off',
+  notifications: 'Needs notifications on, so you can see it recording',
   ready: '',
 } as const;
 
