@@ -43,6 +43,7 @@ describe("notices that mention route tracking", () => {
     expect(canonicalBody(CURRENT_DOCUMENTS.privacy)).toContain("Refusing it changes nothing else.");
     const route = CURRENT_DOCUMENTS.employee.purposes.find((p) => p.key === "work_route");
     expect(route?.required).toBe(false);
-    expect(CURRENT_DOCUMENTS.privacy.version).toBe(5);
+    // v6 (6 Nov 2026) adds push, providers and retention; the route text carries forward.
+    expect(CURRENT_DOCUMENTS.privacy.version).toBe(6);
   });
 });

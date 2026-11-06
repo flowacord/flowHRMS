@@ -39,6 +39,9 @@ const PUBLIC_PATHS = [
   // The push sender's cron run. No cookie; a shared secret is the
   // credential, checked by the route itself.
   "/api/push",
+  // Scheduled jobs (account purge, orphaned files). No cookie; CRON_SECRET
+  // is the credential, checked by each route (lib/cron/auth.ts).
+  "/api/cron",
   // Mobile app REST API endpoints
   "/api/v1",
 ];
@@ -61,6 +64,7 @@ const MARKETING_PATHS = [
   "/api/razorpay",
   "/api/health",
   "/api/push",
+  "/api/cron",
 ];
 
 function isPublic(pathname: string): boolean {

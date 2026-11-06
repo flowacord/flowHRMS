@@ -4,8 +4,10 @@ import { getDb } from "@/lib/db";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
-import { daysUntilDue, requestLabel } from "@/lib/consent/requests";
+import { daysUntilDue, isAccountDeletionRequest, requestLabel } from "@/lib/consent/requests";
+import { ACCOUNT_RETENTION_DAYS, erasedBy } from "@/lib/privacy/retention";
 import { RequestControls } from "./RequestControls";
+import { CloseAccountButton } from "./CloseAccountButton";
 
 export const metadata: Metadata = { title: "Data requests" };
 
@@ -29,6 +31,17 @@ export default async function DataRequestsPage() {
   });
   const now = new Date();
   const open = requests.filter((r) => r.status === "OPEN" || r.status === "IN_PROGRESS");
+  // Where each account stands: live, closed (erased later), or erased.
+  const userIds = [...new Set(requests.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
+  const accounts = new Map(
+    (
+      await getDb().user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, status: true, closedAt: true, purgedAt: true },
+      })
+    ).map((u) => [u.id, u]),
+  );
+  const day = (d: Date) => d.toISOString().slice(0, 10);
 
   return (
     <>
@@ -51,6 +64,17 @@ export default async function DataRequestsPage() {
           requests.map((r) => {
             const days = daysUntilDue(r.dueAt, now);
             const pending = r.status === "OPEN" || r.status === "IN_PROGRESS";
+            const deletion = isAccountDeletionRequest(r) || r.type === "WITHDRAWAL";
+            const account = r.userId ? accounts.get(r.userId) : undefined;
+            const accountLine = !deletion
+              ? null
+              : !account
+                ? "Account: not linked to this request — find it by email (runbook §1)"
+                : account.purgedAt
+                  ? `Account: erased on ${day(account.purgedAt)}`
+                  : account.status === "DELETED" && account.closedAt
+                    ? `Account: closed on ${day(account.closedAt)} · erased automatically by ${day(erasedBy(account.closedAt))}`
+                    : "Account: still open";
             return (
               <Card key={r.id}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -72,13 +96,21 @@ export default async function DataRequestsPage() {
                 <p className="mt-3 whitespace-pre-wrap rounded-md bg-surface-sunken p-3 text-body text-text-secondary">
                   {r.details}
                 </p>
+                {accountLine && (
+                  <p className="mt-2 text-secondary font-medium text-text-primary">{accountLine}</p>
+                )}
                 {r.response && (
                   <p className="mt-2 whitespace-pre-wrap text-secondary text-text-secondary">
                     Answer: {r.response}
                   </p>
                 )}
                 {pending && (
-                  <div className="mt-3">
+                  <div className="mt-3 flex flex-col gap-3">
+                    {deletion && account && account.status !== "DELETED" && (
+                      <div>
+                        <CloseAccountButton requestId={r.id} email={r.email} purgeDays={ACCOUNT_RETENTION_DAYS} />
+                      </div>
+                    )}
                     <RequestControls id={r.id} status={r.status} />
                   </div>
                 )}

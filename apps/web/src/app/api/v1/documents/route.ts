@@ -4,6 +4,7 @@ import { canSee, visibleIds, OUTSIDE_TEAM } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { documentPathOk } from "@/lib/storage/paths";
 import { signPrivateFile } from "@/lib/storage/sign";
+import { removeStoredFile } from "@/lib/storage/remove";
 import { DOCUMENT_BUCKET } from "@/lib/employees/bucket";
 import {
   cloudinaryDeliveryUrl,
@@ -388,12 +389,26 @@ export async function DELETE(req: NextRequest) {
       where: { id: existing.id },
     });
 
+    // The file goes with its record — before, only the row was deleted and
+    // the document itself stayed in storage. Only a file filed under this
+    // person in this company is touched; anything else is left and logged.
+    let file: string = "not_checked";
+    if (documentFileOk(existing.path, tenantId, existing.membershipId)) {
+      file = await removeStoredFile(existing.path, DOCUMENT_BUCKET);
+      if (file === "failed" || file === "unconfigured") {
+        console.error(`[api/v1/documents DELETE] File for document ${existing.id} not removed: ${file}`);
+      }
+    } else {
+      file = "not_ours";
+      console.error(`[api/v1/documents DELETE] Document ${existing.id} points at a file outside its folder; left in place.`);
+    }
+
     await recordAuditEvent(session, {
       action: "document.deleted",
       entityType: "employee_document",
       entityId: existing.id,
       before: { kind: existing.kind, name: existing.name, status: existing.status },
-      metadata: { employee: existing.membership.user.displayName, own: isOwn },
+      metadata: { employee: existing.membership.user.displayName, own: isOwn, file },
     });
 
     return NextResponse.json({

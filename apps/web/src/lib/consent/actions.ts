@@ -16,6 +16,7 @@ import {
 } from "./record";
 import { createDataRequest } from "./data-requests";
 import { setVisitLocationConsent } from "./visit-location";
+import { closeAccount } from "@/lib/privacy/account-closure";
 import { ACCOUNT_DELETION_PREFIX, DATA_REQUEST_DAYS, DATA_REQUEST_TYPES } from "./requests";
 
 /**
@@ -315,4 +316,35 @@ export async function updateDataRequestAction(
     },
   });
   return { ok: true, message: "Request updated." };
+}
+
+const closeAccountSchema = z.object({ requestId: z.string().uuid() });
+
+/**
+ * Carry out an account-deletion request (platform inbox): close the account
+ * at once — nobody can sign in again, every membership ends, the phone gets
+ * nothing more — and keep the rest, unlinked, until the scheduled purge
+ * erases it 90 days later (lib/privacy/account-closure.ts). Refused while
+ * the account is the only owner of a company or a platform admin.
+ */
+export async function closeAccountAction(
+  input: z.input<typeof closeAccountSchema>,
+): Promise<Result> {
+  const session = await requirePlatformAdmin();
+  const parsed = closeAccountSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the request." };
+  const request = await getDb().dataRequest.findUnique({ where: { id: parsed.data.requestId } });
+  if (!request) return { ok: false, error: "That request no longer exists." };
+  if (!request.userId) {
+    return { ok: false, error: "This request isn't linked to an account. Find the account by email first (runbook §1)." };
+  }
+  const result = await closeAccount({
+    userId: request.userId,
+    requestId: request.id,
+    actor: { userId: session.user.id, displayName: session.user.displayName },
+  });
+  if (!result.ok) {
+    return { ok: false, error: result.stops?.length ? `${result.error} ${result.stops.join(" ")}` : result.error };
+  }
+  return { ok: true, message: result.message };
 }

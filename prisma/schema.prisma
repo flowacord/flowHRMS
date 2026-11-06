@@ -26,6 +26,11 @@ enum UserStatus {
   INVITED
   SUSPENDED
   DEACTIVATED
+  /// Account deleted at the person's request (lib/privacy/account-closure.ts):
+  /// nobody can sign in to it again. Its data is kept, unlinked, for
+  /// ACCOUNT_RETENTION_DAYS after `closedAt`, then erased by the scheduled
+  /// purge (`purgedAt`).
+  DELETED
 }
 
 /// A platform login identity. Authentication lives in Supabase Auth;
@@ -48,6 +53,10 @@ model User {
   supportOfUserId String?   @unique @db.Uuid
   /// When the mobile number was proven by a one-time code (self sign-up).
   phoneVerifiedAt DateTime?
+  /// When the account was closed at the person's request (status DELETED).
+  closedAt       DateTime?
+  /// When the scheduled purge erased what was kept after closing.
+  purgedAt       DateTime?
   createdAt      DateTime   @default(now())
   updatedAt      DateTime   @updatedAt
 
@@ -59,6 +68,7 @@ model User {
   provisioningOperations IdentityProvisioningOperation[]
   pushDevices        PushDevice[]
 
+  @@index([status, closedAt])
   @@map("users")
 }
 
