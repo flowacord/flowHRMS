@@ -62,6 +62,14 @@ async function sessionToken(): Promise<string | null> {
 }
 
 /**
+ * Is anyone signed in on this phone? (Route tracking asks before keeping a
+ * single fix: it never records for nobody — lib/route-tracker.ts.)
+ */
+export async function hasSession(): Promise<boolean> {
+  return Boolean(await sessionToken());
+}
+
+/**
  * A new access token from the refresh token, shared by every request that
  * hits a 401 at the same moment so the refresh token is used once.
  */

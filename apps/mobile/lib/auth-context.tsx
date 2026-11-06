@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { supabase } from './supabase';
 import { onSessionExpired } from './api';
 import { unregisterPush } from './push';
+import { stopRouteSharingOnSignOut } from './route-tracker';
 import { authService, settingsService, featureService, workspaceService, WorkspaceItem } from './api-service';
 
 export type UserRole = 'Owner' | 'Admin' | 'Employee' | 'Field Specialist';
@@ -36,7 +37,7 @@ interface AuthContextType {
   isEmployee: boolean;
   checkAuthSession: () => Promise<{ isAuthenticated: boolean; role?: UserRole }>;
   signIn: (email: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }>;
-  signUp: (payload: any) => Promise<{ ok: boolean; error?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }>;
+  signUp: (payload: any) => Promise<{ ok: boolean; error?: string; code?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }>;
   signOut: () => Promise<void>;
   updateTenantName: (name: string) => void;
   updateUserPhoto: (photoUrl: string) => Promise<void>;
@@ -345,6 +346,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // The server refused the session (lib/api.ts): sign this person out here too.
   useEffect(() => {
     onSessionExpired(() => {
+      // No session to send as: stop recording and forget what's queued.
+      stopRouteSharingOnSignOut(false).catch(() => {});
       clearSession().catch(() => {});
       setUser(null);
       setSessionToken(null);
@@ -408,7 +411,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * Sign Up
    */
-  const signUp = async (payload: any): Promise<{ ok: boolean; error?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }> => {
+  const signUp = async (payload: any): Promise<{ ok: boolean; error?: string; code?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }> => {
     try {
       setIsLoading(true);
       // The new company's owner is a new person: start from a clean phone.
@@ -448,7 +451,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: true };
       }
       setIsLoading(false);
-      return { ok: false, error: res.error || 'Sign up failed', fieldErrors: res.fieldErrors };
+      return { ok: false, error: res.error || 'Sign up failed', code: res.code, fieldErrors: res.fieldErrors };
     } catch (err: any) {
       setIsLoading(false);
       return { ok: false, error: err?.message || 'Network error during sign up' };
@@ -460,7 +463,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const signOut = async (): Promise<void> => {
     try {
-      // While the session still works: this phone stops buzzing for them.
+      // While the session still works: route tracking stops (what's waiting
+      // is sent, the rest forgotten), and this phone stops buzzing for them.
+      await stopRouteSharingOnSignOut().catch(() => {});
       await unregisterPush();
       await clearSession();
     } finally {

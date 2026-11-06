@@ -34,6 +34,7 @@ import {
 import { getTheme, FlowTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { SignUpConsentSheet } from '@/components/consent/SignUpConsentSheet';
+import { CONSENT_CODES, type ShownNotices } from '@/lib/consent-notice';
 import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/lib/auth-context';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
@@ -95,7 +96,9 @@ export default function LoginScreen() {
   // The boxes ticked on the owner notices (SignUpConsentSheet), or null until
   // the person has read and agreed to them.
   const [consentChoices, setConsentChoices] = useState<Record<string, string[]> | null>(null);
-  const consentAgreed = consentChoices !== null;
+  // Which version of each notice was shown: the server records consent only against it.
+  const [consentShown, setConsentShown] = useState<ShownNotices | null>(null);
+  const consentAgreed = consentChoices !== null && consentShown !== null;
 
   // Modals
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
@@ -230,6 +233,7 @@ export default function LoginScreen() {
         industry: checked.data.industry,
         dpdpConsent: consentAgreed,
         consents: consentChoices ?? undefined,
+        shown: consentShown ?? undefined,
       });
       setLoading(false);
       const serverErrors = shownFieldErrors(res.fieldErrors, [
@@ -248,6 +252,12 @@ export default function LoginScreen() {
       } else if (res.ok) {
         toast.success('Company workspace created! Welcome to FlowHRMS.');
         router.replace('/(tabs)');
+      } else if (res.code === CONSENT_CODES.noticeChanged) {
+        // A notice was updated while they read: show the new one to agree to.
+        setConsentChoices(null);
+        setConsentShown(null);
+        setConsentModalVisible(true);
+        toast.error(res.error || 'The privacy notices have just been updated. Please read them again.');
       } else if (serverErrors) {
         signUpErrors.setErrors(serverErrors);
       } else {
@@ -769,7 +779,11 @@ export default function LoginScreen() {
                 <TouchableOpacity
                   style={styles.consentRow}
                   // Agreeing means reading the notices: the box opens them.
-                  onPress={() => (consentAgreed ? setConsentChoices(null) : setConsentModalVisible(true))}
+                  onPress={() => {
+                    if (!consentAgreed) return setConsentModalVisible(true);
+                    setConsentChoices(null);
+                    setConsentShown(null);
+                  }}
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: consentAgreed }}
                   activeOpacity={0.8}
@@ -923,8 +937,9 @@ export default function LoginScreen() {
       <SignUpConsentSheet
         visible={consentModalVisible}
         initial={consentChoices}
-        onAgree={(choices) => {
+        onAgree={(choices, shown) => {
           setConsentChoices(choices);
+          setConsentShown(shown);
           setConsentModalVisible(false);
         }}
         onClose={() => setConsentModalVisible(false)}

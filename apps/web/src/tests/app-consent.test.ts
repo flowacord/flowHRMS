@@ -13,7 +13,12 @@
  * - an employee's ticked purposes are recorded against the employee notice,
  *   and a missing required one is refused;
  * - the sign-up screen gets the two owner notices before any account exists,
- *   and the boxes it sends back are accepted by the sign-up's own check.
+ *   and the boxes it sends back are accepted by the sign-up's own check;
+ * - consent is recorded only against the exact text shown: the app sends
+ *   back each notice's version and sha256, and a missing, older or
+ *   different one is refused (APP_UPDATE_REQUIRED / NOTICE_CHANGED);
+ * - a notice missing its version (or hash, or boxes) is not shown at all —
+ *   the app has nothing to fall back to.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
@@ -22,7 +27,9 @@ const state = vi.hoisted(() => ({
   isOwner: false,
   /** Notice key -> standing. */
   standing: {} as Record<string, "current" | "outdated" | "missing">,
-  recorded: [] as Array<{ noticeKey: string; purposes: Array<{ key: string; granted: boolean }> }>,
+  recorded: [] as Array<{ noticeKey: string; shownHash?: string; purposes: Array<{ key: string; granted: boolean }> }>,
+  /** Notice key -> the published sha256, when it differs from this build's text. */
+  publishedSha: {} as Record<string, string>,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -41,10 +48,18 @@ vi.mock("@/lib/auth/api-auth", () => ({
 }));
 vi.mock("@/lib/consent/record", () => {
   class NoticeNotPublished extends Error {}
+  class NoticeChanged extends Error {}
   return {
     NoticeNotPublished,
+    NoticeChanged,
     requestMeta: vi.fn(async () => ({ ipAddress: null, userAgent: null })),
+    // As appendConsents does: nothing is written against a text not shown.
     recordConsents: vi.fn(async (entries: typeof state.recorded) => {
+      const { appNotice } = await import("@/lib/consent/app-notice");
+      for (const e of entries) {
+        const published = state.publishedSha[e.noticeKey] ?? appNotice(e.noticeKey as never).sha256;
+        if (e.shownHash !== undefined && e.shownHash !== published) throw new NoticeChanged();
+      }
       state.recorded.push(...entries);
       for (const e of entries) state.standing[e.noticeKey] = "current";
     }),
@@ -71,6 +86,10 @@ import { GET as signUpNotices } from "@/app/api/v1/auth/sign-up/notices/route";
 import { APP_NOTICE_KEYS, appNotice } from "@/lib/consent/app-notice";
 import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
 import { ownerConsentChoicesFromBody } from "@/lib/consent/owner";
+import { parseAppNotices, shownFrom } from "@flowhrms/validation";
+
+/** What the app sends back for the employee notice it showed. */
+const SHOWN_EMPLOYEE = shownFrom([appNotice("employee")]);
 
 const req = (method: "GET" | "POST", body?: unknown) =>
   new NextRequest("http://localhost:3000/api/v1/consent", {
@@ -86,6 +105,7 @@ beforeEach(() => {
   state.isOwner = false;
   state.standing = {};
   state.recorded = [];
+  state.publishedSha = {};
 });
 
 describe("appNotice", () => {
@@ -141,23 +161,27 @@ describe("GET /api/v1/consent", () => {
 describe("POST /api/v1/consent", () => {
   it("records an employee's ticked purposes against the employee notice", async () => {
     state.standing = { employee: "outdated" };
-    const res = await POST(req("POST", { choices: { employee: requiredOf("employee") } }));
+    const res = await POST(req("POST", { choices: { employee: requiredOf("employee") }, shown: SHOWN_EMPLOYEE }));
     const json = await res.json();
     expect(res.status).toBe(200);
     expect(json.ok).toBe(true);
     expect(state.recorded.map((r) => r.noticeKey)).toEqual(["employee"]);
+    // The record is tied to the very text shown.
+    expect(state.recorded[0].shownHash).toBe(appNotice("employee").sha256);
     expect(json.accepted).toBe(true);
   });
 
   it("refuses when a required purpose is not ticked, and records nothing", async () => {
     state.standing = { employee: "outdated" };
-    const res = await POST(req("POST", { choices: { employee: [] } }));
+    const res = await POST(req("POST", { choices: { employee: [] }, shown: SHOWN_EMPLOYEE }));
     expect(res.status).toBe(400);
     expect(state.recorded).toHaveLength(0);
   });
 
   it("an employee can't record the owner's notices", async () => {
-    const res = await POST(req("POST", { choices: { account_holder: requiredOf("account_holder") } }));
+    const res = await POST(
+      req("POST", { choices: { account_holder: requiredOf("account_holder") }, shown: shownFrom([appNotice("account_holder")]) }),
+    );
     expect(res.status).toBe(400);
     expect(state.recorded).toHaveLength(0);
   });
@@ -178,5 +202,82 @@ describe("GET /api/v1/auth/sign-up/notices", () => {
     );
     expect(ownerConsentChoicesFromBody({ consents }).ok).toBe(true);
     expect(ownerConsentChoicesFromBody({ consents: { account_holder: [], customer_terms: [] } }).ok).toBe(false);
+  });
+});
+
+describe("consent is recorded only against the text shown", () => {
+  it("an app that doesn't say what it showed is asked to update; nothing is recorded", async () => {
+    state.standing = { employee: "outdated" };
+    const res = await POST(req("POST", { choices: { employee: requiredOf("employee") } }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("APP_UPDATE_REQUIRED");
+    expect(state.recorded).toHaveLength(0);
+  });
+
+  it("an older version shown (v4 while v5 is current): 409 NOTICE_CHANGED", async () => {
+    state.standing = { employee: "outdated" };
+    const shown = { employee: { ...SHOWN_EMPLOYEE.employee, version: 4 } };
+    const res = await POST(req("POST", { choices: { employee: requiredOf("employee") }, shown }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("NOTICE_CHANGED");
+    expect(state.recorded).toHaveLength(0);
+  });
+
+  it("same version, but the published text is not the one shown: 409 NOTICE_CHANGED", async () => {
+    state.standing = { employee: "outdated" };
+    state.publishedSha.employee = "e".repeat(64);
+    const res = await POST(req("POST", { choices: { employee: requiredOf("employee") }, shown: SHOWN_EMPLOYEE }));
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("NOTICE_CHANGED");
+    expect(state.recorded).toHaveLength(0);
+  });
+
+  it("an owner's agreement to both owner notices is tied to both texts", async () => {
+    state.isOwner = true;
+    const shown = shownFrom([appNotice("account_holder"), appNotice("customer_terms")]);
+    const res = await POST(
+      req("POST", {
+        choices: { account_holder: requiredOf("account_holder"), customer_terms: requiredOf("customer_terms") },
+        shown,
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(state.recorded.map((r) => [r.noticeKey, r.shownHash])).toEqual([
+      ["account_holder", appNotice("account_holder").sha256],
+      ["customer_terms", appNotice("customer_terms").sha256],
+    ]);
+  });
+});
+
+describe("the app shows only a complete notice (parseAppNotices)", () => {
+  it("what the server sends parses, with the real version", async () => {
+    state.standing = { employee: "outdated" };
+    const json = await (await GET(req("GET"))).json();
+    const docs = parseAppNotices(json.documents);
+    expect(docs).not.toBeNull();
+    expect(docs![0].version).toBe(CURRENT_DOCUMENTS.employee.version);
+    expect(docs![0].sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("a notice with no version is not shown — no stand-in label", () => {
+    const noVersion: Partial<ReturnType<typeof appNotice>> = { ...appNotice("employee") };
+    delete noVersion.version;
+    expect(parseAppNotices([noVersion])).toBeNull();
+    expect(parseAppNotices([{ ...appNotice("employee"), version: "v2.0 (India)" }])).toBeNull();
+  });
+
+  it("nor one with no text hash, no boxes, or no text; nor an empty list", () => {
+    const n = appNotice("employee");
+    expect(parseAppNotices([{ ...n, sha256: undefined }])).toBeNull();
+    expect(parseAppNotices([{ ...n, purposes: [] }])).toBeNull();
+    expect(parseAppNotices([{ ...n, sections: [] }])).toBeNull();
+    expect(parseAppNotices([])).toBeNull();
+    expect(parseAppNotices(undefined)).toBeNull();
+  });
+
+  it("one bad notice among good ones: none are shown", () => {
+    const bad: Partial<ReturnType<typeof appNotice>> = { ...appNotice("customer_terms") };
+    delete bad.version;
+    expect(parseAppNotices([appNotice("account_holder"), bad])).toBeNull();
   });
 });

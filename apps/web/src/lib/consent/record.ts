@@ -37,6 +37,17 @@ export class NoticeNotPublished extends Error {
   }
 }
 
+/**
+ * The person was shown a different text from the one that would be recorded
+ * (a new version was published while they read, or an old app build). Their
+ * consent would point at words they never saw, so it is not recorded.
+ */
+export class NoticeChanged extends Error {
+  constructor(key: string) {
+    super(`The ${key} notice shown is not the current published text.`);
+  }
+}
+
 /** The published row for the CURRENT version of a document. */
 export async function publishedNotice(key: DocumentKey, db: Tx | ReturnType<typeof getDb> = getDb()) {
   const doc = CURRENT_DOCUMENTS[key];
@@ -84,6 +95,11 @@ export interface ConsentEntry {
   userAgent: string | null;
   /** Link the Terms and Privacy Policy versions accepted alongside. */
   withDocuments?: DocumentKey[];
+  /**
+   * sha256 of the notice text the person was shown. When given, the record
+   * is written only if it is the published text it will point at.
+   */
+  shownHash?: string;
 }
 
 /**
@@ -102,6 +118,9 @@ export async function appendConsents(tx: Tx, entries: ConsentEntry[]): Promise<s
 
   for (const entry of entries) {
     const notice = await publishedNotice(entry.noticeKey, tx);
+    if (entry.shownHash !== undefined && entry.shownHash !== notice.sha256) {
+      throw new NoticeChanged(entry.noticeKey);
+    }
     const documents: Record<string, { version: number; sha256: string }> | null =
       entry.withDocuments && entry.withDocuments.length > 0 ? {} : null;
     for (const key of entry.withDocuments ?? []) {

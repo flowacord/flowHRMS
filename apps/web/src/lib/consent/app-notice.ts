@@ -1,4 +1,6 @@
-import { CONTROLLER, CURRENT_DOCUMENTS, type DocumentKey, type DocumentSection } from "./documents";
+import type { AppNotice as SharedAppNotice } from "@flowhrms/validation";
+import { CONTROLLER, CURRENT_DOCUMENTS, canonicalBody, type DocumentKey } from "./documents";
+import { sha256 } from "./chain";
 
 /**
  * A consent notice as the mobile app shows it: the full text, the boxes, and
@@ -9,19 +11,15 @@ import { CONTROLLER, CURRENT_DOCUMENTS, type DocumentKey, type DocumentSection }
  * text (by sha256), so it is what the person must have been shown
  * (DPDP Act s.5–6; DPDP Rules 2025, Rule 3).
  *
- * Pure: no database, so it can be served before sign-in (the sign-up
- * screen) and unit-tested.
+ * It carries the text's sha256, the hash its published copy has (the publish
+ * script refuses a published version whose text differs). The app sends it
+ * back with the agreement, and the consent is recorded only if it still
+ * matches (lib/consent/record.ts, NoticeChanged).
+ *
+ * No database, so it can be served before sign-in (the sign-up screen) and
+ * unit-tested. The shape is shared with the app (@flowhrms/validation).
  */
-export interface AppNotice {
-  key: DocumentKey;
-  title: string;
-  version: number;
-  summary: string;
-  sections: DocumentSection[];
-  purposes: Array<{ key: string; label: string; required: boolean }>;
-  /** The same notice on its own page (hrms.flowacord.com/privacy/notice/…). */
-  url: string;
-}
+export type AppNotice = SharedAppNotice & { key: DocumentKey };
 
 /** The consent notices, as opposed to the Terms and Privacy Policy they link to. */
 export const APP_NOTICE_KEYS = ["account_holder", "customer_terms", "employee"] as const;
@@ -32,6 +30,7 @@ export function appNotice(key: DocumentKey): AppNotice {
     key: doc.key,
     title: doc.title,
     version: doc.version,
+    sha256: sha256(canonicalBody(doc)),
     summary: doc.summary,
     sections: doc.sections,
     purposes: doc.purposes.map((p) => ({ key: p.key, label: p.label, required: p.required })),

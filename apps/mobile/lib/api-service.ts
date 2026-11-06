@@ -1,5 +1,5 @@
 import { apiClient } from './api';
-import type { AppNotice } from './consent-notice';
+import { parseAppNotices, type AppNotice, type ShownNotices } from './consent-notice';
 
 export interface ApiResponse<T = unknown> {
   ok: boolean;
@@ -38,6 +38,8 @@ export const authService = {
     dpdpConsent: boolean;
     /** The boxes ticked on each notice shown (GET /auth/sign-up/notices). */
     consents?: Record<string, string[]>;
+    /** Which version of each notice was shown: consent is recorded only against it. */
+    shown?: ShownNotices;
   }) {
     const res = await apiClient<any>('/auth/sign-up', {
       method: 'POST',
@@ -46,14 +48,21 @@ export const authService = {
     if (res.data?.ok) {
       return { ok: true, data: res.data, message: res.data.message || 'Workspace created successfully.' };
     }
-    return { ok: false, error: res.error || res.data?.error || 'Sign up failed', fieldErrors: res.fieldErrors };
+    return {
+      ok: false,
+      error: res.error || res.data?.error || 'Sign up failed',
+      code: res.code ?? res.data?.code,
+      fieldErrors: res.fieldErrors,
+    };
   },
 };
 
 /** The notices a new company owner accepts, in full: shown before the account is created. */
 export async function fetchSignUpNotices(): Promise<{ ok: true; notices: AppNotice[] } | { ok: false; error: string }> {
   const res = await apiClient<any>('/auth/sign-up/notices', { method: 'GET' });
-  if (res.data?.ok && Array.isArray(res.data.notices)) return { ok: true, notices: res.data.notices as AppNotice[] };
+  // Shown only if every notice is complete: version, text hash, sections, boxes.
+  const notices = res.data?.ok ? parseAppNotices(res.data.notices) : null;
+  if (notices) return { ok: true, notices };
   return { ok: false, error: res.error || 'Could not load the notices. Check your connection and try again.' };
 }
 
@@ -690,15 +699,14 @@ export const featureService = {
       consent: res.data?.consent ?? null,
       /**
        * Every notice that applies to this person, in full, and where they
-       * stand on it. Empty from a server older than this app.
+       * stand on it — or null when they can't all be shown in full (a
+       * notice with no version or text hash, or an older server).
        */
-      documents: (res.data?.documents ?? []) as Array<
-        AppNotice & {
-          state: 'current' | 'outdated' | 'withdrawn' | 'missing';
-          grantedAt: string | null;
-          granted: string[];
-        }
-      >,
+      documents: parseAppNotices<{
+        state: 'current' | 'outdated' | 'withdrawn' | 'missing';
+        grantedAt: string | null;
+        granted: string[];
+      }>(res.data?.documents),
       /** Notices still needing a decision, each with its purposes. */
       notices: (res.data?.notices ?? []) as Array<{
         key: string;
@@ -708,8 +716,12 @@ export const featureService = {
     };
   },
 
-  /** `choices`: the purposes ticked per notice — what the server records as granted. */
-  async recordConsent(payload: { choices: Record<string, string[]> }) {
+  /**
+   * `choices`: the purposes ticked per notice — what the server records as
+   * granted. `shown`: which version of each notice was on screen; the server
+   * records nothing against any other text (409 NOTICE_CHANGED).
+   */
+  async recordConsent(payload: { choices: Record<string, string[]>; shown: ShownNotices }) {
     const res = await apiClient<any>('/consent', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
@@ -717,7 +729,12 @@ export const featureService = {
     if (res.data?.ok) {
       return { ok: true, success: true, message: res.data.message, consent: res.data.consent };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to record consent' };
+    return {
+      ok: false,
+      success: false,
+      error: res.error || res.data?.error || 'Failed to record consent',
+      code: (res.code ?? res.data?.code) as string | undefined,
+    };
   },
 };
 

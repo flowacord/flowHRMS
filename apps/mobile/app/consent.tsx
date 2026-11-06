@@ -8,10 +8,11 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
 import { NoticeView } from '@/components/consent/NoticeView';
+import { RouteSharingControl } from '@/components/route/RouteSharingControl';
 import { useAuth } from '@/lib/auth-context';
 import { featureService } from '@/lib/api-service';
 import { setConsentScreenOpen } from '@/lib/api';
-import { allRequiredTicked, type AppNotice } from '@/lib/consent-notice';
+import { CONSENT_CODES, allRequiredTicked, shownFrom, type AppNotice } from '@/lib/consent-notice';
 import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 import { APP_TIME_ZONE } from '@/lib/time';
 
@@ -67,10 +68,14 @@ export default function ConsentScreen() {
     setLoadError(null);
     try {
       const res = await featureService.getConsentStanding();
-      if (res.documents.length === 0) {
+      // Never a stand-in: a notice that can't be shown in full (no version,
+      // no text hash) can't be agreed to.
+      if (!res.documents) {
+        setDocuments([]);
         setLoadError('The notice could not be loaded. Please try again in a minute.');
+      } else {
+        setDocuments(res.documents);
       }
-      setDocuments(res.documents);
     } catch {
       setLoadError('Could not load your privacy notice. Check your connection and try again.');
     } finally {
@@ -96,14 +101,22 @@ export default function ConsentScreen() {
     setSaveError(null);
     const choices: Record<string, string[]> = {};
     for (const d of pending) choices[d.key] = ticked[d.key] ?? [];
-    const res = await featureService.recordConsent({ choices }).catch(() => ({
+    // Which text was on screen: the server records consent only against it.
+    const shown = shownFrom(pending);
+    const res = await featureService.recordConsent({ choices, shown }).catch(() => ({
       ok: false as const,
       error: 'Could not save your consent. Check your connection and try again.',
+      code: undefined,
     }));
     setSaving(false);
     if (res.ok) {
       toast.success('Thank you', 'Your consent is recorded.');
       leave();
+    } else if ('code' in res && res.code === CONSENT_CODES.noticeChanged) {
+      // A new version was published while they read: show it, unticked.
+      setTicked({});
+      await load();
+      setSaveError('This notice has just been updated. Please read it again before agreeing.');
     } else {
       setSaveError(('error' in res && res.error) || 'Could not save your consent. Please try again.');
     }
@@ -243,6 +256,13 @@ export default function ConsentScreen() {
             </View>
           )}
 
+          {/* The optional route-sharing choice, changed here as the notice says. */}
+          {pending.length === 0 && !loadError && (
+            <View style={styles.spacing}>
+              <RouteSharingControl />
+            </View>
+          )}
+
           <Card style={styles.spacing}>
             {pending.length === 0 && !loadError && (
               <Text style={[styles.body, { color: t.colors.textSecondary }]}>
@@ -250,21 +270,17 @@ export default function ConsentScreen() {
                 To leave FlowHRMS, use Menu → Delete Account.
               </Text>
             )}
-            {[
-              { label: 'Privacy Policy', url: LEGAL_URLS.privacyPolicy },
-              { label: 'Terms of Service', url: LEGAL_URLS.terms },
-            ].map((link) => (
+            {loadError && (
               <TouchableOpacity
-                key={link.label}
                 style={styles.linkRow}
-                onPress={() => openWebPage(link.url)}
+                onPress={() => openWebPage(LEGAL_URLS.privacyPolicy)}
                 accessibilityRole="link"
                 activeOpacity={0.7}
               >
                 <ExternalLink size={15} color={t.colors.brandPrimary} />
-                <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>{link.label}</Text>
+                <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>Privacy Policy</Text>
               </TouchableOpacity>
-            ))}
+            )}
             <Text style={[styles.muted, { color: t.colors.textTertiary }]}>
               Questions or a grievance? Write to help@flowacord.com.
             </Text>
