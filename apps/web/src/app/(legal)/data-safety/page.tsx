@@ -45,7 +45,7 @@ const SHARED_WITH = APP_PROVIDERS.filter((p) => p.ownPurposes);
 const SHARED_DETAIL: Record<string, string> = {
   Expo: "delivers push notifications to the app. It receives this phone's push token and installation identifier, and the title and text of each notification, which can include a colleague's name, leave dates or the reason given for a decision",
   "Google Maps Platform":
-    "draws the maps on the app's route screens and works out road distance for field visits. To show a map, Google receives the area shown, your phone's IP address and basic device details, an identifier for the map software, how you move and zoom the map, and crash reports from it, and uses them to run and improve its services. For road distance, FlowHRMS's server sends Google the start and end point of each field-visit leg",
+    "works out road distance for field visits: FlowHRMS's server sends Google the start and end point of each field-visit leg, with no name or other identifier. The Android app itself shows no Google map",
 };
 
 export default function DataSafetyPage() {
@@ -124,9 +124,8 @@ export default function DataSafetyPage() {
             ["Files and documents", "Documents you upload to your document vault, such as ID, address or bank proof", "Employment records your company needs", "Optional"],
             ["Financial info", "The bank details on a bank proof (a cheque or bank statement) if you choose to upload one to your document vault. FlowHRMS has no fields for bank account or card numbers, and the app takes no payments", "Employment records your company needs, such as where your salary is paid", "Optional"],
             ["Work records and messages", "Check-in and check-out times; leave requests and their reasons; tasks, notes and comments; field-visit places, purposes and notes; approvals you give; the reason you give when you ask for your account to be deleted", "The HR features you use", "As your company requires"],
-            ["Device or other IDs", "A push notification token for this phone, and the installation identifiers Firebase Cloud Messaging and Expo create to deliver notifications to it — only after you sign in, and only while notifications are allowed for FlowHRMS; when you open a route map, an identifier Google Maps creates for its map software; your IP address (see Security data)", "Send you notifications, and stop when you sign out; show maps; security", "Yes for the IP address; the notification token is optional"],
-            ["App diagnostics", "During route tracking: battery level, and whether location, location permission or battery saver was switched off; whether a file upload worked, and why not; when you open a route map, Google Maps' own performance data and crash reports", "Explain gaps in a route; fix failed uploads; Google uses its own to run and improve Google Maps", "Yes, while you use those features"],
-            ["Map use", "When you open a route map: how you move and zoom it, collected by Google Maps", "Google uses it to run and improve Google Maps", "Only when you open a route map"],
+            ["Device or other IDs", "A push notification token for this phone, and the installation identifiers Firebase Cloud Messaging and Expo create to deliver notifications to it — only after you sign in, and only while notifications are allowed for FlowHRMS; your IP address (see Security data)", "Send you notifications, and stop when you sign out; security", "Yes for the IP address; the notification token is optional"],
+            ["App diagnostics", "During route tracking: battery level, and whether location, location permission or battery saver was switched off; whether a file upload worked, and why not", "Explain gaps in a route; fix failed uploads", "Yes, while you use those features"],
             ["Security data", "IP address and device details when you sign up or give consent; IP address in our hosting provider's request logs (on Google Play, under Device or other IDs)", "Security, and proof of consent", "Yes"],
           ]}
         />
@@ -166,7 +165,7 @@ export default function DataSafetyPage() {
           <li>Biometric data — no fingerprint, face or voice recognition.</li>
           <li>Location in the background unless route tracking applies to you — and never a route before check-in or after check-out.</li>
           <li>Contacts, call logs, SMS, or your photo gallery beyond the items you pick.</li>
-          <li>Advertising IDs or browsing history. FlowHRMS runs no usage analytics of its own; what Google Maps collects is described below.</li>
+          <li>Advertising IDs, browsing history, or how you use the app: the app has no analytics or crash-reporting software.</li>
           <li>Bank account or card numbers in any field — FlowHRMS has none. A bank document you choose to upload is kept as a file.</li>
         </List>
       </LegalSection>

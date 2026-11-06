@@ -93,8 +93,9 @@ export interface ServiceProvider {
  * processes it on behalf of the developer") that is not "sharing". Those
  * marked `ownPurposes` may also use it for their own purposes, and the Data
  * Safety page and the Play Console answers treat them as "shared". The
- * Google Maps SDK inside the app is described on the Data Safety page under
- * Google Maps Platform (docs/md/PLAY-DATA-SAFETY.md).
+ * Android app shows no Google map for now (owner, 6 Nov 2026): Google Maps
+ * Platform receives only field-visit leg points from the server
+ * (docs/md/PLAY-DATA-SAFETY.md §6, item 1).
  */
 export const SERVICE_PROVIDERS: ServiceProvider[] = [
   {
@@ -166,7 +167,6 @@ export const REVIEW_ITEMS: ReviewItem[] = [
   { page: "all", topic: "Date", question: "LAST_UPDATED is set to the deployment date in the change that publishes these pages. A page whose own wording changes later gets its own date in PAGE_LAST_UPDATED (and passes page= to LegalHero)." },
   { page: "privacy-policy", topic: "Own purposes", question: "Reworded 6 Nov 2026: most providers act only on Flowacord's instructions; Expo and Google Maps Platform may also use what they receive for their own purposes (as the Data Safety page says, and Privacy Policy v6 §5). Confirm the wording with the lawyer." },
   { page: "all", topic: "Lawyer review", question: "The approved Privacy Policy at /privacy is unchanged. Confirm the lawyer's approval covers these three new pages." },
-  { page: "data-safety", topic: "Maps in the app", question: "Decided 6 Nov 2026: the page and the Play answers assume the production build has GOOGLE_MAPS_ANDROID_API_KEY (an EAS environment variable; eas.json has none, the local release build of 6 Nov 2026 has none). Confirm on expo.dev whether the production environment sets it. If it never will, the Google Maps SDK rows can be dropped (docs/md/PLAY-DATA-SAFETY.md §6, item 1)." },
   { page: "data-safety", topic: "Expo terms", question: "Decided 6 Nov 2026: Expo is treated as receiving data it may also use itself (\"shared\"), because no DPA is on record and its privacy policy says it collects end users' push tokens. If Flowacord signs a DPA with Expo that makes it a processor, move it back to the service-provider list and change the Play answers (docs/md/PLAY-DATA-SAFETY.md §6, item 2)." },
   { page: "privacy-policy", topic: "Backups", question: "The pages say deleted data can stay in a backup until that backup is deleted, with no period. Add the 30-day period once pruning is in place." },
   { page: "privacy-policy", topic: "Other providers' regions", question: "Only Supabase's region (Mumbai) is verified. Cloudinary, Hostinger, Google and Razorpay regions are not, so the page keeps the published wording: they may process data outside India." },
