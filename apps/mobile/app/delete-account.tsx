@@ -136,10 +136,13 @@ export default function DeleteAccountScreen() {
             Your request goes to the Flowacord team. We answer within 90 days, by email from {SUPPORT_EMAIL}.
           </Bullet>
           <Bullet color={t.colors.textSecondary}>
-            Your sign-in account is closed and your profile — name, email, mobile number, photo and blood group — is erased.
+            When we close your account, nobody can sign in to it again. It is unlinked from your company, route tracking stops, and this phone gets no more notifications.
           </Bullet>
           <Bullet color={t.colors.textSecondary}>
-            Work records your employer must keep by law, such as attendance and pay, are kept by your employer for as long as the law requires.
+            The rest is kept for up to three months, then erased automatically — always within 90 days of closing: your sign-in, your profile (name, email, mobile number, photo, blood group) and your route tracking.
+          </Bullet>
+          <Bullet color={t.colors.textSecondary}>
+            Work records your employer must keep by law, such as attendance and pay, are kept by your employer, under “Deleted user”, for as long as the law requires.
           </Bullet>
           <Bullet color={t.colors.textSecondary}>
             A record of your consent and of this request is kept, to show we acted on it.

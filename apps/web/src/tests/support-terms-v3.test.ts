@@ -17,7 +17,8 @@ describe("the support-access wording (v3)", () => {
     expect(CURRENT_DOCUMENTS.terms.version).toBe(3);
     // Route tracking (2 Nov 2026) made privacy and the employee notice v4;
     // the privacy v4 is built on v3, so the support sentence carries forward.
-    expect(CURRENT_DOCUMENTS.privacy.version).toBe(5);
+    // v6 (6 Nov 2026) is built on v5.
+    expect(CURRENT_DOCUMENTS.privacy.version).toBe(6);
     expect(CURRENT_DOCUMENTS.account_holder.version).toBe(1);
     expect(CURRENT_DOCUMENTS.employee.version).toBe(5);
   });

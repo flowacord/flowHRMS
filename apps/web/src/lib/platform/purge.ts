@@ -16,13 +16,26 @@ import type { PrismaClient } from "@/generated/prisma/client";
  * scoped to one tenant — nothing here can reach another company's rows. It
  * runs in a transaction, so it cannot half-delete.
  *
+ * What it deliberately keeps (the published retention promises,
+ * /delete-account and the Privacy Policy):
+ * - consent_records and data_requests: evidence, which outlives the company;
+ * - audit_events: security logs are kept for at least a year. They are
+ *   DETACHED, not deleted — the company link is cleared and each event
+ *   names the closed company in its metadata (`closedCompany`).
+ *
+ * What it cannot reach (the database only): files in Supabase Storage and
+ * Cloudinary, and Supabase Auth sign-ins. scripts/delete-tenant.ts lists
+ * them in its dry run; ACCOUNT-DELETION-RUNBOOK.md §5 says how to remove them.
+ *
  * This is genuinely destructive and has no undo. The GUARDS belong to the
  * caller: this function trusts that the decision has already been made.
  */
 export async function purgeTenant(
   db: PrismaClient,
   tenantId: string,
-): Promise<{ memberships: number; orphanedUsersRemoved: number }> {
+): Promise<{ memberships: number; orphanedUsersRemoved: number; auditEventsKept: number }> {
+  const tenantRow = await db.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
+  let auditEventsKept = 0;
   const memberships = await db.tenantMembership.findMany({
     where: { tenantId },
     select: { id: true, userId: true },
@@ -108,7 +121,14 @@ export async function purgeTenant(
 
       await tx.rolePermission.deleteMany({ where: { role: { tenantId } } });
       await tx.role.deleteMany({ where: t });
-      await tx.auditEvent.deleteMany({ where: t });
+      // Kept, detached: security logs outlive the company for at least a
+      // year (the FK is ON DELETE SET NULL; this also records which company).
+      auditEventsKept = await tx.$executeRaw`
+        UPDATE audit_events
+        SET "tenantId" = NULL,
+            metadata = COALESCE(metadata, '{}'::jsonb)
+              || jsonb_build_object('closedCompany', jsonb_build_object('id', ${tenantId}::text, 'name', ${tenantRow?.name ?? ""}::text))
+        WHERE "tenantId" = ${tenantId}::uuid`;
       await tx.tenant.delete({ where: { id: tenantId } });
 
       // Logins are platform-level and may belong to other companies. Remove
@@ -124,5 +144,5 @@ export async function purgeTenant(
     { timeout: 120_000, maxWait: 20_000 },
   );
 
-  return { memberships: memberships.length, orphanedUsersRemoved };
+  return { memberships: memberships.length, orphanedUsersRemoved, auditEventsKept };
 }

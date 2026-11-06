@@ -13,6 +13,7 @@ import {
 } from "@/components/legal/LegalPage";
 import { CONTROLLER } from "@/lib/consent/documents";
 import { DATA_REQUEST_DAYS } from "@/lib/consent/requests";
+import { ACCOUNT_RETENTION_DAYS } from "@/lib/privacy/retention";
 import { ANDROID_APP, SITE } from "@/lib/legal/play-pages";
 
 export const metadata: Metadata = {
@@ -40,7 +41,7 @@ const MAILTO = `mailto:${CONTROLLER.email}?subject=${encodeURIComponent(MAIL_SUB
 
 const SECTIONS = [
   { id: "who", label: "Who can ask" },
-  { id: "website", label: "Option 1: on the website" },
+  { id: "website", label: "Option 1: in the app or on the website" },
   { id: "email", label: "Option 2: by email" },
   { id: "verify", label: "How we check it is you" },
   { id: "process", label: "How the deletion is done" },
@@ -55,6 +56,7 @@ export default function DeleteAccountPage() {
   return (
     <article className="flex flex-col gap-8">
       <LegalHero
+        page="/delete-account"
         eyebrow={`${ANDROID_APP.name} by ${ANDROID_APP.developer}`}
         title="Delete your FlowHRMS account"
         lede={
@@ -101,7 +103,16 @@ export default function DeleteAccountPage() {
         </p>
       </LegalSection>
 
-      <LegalSection id="website" title="2. Option 1: on the website">
+      <LegalSection id="website" title="2. Option 1: in the app or on the website">
+        <p>
+          <strong className="text-text-primary">In the {ANDROID_APP.name} app:</strong> open{" "}
+          <strong className="text-text-primary">Menu → Delete Account</strong> (also under Account and
+          Help), then tap <strong className="text-text-primary">Request account deletion</strong> and
+          confirm. The same screen shows your request&rsquo;s progress and our answer.
+        </p>
+        <p>
+          <strong className="text-text-primary">On the website:</strong>
+        </p>
         <List ordered>
           <li>Go to <TextLink href="/sign-in">{SITE.replace("https://", "")}/sign-in</TextLink> and sign in with the email and password you use in the app.</li>
           <li>Open <strong className="text-text-primary">Account → Privacy &amp; consent</strong>.</li>
@@ -133,7 +144,7 @@ export default function DeleteAccountPage() {
 
       <LegalSection id="verify" title="4. How we check it is you">
         <List>
-          <li>A request made after signing in on the website is already linked to your account.</li>
+          <li>A request made in the app, or after signing in on the website, is already linked to your account.</li>
           <li>For an email request, we write to the email address on the account and act once it is confirmed from there.</li>
           <li>If you are an employee, we tell your company, because it is responsible for your work records.</li>
         </List>
@@ -141,10 +152,23 @@ export default function DeleteAccountPage() {
 
       <LegalSection id="process" title="5. How the deletion is done">
         <p>
-          Sending a request does not delete anything straight away. Our team carries out each deletion
-          by hand: we close your sign-in, erase your profile and the files linked to it, and check that
-          each step has worked. Your deletion is complete only when we confirm it to you by email.
+          Sending a request does not delete anything straight away: our team checks it first. Then
+          the deletion happens in two steps.
         </p>
+        <List ordered>
+          <li>
+            <strong className="text-text-primary">We close your account.</strong> From that moment nobody
+            can sign in to it again, on the app or the website. It is unlinked from your company, route
+            tracking stops, and your phone gets no more notifications. We confirm this to you by email,
+            and it is shown as the answer to your request.
+          </li>
+          <li>
+            <strong className="text-text-primary">The rest is erased automatically.</strong> What is
+            linked to the account is kept, unlinked, for up to three months — so a mistaken or disputed
+            request can be looked into — and then erased or anonymised, always within{" "}
+            {ACCOUNT_RETENTION_DAYS} days of closing, as the table below sets out.
+          </li>
+        </List>
       </LegalSection>
 
       <LegalSection id="deleted" title="6. What is deleted and what is kept">
@@ -153,9 +177,11 @@ export default function DeleteAccountPage() {
           head={["Data", "What happens", "Why"]}
           minWidth={620}
           rows={[
-            ["Your sign-in account and access", "Closed and deleted — you can no longer sign in", "—"],
-            ["Your profile — name, email, mobile number, photo, blood group", "Erased from your account", "—"],
-            ["An employee's work records — attendance, leave, tasks, payslips, pay and documents", "Kept by your employer for as long as the law requires, then deleted", "Employers must keep wage and attendance records by law"],
+            ["Your sign-in account and access", "Blocked for good when your account is closed; deleted within 90 days", "—"],
+            ["Notifications to your phone", "Stop when your account is closed; the phone's notification token is deleted then", "—"],
+            ["Your profile — name, email, mobile number, photo, blood group", "Erased within 90 days of closing; your past actions then show as “Deleted user”", "—"],
+            ["Your route tracking — route points and day summaries", "Deleted within 90 days of closing", "—"],
+            ["An employee's work records — attendance, leave, tasks, payslips, pay, documents and field visits", "Kept by your employer, under “Deleted user”, for as long as the law requires", "Employers must keep wage and attendance records by law"],
             ["A company account (owner's request)", "Closed. The company can export its data for 30 days; then it is deleted", "So the company keeps what it needs"],
             ["Tax invoices and payment records for a plan", "Kept", "Tax law requires them"],
             ["Record of your consent and of this request", "Kept, including the email address they were made from", "To show what was agreed and that we acted on your request"],
@@ -164,8 +190,8 @@ export default function DeleteAccountPage() {
           ]}
         />
         <p>
-          After a closed account&rsquo;s retention ends, we erase or anonymise what remains within 90
-          days, except what the law requires us to keep. See{" "}
+          Everything in the table that is erased is erased within {ACCOUNT_RETENTION_DAYS} days of your
+          account being closed. See{" "}
           <TextLink href="/privacy-policy#retention">Retention, deletion and backups</TextLink> in the
           Privacy Policy.
         </p>
@@ -174,7 +200,8 @@ export default function DeleteAccountPage() {
       <LegalSection id="timeline" title="7. How long it takes">
         <p>
           We answer every request within {DATA_REQUEST_DAYS} days of receiving it, and tell you what was
-          deleted and anything that had to be kept, with the reason.
+          deleted and anything that had to be kept, with the reason. Once your account is closed, the
+          rest is erased within {ACCOUNT_RETENTION_DAYS} days.
         </p>
       </LegalSection>
 

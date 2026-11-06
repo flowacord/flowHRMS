@@ -244,21 +244,31 @@ export function getOptimizedMediaUrl(
   }
 }
 
+export type CloudinaryDeleteResult = "deleted" | "not_found" | "failed" | "unconfigured";
+
 /**
- * Delete an asset from Cloudinary when replaced or deleted.
+ * Delete one of our Cloudinary files, given its stored link.
+ *
+ * The delivery type must be the file's own: files are uploaded as
+ * "authenticated" (DELIVERY_TYPE), and Cloudinary's destroy defaults to
+ * "upload" — asked that way it answers "not found" and the file stays.
+ * Callers MUST have checked the link belongs to the record being removed
+ * (cloudinaryRefForRecord) — this deletes whatever it is given.
  */
-export async function deleteCloudinaryAsset(
-  publicId: string,
-  resourceType: "image" | "raw" | "video" = "image"
-): Promise<boolean> {
-  if (!isCloudinaryConfigured()) return false;
+export async function deleteCloudinaryAsset(url: string): Promise<CloudinaryDeleteResult> {
+  if (!isCloudinaryConfigured()) return "unconfigured";
+  const ref = parseOurCloudinaryUrl(url);
+  if (!ref) return "failed";
   try {
-    const res = await cloudinary.uploader.destroy(publicId, {
-      resource_type: resourceType,
+    const res = await cloudinary.uploader.destroy(ref.publicId, {
+      resource_type: ref.resourceType,
+      type: ref.deliveryType,
       invalidate: true,
     });
-    return res.result === "ok";
+    if (res.result === "ok") return "deleted";
+    if (res.result === "not found") return "not_found";
+    return "failed";
   } catch {
-    return false;
+    return "failed";
   }
 }

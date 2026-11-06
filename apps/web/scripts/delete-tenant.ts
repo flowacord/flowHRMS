@@ -66,13 +66,45 @@ async function main() {
     payrollRuns: await db.payrollRun.count({ where: t }),
     documents: await db.employeeDocument.count({ where: t }),
     notifications: await db.notification.count({ where: t }),
-    auditEvents: await db.auditEvent.count({ where: t }),
+    pushDevices: await db.pushDevice.count({ where: t }),
+    routePoints: await db.routePoint.count({ where: t }),
+    routeSteps: await db.routeStep.count({ where: t }),
+    routeDays: await db.routeDay.count({ where: t }),
+    fieldTrips: await db.fieldTrip.count({ where: t }),
+    fieldVisits: await db.fieldVisit.count({ where: t }),
+    expenseClaims: await db.expenseClaim.count({ where: t }),
   };
+  const auditEvents = await db.auditEvent.count({ where: t });
 
   console.log(`Company: ${tenant.name}  (slug ${tenant.slug})`);
+  console.log("Deleted from the database:");
   for (const [k, v] of Object.entries(counts)) {
     if (v > 0) console.log(`  ${k.padEnd(14)} ${v}`);
   }
+  console.log("Kept (published retention promises):");
+  console.log(`  auditEvents    ${auditEvents}  — detached from the company, kept at least a year`);
+  console.log("  consent records and data requests — evidence, kept");
+
+  // What purgeTenant can't reach: it deletes database rows only.
+  const members = await db.tenantMembership.findMany({
+    where: t,
+    select: { id: true, userId: true, user: { select: { authUserId: true } } },
+  });
+  const signIns: string[] = [];
+  for (const m of members) {
+    const elsewhere = await db.tenantMembership.count({ where: { userId: m.userId, tenantId: { not: tenant.id } } });
+    if (elsewhere === 0 && m.user.authUserId) signIns.push(m.user.authUserId);
+  }
+  console.log("\nLEFT BEHIND — remove by hand after the delete (ACCOUNT-DELETION-RUNBOOK.md §5):");
+  for (const bucket of ["company-media", "employee-documents", "expense-receipts", "task-proof"]) {
+    console.log(`  Supabase Storage  ${bucket}/${tenant.id}/`);
+  }
+  console.log(`  Cloudinary        flowhrms/${tenant.id}/   (whole folder)`);
+  console.log(
+    `  Cloudinary        flowhrms/<folder>/<membership id>/ for each of the ${members.length} membership(s) — uploads from app builds before 26 Oct 2026`,
+  );
+  console.log(`  Supabase Auth     ${signIns.length} sign-in(s) of people in no other company:`);
+  for (const id of signIns) console.log(`                    ${id}`);
 
   if (confirm !== slug) {
     console.log(
@@ -88,6 +120,8 @@ async function main() {
     `Orphaned logins removed (${removed.orphanedUsersRemoved}); ` +
       "logins shared with another company kept.",
   );
+  console.log(`Audit events kept, detached: ${removed.auditEventsKept}.`);
+  console.log("Now remove the files and sign-ins listed above (ACCOUNT-DELETION-RUNBOOK.md §5).");
 }
 
 main()

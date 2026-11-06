@@ -750,13 +750,79 @@ const PRIVACY_V5: ConsentDocument = routeV5(
   "the FlowHRMS app records their location every few seconds from check-in to check-out (about once a minute while they are still), including when the app is closed, with a notification shown on the phone throughout. If the employee also allows “Physical activity”, the app records the steps the phone counts, which way it is facing, and whether they are still, walking, cycling or in a vehicle, to follow the route through short stretches where GPS can't reach and to tell walking from driving. Refusing it changes nothing else.",
 );
 
+/**
+ * Version 6 (6 Nov 2026): what the Android app needs said, and how account
+ * deletion now works (ACCOUNT-DELETION-RUNBOOK.md, PLAY-DATA-SAFETY.md):
+ *
+ * - push notifications: the token each phone registers, and that it is
+ *   deleted on sign-out and when the account is closed;
+ * - the service providers named, including Expo and Google Firebase Cloud
+ *   Messaging, which deliver app notifications, and Google Maps Platform;
+ * - route data: never sold, shared for advertising or used for ads, and who
+ *   at the company can see it;
+ * - retention: a closed account can never be signed in to again and is
+ *   unlinked from every company at once; what remains is kept for up to
+ *   three months and erased within 90 days of closure (unchanged promise).
+ */
+function privacyV6(doc: ConsentDocument): ConsentDocument {
+  let touched = 0;
+  const sections = doc.sections.map((section): DocumentSection => {
+    if (section.heading === "2. What we collect" && section.items) {
+      touched += 1;
+      const items = [...section.items];
+      const at = items.findIndex((i) => i.startsWith("Everyone who signs in:"));
+      items.splice(
+        at + 1,
+        0,
+        "People who use the FlowHRMS mobile app: a notification token for each phone they sign in on, the kind of phone (Android or iOS) and when it was last used, so we can send their notifications. A phone's token is deleted when they sign out on it, and all of them when the account is closed.",
+      );
+      return { ...section, items };
+    }
+    if (section.heading === "4. Location" && section.paragraphs) {
+      touched += 1;
+      return {
+        ...section,
+        paragraphs: [
+          ...section.paragraphs,
+          "Route data is seen only by the employee, their reporting manager, the head of their department, their company's owner and admins, and anyone else the company allows to see everyone's field visits. It is never sold, never shared for advertising and never used for ads.",
+        ],
+      };
+    }
+    if (section.heading === "5. Sharing and storage" && section.paragraphs) {
+      touched += 1;
+      return {
+        ...section,
+        paragraphs: [
+          "We do not sell personal data or use it for advertising. Service providers who host and operate FlowHRMS process it for us under their terms: Supabase (database, sign-in and private file storage), Cloudinary (photo and document storage), Hostinger (website hosting and email), Expo and Google Firebase Cloud Messaging (delivering notifications to the mobile app: the notification's title and text, and the phone's notification token), Google Maps Platform (maps, and road distances for field visits: the start and end points of each leg), and Razorpay (plan payments made by a company on the website). Most act only on our instructions; Expo and Google Maps Platform may also use what they receive for their own purposes, such as running and improving their services, under their own privacy policies. Data may be processed outside India by these providers where the law permits. We disclose data to authorities only where the law requires it.",
+          ...section.paragraphs.slice(1),
+        ],
+      };
+    }
+    if (section.heading === "7. Retention" && section.paragraphs) {
+      touched += 1;
+      return {
+        ...section,
+        paragraphs: [
+          "Account data is kept while the account is open. When we close an account at its holder's request, nobody can sign in to it again, it is unlinked from every company at once, and its phones get no more notifications. What remains is kept for up to three months and erased or anonymised within 90 days of closure, except what the law requires us or the employer to keep (for example wage, attendance and tax records, which the employer keeps under “Deleted user”). Records of consent are kept for as long as we may need to show that consent was obtained. Security logs are kept for at least one year.",
+        ],
+      };
+    }
+    return section;
+  });
+  // Each change must land: a silent no-op would publish v6 saying v5.
+  if (touched !== 4) throw new Error(`privacy v6: expected 4 sections to change, changed ${touched}`);
+  return { ...doc, version: 6, sections };
+}
+
+const PRIVACY_V6: ConsentDocument = privacyV6(PRIVACY_V5);
+
 /** The current version of every document. Append new versions; never edit. */
 export const CURRENT_DOCUMENTS: Record<DocumentKey, ConsentDocument> = {
   account_holder: ACCOUNT_HOLDER_V1,
   customer_terms: CUSTOMER_TERMS_V3,
   employee: EMPLOYEE_V5,
   terms: TERMS_V3,
-  privacy: PRIVACY_V5,
+  privacy: PRIVACY_V6,
 };
 
 /**

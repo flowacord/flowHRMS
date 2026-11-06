@@ -54,6 +54,7 @@ export default function PrivacyPolicyPage() {
   return (
     <article className="flex flex-col gap-8">
       <LegalHero
+        page="/privacy-policy"
         eyebrow={`${CONTROLLER.product} by ${CONTROLLER.name}`}
         title="Privacy Policy"
         lede={
@@ -136,6 +137,7 @@ export default function PrivacyPolicyPage() {
             ["Tasks and proof of work", "Tasks, notes, and photos or files you attach", "To show work was done"],
             ["Documents", "Files you or HR upload — for example ID or address proof", "To keep the employment records your company needs"],
             ["Pay and expenses", "Salary structure, payroll lines, adjustments, payslips; expense claims and receipts", "To prepare pay and settle expenses"],
+            ["Notifications (mobile app)", "A notification token for each phone you sign in on, the kind of phone (Android or iOS), when it was last used; the title and text of each notification sent to you", "To send you notifications — for example a leave decision or a new task. A phone's token is deleted when you sign out on it, and all of them when your account is closed"],
             ["Security and proof of consent", "IP address, browser or device details and time when you consent, sign up or verify; an activity log of actions in your company account", "For security, fraud prevention, and to prove what was agreed"],
             ["Demo requests", "Name, company, phone and notes sent from the website demo form", "To reply to you"],
           ]}
@@ -232,7 +234,11 @@ export default function PrivacyPolicyPage() {
             still, walking, cycling or in a vehicle, to follow your route where GPS can&rsquo;t reach; refusing it changes
             nothing else. Android shows a notification the whole time. It never records
             before check-in or after check-out, and stops the moment you check out. You see your own route exactly as your
-            manager does. Route points are deleted after 60 days; the day&rsquo;s summary stays with your attendance. If you
+            manager does. Your route is seen only by you, your reporting manager, the head of your department, your
+            company&rsquo;s owner and admins, and anyone else your company allows to see everyone&rsquo;s field visits; it
+            is never sold, shared for advertising or used for ads. Route points are deleted after 60 days; the
+            day&rsquo;s summary stays with your attendance. You can stop sharing your route at any time in the app
+            (My route, or Privacy &amp; consent) without affecting check-in. If you
             refuse, you still check in as usual and your manager sees that your route isn&rsquo;t shared. You can change your
             choice any time in Account → Privacy &amp; consent.
           </li>
@@ -269,8 +275,11 @@ export default function PrivacyPolicyPage() {
         </p>
         <SubHeading>Service providers</SubHeading>
         <p>
-          These providers process data for us, on our instructions and under their terms. They do not
-          receive it to use for their own purposes.
+          These providers process data for us, under their terms. Most act only on our instructions.
+          Expo and Google Maps Platform may also use what they receive for their own purposes, such as
+          running and improving their services, under their own privacy policies; we pass them only
+          what they need (a phone&rsquo;s notification token and the notification&rsquo;s text; the start
+          and end points of a field-visit leg).
         </p>
         <DataTable
           caption="Service providers that process data for FlowHRMS"
@@ -305,7 +314,7 @@ export default function PrivacyPolicyPage() {
 
       <LegalSection id="retention" title="14. Retention, deletion and backups">
         <List>
-          <li><strong className="text-text-primary">Your own account</strong> is kept while it is open. After it is closed we erase or anonymise it within 90 days, except what the law requires us to keep.</li>
+          <li><strong className="text-text-primary">Your own account</strong> is kept while it is open. When we close it at your request, nobody can sign in to it again, it is unlinked from every company at once, and your phones get no more notifications. What remains is kept for up to three months and erased or anonymised within 90 days of closing, except what the law requires us or your employer to keep.</li>
           <li><strong className="text-text-primary">A company account</strong> that is closed can export its data for 30 days; after that we delete it, except what the law requires us to keep, such as tax invoices.</li>
           <li><strong className="text-text-primary">Employees&rsquo; work records</strong> are kept by your employer for as long as it needs them and as the law requires (for example wage and attendance records). Ask your employer about its retention.</li>
           <li><strong className="text-text-primary">Proof of consent</strong> and of requests you make is kept for as long as we may need to show it. <strong className="text-text-primary">Security logs</strong> are kept for at least one year.</li>
@@ -313,8 +322,8 @@ export default function PrivacyPolicyPage() {
         </List>
         <p>
           To ask for your account and data to be deleted, see{" "}
-          <TextLink href="/delete-account">Account Deletion</TextLink>. Deletion is carried out by our
-          team, and is complete only when we confirm it to you.
+          <TextLink href="/delete-account">Account Deletion</TextLink>. Our team closes the account and
+          confirms it to you by email; the rest is then erased automatically within 90 days.
         </p>
       </LegalSection>
 
