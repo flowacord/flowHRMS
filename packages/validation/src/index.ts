@@ -24,3 +24,4 @@ export * from "./leave";
 export * from "./tasks";
 export * from "./organisation";
 export * from "./company";
+export * from "./consent";

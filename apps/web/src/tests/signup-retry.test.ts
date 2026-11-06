@@ -17,12 +17,16 @@
  * - a wrong password, or a sign-in that already belongs to someone, is
  *   refused as before (409), with nothing created;
  * - an address a FlowHRMS user already has is refused before Supabase is
- *   asked at all.
+ *   asked at all;
+ * - the owner agrees to the exact notices shown: an app that doesn't say
+ *   which it showed, or showed a different version or text, creates nothing.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const state = vi.hoisted(() => ({
+  /** Notice key -> the published sha256, when it differs from this build's text. */
+  publishedSha: {} as Record<string, string>,
   /** Notices published as this build expects. */
   published: new Set<string>(),
   /** Supabase sign-ins: email -> { id, password }. */
@@ -47,7 +51,9 @@ vi.mock("@/lib/platform/settings", () => ({ loadTrialSettings: vi.fn(async () =>
 vi.mock("@/lib/consent/record", () => ({
   publishedNotice: vi.fn(async (key: string) => {
     if (!state.published.has(key)) throw new Error(`notice ${key} not published`);
-    return { key, version: 1, sha256: "x" };
+    const { appNotice } = await import("@/lib/consent/app-notice");
+    const n = appNotice(key as never);
+    return { key, version: n.version, sha256: state.publishedSha[key] ?? n.sha256 };
   }),
   appendConsents: vi.fn(async () => []),
   requestMeta: vi.fn(async () => ({ ipAddress: null, userAgent: null })),
@@ -149,6 +155,11 @@ vi.mock("@/lib/db", () => {
 });
 
 import { POST } from "@/app/api/v1/auth/sign-up/route";
+import { SIGN_UP_NOTICE_KEYS, appNotice } from "@/lib/consent/app-notice";
+import { shownFrom } from "@flowhrms/validation";
+
+/** What the app sends after showing the sign-up notices (GET /api/v1/auth/sign-up/notices). */
+const SHOWN = shownFrom(SIGN_UP_NOTICE_KEYS.map(appNotice));
 
 const EMAIL = "owner@example.com";
 const PASSWORD = "Correct-horse-42";
@@ -158,6 +169,7 @@ const body = (over: Record<string, unknown> = {}) => ({
   email: EMAIL,
   password: PASSWORD,
   dpdpConsent: true,
+  shown: SHOWN,
   ...over,
 });
 const signUp = async (b: Record<string, unknown>) => {
@@ -175,6 +187,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "publishable";
   state.published = new Set(["account_holder", "customer_terms", "terms", "privacy"]);
+  state.publishedSha = {};
   state.authUsers = new Map();
   state.users = [];
   state.provisionFails = false;
@@ -269,5 +282,32 @@ describe("an address FlowHRMS already has", () => {
     expect(json.code).toBe("EMAIL_EXISTS");
     expect(state.calls.createUser).toBe(0);
     expect(state.calls.signIn).toBe(0);
+  });
+});
+
+describe("the owner agrees to the notices shown", () => {
+  it("an app that doesn't say which notices it showed is asked to update: nothing is made", async () => {
+    const { status, json } = await signUp(body({ shown: undefined }));
+    expect(status).toBe(400);
+    expect(json.code).toBe("APP_UPDATE_REQUIRED");
+    expect(state.calls.createUser).toBe(0);
+    expect(state.calls.provision).toBe(0);
+  });
+
+  it("an older version shown: 409 NOTICE_CHANGED, nothing is made", async () => {
+    const stale = { ...SHOWN, customer_terms: { ...SHOWN.customer_terms, version: SHOWN.customer_terms.version - 1 } };
+    const { status, json } = await signUp(body({ shown: stale }));
+    expect(status).toBe(409);
+    expect(json.code).toBe("NOTICE_CHANGED");
+    expect(state.calls.createUser).toBe(0);
+  });
+
+  it("same version number, different published text: 409 NOTICE_CHANGED, nothing is made", async () => {
+    state.publishedSha.account_holder = "f".repeat(64);
+    const { status, json } = await signUp(body());
+    expect(status).toBe(409);
+    expect(json.code).toBe("NOTICE_CHANGED");
+    expect(state.calls.createUser).toBe(0);
+    expect(state.authUsers.size).toBe(0);
   });
 });

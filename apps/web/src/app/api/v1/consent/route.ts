@@ -5,8 +5,10 @@ import { recordAuditEvent } from "@/lib/audit";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
 import { choicesFor, requiredNoticeKeys } from "@/lib/consent/chain";
 import { appNotice } from "@/lib/consent/app-notice";
+import { CONSENT_CODES, shownNoticesSchema } from "@flowhrms/validation";
 import {
   consentStandings,
+  NoticeChanged,
   NoticeNotPublished,
   recordConsents,
   requestMeta,
@@ -104,12 +106,29 @@ export async function GET(req: NextRequest) {
   }
 }
 
+/** The notice changed under the person: show it again. */
+function noticeChanged() {
+  return NextResponse.json(
+    {
+      ok: false,
+      code: CONSENT_CODES.noticeChanged,
+      error: "This notice has just been updated. Please read it again before agreeing.",
+    },
+    { status: 409 },
+  );
+}
+
 /**
  * POST /api/v1/consent
- * Body: { choices: { [noticeKey]: string[] } } — the purposes ticked for
- * each notice, exactly as the web's acceptNoticesAction takes them. Only
- * notices that apply to this person are accepted, and each must have every
- * required purpose ticked.
+ * Body: {
+ *   choices: { [noticeKey]: string[] }   the purposes ticked for each notice,
+ *                                        as the web's acceptNoticesAction takes them;
+ *   shown:   { [noticeKey]: { version, sha256 } }   which text the app showed.
+ * }
+ * Only notices that apply to this person are accepted; each must have every
+ * required purpose ticked; and each is recorded only against the exact text
+ * shown — a different version or text is refused (409 NOTICE_CHANGED), and
+ * an app that doesn't say what it showed is asked to update.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -131,6 +150,24 @@ export async function POST(req: NextRequest) {
     );
     if (keys.length === 0) {
       return NextResponse.json({ ok: false, error: "Nothing to accept." }, { status: 400 });
+    }
+
+    // Which text was shown, for every notice being agreed to.
+    const shownParsed = shownNoticesSchema.safeParse(body?.shown);
+    const shown = shownParsed.success ? shownParsed.data : {};
+    if (keys.some((key) => !shown[key])) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: CONSENT_CODES.appUpdateRequired,
+          error:
+            "Please update the FlowHRMS app to agree to this notice, or agree to it at hrms.flowacord.com.",
+        },
+        { status: 400 },
+      );
+    }
+    if (keys.some((key) => shown[key].version !== CURRENT_DOCUMENTS[key].version)) {
+      return noticeChanged();
     }
 
     const meta = await requestMeta();
@@ -157,6 +194,7 @@ export async function POST(req: NextRequest) {
         tenantName: session.tenant.name,
         method: "checkbox+submit:mobile/consent",
         withDocuments: key === "customer_terms" ? ["terms", "privacy"] : undefined,
+        shownHash: shown[key].sha256,
         ...meta,
       });
     }
@@ -164,6 +202,7 @@ export async function POST(req: NextRequest) {
     try {
       await recordConsents(entries);
     } catch (err) {
+      if (err instanceof NoticeChanged) return noticeChanged();
       if (err instanceof NoticeNotPublished) {
         console.error("[API_V1_CONSENT_POST] notice not published", err);
         return NextResponse.json(

@@ -4,7 +4,7 @@ import { Check, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react-native
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
-import { openWebPage } from '@/lib/legal';
+import { LEGAL_URLS, openWebPage } from '@/lib/legal';
 import type { AppNotice } from '@/lib/consent-notice';
 
 export { allRequiredTicked, type AppNotice } from '@/lib/consent-notice';
@@ -98,15 +98,23 @@ export function NoticeView({
         </View>
       )}
 
-      <TouchableOpacity
-        style={styles.linkRow}
-        onPress={() => openWebPage(notice.url)}
-        accessibilityRole="link"
-        activeOpacity={0.7}
-      >
-        <ExternalLink size={15} color={t.colors.brandPrimary} />
-        <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>Open this notice on its own page</Text>
-      </TouchableOpacity>
+      {/* Next to the boxes that accept them: this notice, the Terms, the Privacy Policy. */}
+      {[
+        { label: 'Open this notice on its own page', url: notice.url },
+        { label: 'Terms of Service', url: LEGAL_URLS.terms },
+        { label: 'Privacy Policy', url: LEGAL_URLS.privacyPolicy },
+      ].map((link) => (
+        <TouchableOpacity
+          key={link.label}
+          style={styles.linkRow}
+          onPress={() => openWebPage(link.url)}
+          accessibilityRole="link"
+          activeOpacity={0.7}
+        >
+          <ExternalLink size={15} color={t.colors.brandPrimary} />
+          <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>{link.label}</Text>
+        </TouchableOpacity>
+      ))}
 
       <Text style={[styles.boxesTitle, { color: t.colors.textPrimary }]}>
         {readOnly ? 'What you agreed to' : 'Your consent'}

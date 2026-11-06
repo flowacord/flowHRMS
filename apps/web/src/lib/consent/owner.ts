@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
+import type { ShownNotices } from "@flowhrms/validation";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "./documents";
 import { choicesFor, type PurposeChoice } from "./chain";
 import { appendConsents, publishedNotice } from "./record";
@@ -16,10 +17,21 @@ const LINKED_DOCUMENTS: DocumentKey[] = ["terms", "privacy"];
  */
 export const OWNER_NOTICE_KEYS: DocumentKey[] = ["account_holder", "customer_terms", ...LINKED_DOCUMENTS];
 
-/** Throws, naming the first notice that isn't published as this build expects. */
-export async function ownerNoticesReady(): Promise<void> {
-  for (const key of OWNER_NOTICE_KEYS) await publishedNotice(key);
+/**
+ * The published version and hash of each, or throws naming the first notice
+ * that isn't published as this build expects.
+ */
+export async function ownerNoticesReady(): Promise<Partial<Record<DocumentKey, { version: number; sha256: string }>>> {
+  const rows: Partial<Record<DocumentKey, { version: number; sha256: string }>> = {};
+  for (const key of OWNER_NOTICE_KEYS) {
+    const row = await publishedNotice(key);
+    rows[key] = { version: row.version, sha256: row.sha256 };
+  }
+  return rows;
 }
+
+/** The two notices the owner agrees to: shown in full, then recorded. */
+export const OWNER_CONSENT_KEYS = ["account_holder", "customer_terms"] as const;
 
 /**
  * The two notices a company owner accepts when a company is created — the
@@ -65,6 +77,8 @@ export async function appendOwnerConsents(
     method: string;
     ipAddress: string | null;
     userAgent: string | null;
+    /** The texts the owner was shown: each record is written only against the same text. */
+    shown?: ShownNotices;
   },
 ): Promise<void> {
   const base = {
@@ -79,12 +93,18 @@ export async function appendOwnerConsents(
     userAgent: input.userAgent,
   };
   await appendConsents(tx, [
-    { ...base, noticeKey: "account_holder", purposes: input.choices.account },
+    {
+      ...base,
+      noticeKey: "account_holder",
+      purposes: input.choices.account,
+      shownHash: input.shown?.account_holder?.sha256,
+    },
     {
       ...base,
       noticeKey: "customer_terms",
       purposes: input.choices.company,
       withDocuments: LINKED_DOCUMENTS,
+      shownHash: input.shown?.customer_terms?.sha256,
     },
   ]);
 }

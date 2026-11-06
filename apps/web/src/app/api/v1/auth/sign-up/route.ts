@@ -11,7 +11,13 @@ import type { AuthError, UserResponse } from "@supabase/supabase-js";
 import { resolveApiAuth } from "@/lib/auth/api-auth";
 import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
 import { requestMeta } from "@/lib/consent/record";
-import { appendOwnerConsents, ownerConsentChoicesFromBody, ownerNoticesReady } from "@/lib/consent/owner";
+import {
+  OWNER_CONSENT_KEYS,
+  appendOwnerConsents,
+  ownerConsentChoicesFromBody,
+  ownerNoticesReady,
+} from "@/lib/consent/owner";
+import { CONSENT_CODES, shownNoticesSchema } from "@flowhrms/validation";
 import { leftOverSignIn } from "@/lib/signup/left-over-sign-in";
 import { sendOwnerVerification } from "@/lib/signup/owner-verification";
 
@@ -144,13 +150,45 @@ export async function POST(req: NextRequest) {
     // before anything is created: otherwise the consent write fails AFTER the
     // sign-in exists. (Checking only the first two let a missing Privacy
     // Policy v5 through, and left sign-ins with no company.)
+    let published: Awaited<ReturnType<typeof ownerNoticesReady>>;
     try {
-      await ownerNoticesReady();
+      published = await ownerNoticesReady();
     } catch (noticeErr) {
       console.error("[MOBILE_SIGN_UP] Notices not ready:", noticeErr);
       return NextResponse.json(
         { ok: false, error: "Sign-up is briefly unavailable. Please try again in a few minutes." },
         { status: 503 }
+      );
+    }
+
+    // The owner agrees to the exact texts the app showed (GET
+    // /api/v1/auth/sign-up/notices). Checked before anything is made, so a
+    // notice published while they read — or an app too old to say what it
+    // showed — creates nothing.
+    const shownParsed = shownNoticesSchema.safeParse(body.shown);
+    const shown = shownParsed.success ? shownParsed.data : {};
+    if (OWNER_CONSENT_KEYS.some((key) => !shown[key])) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: CONSENT_CODES.appUpdateRequired,
+          error: "Please update the FlowHRMS app to create a company, or sign up at hrms.flowacord.com.",
+        },
+        { status: 400 }
+      );
+    }
+    if (
+      OWNER_CONSENT_KEYS.some(
+        (key) => shown[key].version !== published[key]?.version || shown[key].sha256 !== published[key]?.sha256
+      )
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: CONSENT_CODES.noticeChanged,
+          error: "The privacy notices have just been updated. Please read them again before creating your company.",
+        },
+        { status: 409 }
       );
     }
 
@@ -260,6 +298,7 @@ export async function POST(req: NextRequest) {
             tenantId: created.tenantId,
             tenantName: companyName.trim(),
             method: "checkbox+submit:/api/v1/auth/sign-up",
+            shown,
             ...meta,
           }),
       });

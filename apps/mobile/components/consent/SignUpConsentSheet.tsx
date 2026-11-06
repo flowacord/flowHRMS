@@ -1,14 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ExternalLink, X } from 'lucide-react-native';
+import { X } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { NoticeView } from '@/components/consent/NoticeView';
 import { fetchSignUpNotices } from '@/lib/api-service';
-import { allRequiredTicked, type AppNotice } from '@/lib/consent-notice';
-import { LEGAL_URLS, openWebPage } from '@/lib/legal';
+import { allRequiredTicked, shownFrom, type AppNotice, type ShownNotices } from '@/lib/consent-notice';
 
 /**
  * The two notices a new company owner accepts, shown in full before the
@@ -27,7 +26,8 @@ export function SignUpConsentSheet({
   visible: boolean;
   /** Boxes ticked earlier, if the sheet is opened again. */
   initial: Record<string, string[]> | null;
-  onAgree: (choices: Record<string, string[]>) => void;
+  /** The boxes ticked, and which version of each notice was shown. */
+  onAgree: (choices: Record<string, string[]>, shown: ShownNotices) => void;
   onClose: () => void;
 }) {
   const t = getTheme(useColorScheme());
@@ -45,10 +45,11 @@ export function SignUpConsentSheet({
     else setError(res.error);
   }, []);
 
+  // Loaded afresh each time it opens: the person agrees to what is current now.
   useEffect(() => {
     if (!visible) return;
     setTicked(initial ?? {});
-    if (!notices) load();
+    load();
   }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ready = !!notices && notices.length > 0 && notices.every((n) => allRequiredTicked(n, ticked[n.key] ?? []));
@@ -105,24 +106,9 @@ export function SignUpConsentSheet({
 
             {notices && (
               <>
-                {[
-                  { label: 'Terms of Service', url: LEGAL_URLS.terms },
-                  { label: 'Privacy Policy', url: LEGAL_URLS.privacyPolicy },
-                ].map((link) => (
-                  <TouchableOpacity
-                    key={link.label}
-                    style={styles.linkRow}
-                    onPress={() => openWebPage(link.url)}
-                    accessibilityRole="link"
-                  >
-                    <ExternalLink size={15} color={t.colors.brandPrimary} />
-                    <Text style={[styles.linkText, { color: t.colors.brandPrimary }]}>{link.label}</Text>
-                  </TouchableOpacity>
-                ))}
-
                 <TouchableOpacity
                   style={[styles.primaryBtn, { backgroundColor: ready ? t.colors.brandPrimary : t.colors.surfaceSunken }]}
-                  onPress={() => ready && onAgree(ticked)}
+                  onPress={() => ready && notices && onAgree(ticked, shownFrom(notices))}
                   disabled={!ready}
                   accessibilityRole="button"
                   accessibilityState={{ disabled: !ready }}
@@ -172,8 +158,6 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   secondaryBtnText: { fontSize: 14, fontWeight: '600' },
-  linkRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40 },
-  linkText: { fontSize: 14, fontWeight: '600' },
   primaryBtn: { minHeight: 50, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 10 },
   primaryBtnText: { fontSize: 15, fontWeight: '700' },
   hint: { fontSize: 12, textAlign: 'center', marginTop: 8 },

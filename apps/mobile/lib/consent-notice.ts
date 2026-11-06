@@ -1,26 +1,13 @@
 /**
- * A consent notice as the server publishes it to the app
- * (apps/web/src/lib/consent/app-notice.ts).
+ * Consent notices as the server publishes them to the app — the contract is
+ * shared with the server (@flowhrms/validation, consent.ts).
  */
-export interface NoticeSection {
-  heading: string;
-  paragraphs?: string[];
-  items?: string[];
-  rows?: Array<[string, string]>;
-}
-
-export interface AppNotice {
-  key: string;
-  title: string;
-  version: number;
-  summary: string;
-  sections: NoticeSection[];
-  purposes: Array<{ key: string; label: string; required: boolean }>;
-  url: string;
-  issuedBy?: string;
-}
-
-/** Every required purpose ticked? */
-export function allRequiredTicked(notice: AppNotice, ticked: string[]): boolean {
-  return notice.purposes.every((p) => !p.required || ticked.includes(p.key));
-}
+export {
+  allRequiredTicked,
+  parseAppNotices,
+  shownFrom,
+  CONSENT_CODES,
+  type AppNotice,
+  type NoticeSection,
+  type ShownNotices,
+} from '@flowhrms/validation';
