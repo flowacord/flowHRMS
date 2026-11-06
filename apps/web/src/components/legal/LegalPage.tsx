@@ -1,7 +1,13 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/cn";
-import { LAST_UPDATED, LEGAL_PAGES, REVIEW_ITEMS, type ReviewItem } from "@/lib/legal/play-pages";
+import {
+  LEGAL_PAGES,
+  REVIEW_ITEMS,
+  lastUpdated,
+  type LegalPageHref,
+  type ReviewItem,
+} from "@/lib/legal/play-pages";
 
 /**
  * Building blocks for the long-form public pages linked from Google Play.
@@ -14,18 +20,22 @@ export function LegalHero({
   eyebrow,
   title,
   lede,
+  page,
 }: {
   eyebrow: string;
   title: string;
   lede: ReactNode;
+  /** Which page this is, so it shows its own "Last updated" date (PAGE_LAST_UPDATED). */
+  page?: LegalPageHref;
 }) {
+  const updated = lastUpdated(page);
   return (
     <header className="flex flex-col gap-3 border-b border-border-default pb-6">
       <p className="micro-label text-brand-primary">{eyebrow}</p>
       <h1 className="font-heading text-h1 text-text-primary sm:text-display">{title}</h1>
       <p className="max-w-[62ch] text-body-lg text-text-secondary">{lede}</p>
-      {LAST_UPDATED && (
-        <p className="text-caption text-text-tertiary">Last updated {LAST_UPDATED}</p>
+      {updated && (
+        <p className="text-caption text-text-tertiary">Last updated {updated}</p>
       )}
     </header>
   );

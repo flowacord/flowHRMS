@@ -12,7 +12,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.flowhrms.app",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "FlowHRMS uses your location when you check in or out, to confirm you're at a permitted place of work.",
+        "NSLocationWhenInUseUsageDescription": "FlowHRMS uses your location when you check in or out and when you mark a field visit, to confirm where you were. If your company tracks your route and you agree, it also records your route between check-in and check-out.",
         "NSCameraUsageDescription": "FlowHRMS uses the camera to capture task completion proof and expense receipts.",
         "NSPhotoLibraryUsageDescription": "FlowHRMS needs access to photos to upload receipts and task documentation."
       }
@@ -38,7 +38,10 @@
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_MEDIA_VIDEO",
-        "android.permission.READ_MEDIA_AUDIO"
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT",
+        "com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE"
       ],
       "predictiveBackGestureEnabled": false
     },
@@ -61,9 +64,9 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "FlowHRMS uses your location when you check in or out, to confirm you're at a permitted place of work.",
-          "locationAlwaysAndWhenInUsePermission": "If your company tracks your route, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out.",
-          "locationAlwaysPermission": "If your company tracks your route, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out.",
+          "locationWhenInUsePermission": "FlowHRMS uses your location when you check in or out and when you mark a field visit, to confirm where you were. If your company tracks your route and you agree, it also records your route between check-in and check-out.",
+          "locationAlwaysAndWhenInUsePermission": "If your company tracks your route and you agree, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out. It also uses your location when you check in or out and when you mark a field visit.",
+          "locationAlwaysPermission": "If your company tracks your route and you agree, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out. It also uses your location when you check in or out and when you mark a field visit.",
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true,
           "isIosBackgroundLocationEnabled": true
@@ -83,7 +86,10 @@
           "icon": "./assets/images/android-icon-monochrome.png",
           "color": "#010123"
         }
-      ]
+      ],
+      "./plugins/withoutFirebaseAutoInit",
+      "./plugins/withMonitoringToolFlag",
+      "./plugins/withoutTaskRestartOnBoot"
     ],
     "extra": {
       "eas": {
