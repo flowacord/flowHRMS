@@ -85,7 +85,7 @@ manifest and the introspected config:
 | Question | Answer | Evidence |
 |---|---|---|
 | Does your app collect or share any of the required user data types? | **Yes** | §4 |
-| Is all of the user data collected by your app encrypted in transit? | **Yes** | API `https://hrms.flowacord.com/api/v1` (`apps/mobile/eas.json`; plain http only in `__DEV__`, `lib/api.ts`); uploads to `https://api.cloudinary.com` (`lib/cloudinary-service.ts`); Supabase over HTTPS; Expo `https://exp.host`; FCM and the Maps SDK use Google's HTTPS endpoints |
+| Is all of the user data collected by your app encrypted in transit? | **Yes** | API `https://hrms.flowacord.com/api/v1` (`apps/mobile/eas.json`; plain http only in `__DEV__`, `lib/api.ts`); uploads to `https://api.cloudinary.com` (`lib/cloudinary-service.ts`); Supabase over HTTPS; Expo `https://exp.host`; FCM uses Google's HTTPS endpoints |
 | Do you provide a way for users to request that their data is deleted? | **Yes** | In app: Account → Delete account and Help → Delete my account (`apps/mobile/app/delete-account.tsx`) → `POST /data-requests`; web URL `https://hrms.flowacord.com/delete-account` |
 | Account creation | The app lets people create an account (company sign-up) with email and password. Deletion URL: `https://hrms.flowacord.com/delete-account` | |
 
@@ -112,12 +112,12 @@ the employer the records are kept for (§6, item 7).
 | **Health and fitness → Fitness info** | Yes | No | No | **Optional** (separate "Physical activity" permission, only during consented route tracking) | App functionality | Steps, heading and activity (`modules/flowhrms-motion/.../MotionRecorder.kt`; `lib/motion.ts`), sent with route points |
 | **Photos and videos → Photos** | Yes | No | No | Optional (a company can make a field-visit photo compulsory) | App functionality | Profile photo; task proof; field-visit "Reached" photo. All upload straight to Cloudinary |
 | **Files and docs** | Yes | No | No | Optional | App functionality | Document vault — PDF or image (`app/documents.tsx`) |
-| **App activity → App interactions** | **Yes** (Maps SDK, §6 item 1) | **Yes** — Google | No | Required (whenever a route map is shown) | Analytics | Maps SDK "map interaction events, such as panning and zooming" |
+| **App activity → App interactions** | **No** (6 Nov 2026: no Google map in the Android app, §6 item 1) | No | – | – | – | Only the Maps SDK collected map pan/zoom; FlowHRMS has no analytics. Re-declare if an Android Maps key is ever added |
 | **App activity → Other user-generated content** | Yes | **Yes** — Expo (notification text) | No | Optional | App functionality | Leave reason, task text and note, field-visit place/purpose/note, deletion reason. Shared: decision reasons and task titles appear in push text |
 | **App activity → Other actions** | Yes | **Yes** — Expo (notification text) | No | Required | App functionality; Fraud prevention, security and compliance | Check-in/out events, leave and task decisions; audit trail (`audit_events`). Shared: "checked in outside the permitted area", "Leave approved: {dates}" in push text |
-| **App info and performance → Crash logs** | **Yes** (Maps SDK, §6 item 1) | **Yes** — Google | No | Required (whenever a route map is shown) | Analytics | Maps SDK "stack traces during crashes within the SDK code". FlowHRMS has no crash-reporting SDK of its own |
-| **App info and performance → Diagnostics** | Yes | **Yes** — Google (Maps SDK) | No | Required (sent automatically while those features are used) | App functionality; Analytics | Battery level with each route point; route signals PERMISSION_DENIED, BACKGROUND_DENIED, LOCATION_OFF, BATTERY_SAVER; upload outcome, HTTP status, error text, app version (`lib/cloudinary-service.ts` → `app/api/v1/cloudinary/report/route.ts`). Maps SDK request metadata |
-| **Device or other IDs** | Yes | **Yes** — Expo (push token, installation ID); Google (Maps SDK identifier, IP) | No | **Required** (IP address on every request; the push token itself is optional) | App functionality; Fraud prevention, security and compliance | Expo push token → `POST /push/devices` (`lib/push.ts`), only after sign-in and with notifications allowed; `getExpoPushTokenAsync` sends the FCM token, an Expo installation ID and app/project id to `exp.host`. Firebase installation ID created only then (auto-init off). IP address and user agent stored with consent records (`apps/web/src/lib/consent/record.ts`, used by `app/api/v1/consent/route.ts` and `app/api/v1/auth/sign-up/route.ts`) and in hosting logs (§6, item 3). Maps SDK pseudonymous identifier and IP |
+| **App info and performance → Crash logs** | **No** (no Google map in the app, §6 item 1) | No | – | – | – | FlowHRMS has no crash-reporting SDK; the Maps SDK, the only source, never starts without a key |
+| **App info and performance → Diagnostics** | Yes | No (sent only to FlowHRMS) | No | Required (sent automatically while those features are used) | App functionality; Analytics | Battery level with each route point; route signals PERMISSION_DENIED, BACKGROUND_DENIED, LOCATION_OFF, BATTERY_SAVER; upload outcome, HTTP status, error text, app version (`lib/cloudinary-service.ts` → `app/api/v1/cloudinary/report/route.ts`). Maps SDK request metadata |
+| **Device or other IDs** | Yes | **Yes** — Expo (push token, installation ID) | No | **Required** (IP address on every request; the push token itself is optional) | App functionality; Fraud prevention, security and compliance | Expo push token → `POST /push/devices` (`lib/push.ts`), only after sign-in and with notifications allowed; `getExpoPushTokenAsync` sends the FCM token, an Expo installation ID and app/project id to `exp.host`. Firebase installation ID created only then (auto-init off). IP address and user agent stored with consent records (`apps/web/src/lib/consent/record.ts`, used by `app/api/v1/consent/route.ts` and `app/api/v1/auth/sign-up/route.ts`) and in hosting logs (§6, item 3). Maps SDK pseudonymous identifier and IP |
 | Contacts, Messages, Audio, Calendar, Web browsing, Installed apps, Search history, In-app search, Purchase history, Credit info, Race/ethnicity, Political/religious beliefs, Sexual orientation, Videos, Music, Emails, SMS | **No** | | | | | No code path or permission for any of them |
 
 ## 4. Not data the app collects (but the page and privacy policy mention)
@@ -138,7 +138,7 @@ the employer the records are kept for (§6, item 7).
 | Hostinger | Every API request (IP in access logs); emails sent via SMTP | Hosting and email | No — service provider |
 | Firebase Cloud Messaging (Google) | Firebase installation ID, FCM token, app version, Firebase user agent; notification payloads | Firebase privacy page: Google acts as "data processor… on their behalf" | No — service provider |
 | **Expo push service** | FCM token, Expo installation ID, app/project id (from the phone); notification title and text (names, dates, reasons) from the server | Delivers notifications. Privacy policy says Expo collects end users' push tokens and uses data for its own analytics and research; no DPA on record | **Yes** (§6, item 2) — Name, Other UGC, Other actions, Device or other IDs |
-| **Google Maps Platform — Maps SDK for Android** (in the app, when a map is shown) | IP address, request metadata, pseudonymous Maps SDK ID, SDK crash traces, map pan/zoom, the map area shown | Independent controller (Controller-Controller terms); collects "to maintain and improve Google services" | **Yes** (§6, item 1) — Device or other IDs, Diagnostics, Crash logs, App interactions |
+| **Google Maps Platform — Maps SDK for Android** | Nothing in this release: no Android Maps key, so the SDK never starts (owner, 6 Nov 2026) | — | **No** (§6, item 1) |
 | **Google Maps Platform — Routes API** (server) | Start/end coordinates of each field-visit leg (`apps/web/src/lib/field-visits/routes.ts`), no identifiers | Independent controller (same terms) | **Yes** — Precise and Approximate location |
 | Google Play services Activity Recognition | Nothing leaves the phone because of it | On-device OS service | Not applicable |
 | Google Drive | Encrypted backups (`apps/web/scripts/backup.ts`) | Storage for Flowacord | No — service provider |
@@ -149,18 +149,17 @@ the employer the records are kept for (§6, item 7).
 
 ## 6. Owner decisions — all Decided 6 Nov 2026
 
-1. **Google Maps SDK in the app — Decided: declare it.**
-   - Facts: a map is drawn only if the build has `GOOGLE_MAPS_ANDROID_API_KEY`. `eas.json` sets none (any profile); the local release build of 6 Nov 2026 has no `com.google.android.geo.API_KEY`; but the key can live in the EAS environment on expo.dev, which the repository can't show, and ROUTE-TRACKING.md §7 plans to add it.
-   - Answer: declare what the Maps SDK collects as if the key ships — App interactions, Crash logs, Diagnostics, Device or other IDs — and declare them **shared with Google**, because Google Maps APIs are Controller Services (Google is not Flowacord's processor) and Google says it uses the data to improve its services. Purpose: Analytics. Also declared: Precise/Approximate location **shared** with Google for the server's Routes API calls (field-visit leg distance), on the same terms.
-   - Reason: over-declaring is harmless if the key is absent; under-declaring is a violation the day it is added. The public page describes Google Maps under "Who receives it".
-   - Owner: confirm on expo.dev → Project → Environment variables (production) whether `GOOGLE_MAPS_ANDROID_API_KEY` is set. If it is, nothing more to do. If it is not and never will be, the four Maps SDK answers may be removed (keep the Routes API location sharing while `GOOGLE_MAPS_SERVER_KEY` is set on the server).
+1. **Google Maps SDK in the app — Decided 6 Nov 2026 (owner): no maps in the Android app for now.**
+   - Facts: a map is drawn only if the build has `GOOGLE_MAPS_ANDROID_API_KEY` (`app.config.ts`, `MAPS_READY` in `components/route/RouteMapView.tsx`). The owner checked expo.dev: the production environment has no such variable, and none will be added for launch. Without it the Maps SDK is never started; My route shows "The map can't be shown here. The day is listed below." and Team routes shows the list without a map.
+   - Answer: the Maps SDK collects nothing, so App interactions and Crash logs are **not** declared, and Diagnostics and Device or other IDs are **not shared with Google**. Precise/Approximate location stay **shared with Google Maps Platform**, because the server's Routes API call (field-visit road distance, `GOOGLE_MAPS_SERVER_KEY`) sends each leg's start and end point.
+   - **Before any build that adds an Android Maps key:** declare again App interactions and Crash logs (collected, shared with Google, purpose Analytics), Diagnostics and Device or other IDs shared with Google, and restore the "Map use" row and Google Maps details on /data-safety. Update the Play Console form before that release goes live.
 2. **Expo's role — Decided: treat Expo as "shared".**
    - Facts: Expo's privacy policy says it may collect end users' push tokens and uses data for analytics, testing and research; it never calls itself a processor; no DPA is on record. The push FAQ says contents are held only in memory and queues.
    - Answer: **Shared = Yes** (purpose App functionality) for Device or other IDs (push token, installation ID) and for the notification text that passes through Expo: Name, Other user-generated content, Other actions. `ownPurposes: true` on Expo in `play-pages.ts`; the page lists Expo under "shared".
-   - Owner must confirm: whether Flowacord has signed (or can sign) a DPA with Expo that makes it a processor. If yes, Expo can move back to the service-provider list and these four rows to "not shared" (Device or other IDs stays shared because of the Maps SDK). Alternative engineering fix: send pushes straight through FCM (`getDevicePushTokenAsync`), removing Expo from the data path.
+   - Owner must confirm: whether Flowacord has signed (or can sign) a DPA with Expo that makes it a processor. If yes, Expo can move back to the service-provider list and these four rows to "not shared" (with no Maps SDK in the app, Device or other IDs would then not be shared at all). Alternative engineering fix: send pushes straight through FCM (`getDevicePushTokenAsync`), removing Expo from the data path.
 3. **IP address — Decided: declare under Device or other IDs.**
    - Facts: stored with consent records and at sign-up (`lib/consent/record.ts`), and in Hostinger's access logs; never used to infer location.
-   - Answer: Device or other IDs, collected, **required**, purpose Fraud prevention, security and compliance (plus App functionality for the push token). Shared only through the Maps SDK (Google). The public page's "Security data" row says IP is declared there.
+   - Answer: Device or other IDs, collected, **required**, purpose Fraud prevention, security and compliance (plus App functionality for the push token). Not shared (no Maps SDK in the app; §6 item 1). The push token is shared with Expo (item 2). The public page's "Security data" row says IP is declared there.
    - Reason: Google says to disclose IP by its use; it identifies the device's connection and is used for security, so declaring it is the safe reading.
 4. **Approximate location — Decided: declare it collected (optional, not ephemeral).**
    - Facts: `ACCESS_COARSE_LOCATION` is requested (it can't be dropped while `ACCESS_FINE_LOCATION` is requested on Android 12+). If the person grants only "Approximate": check-in sends the coarse fix, which the server refuses without storing; **field-visit taps send and store it** at any accuracy; route tracking records nothing.
@@ -217,8 +216,8 @@ Matches `/data-safety` as of 6 Nov 2026. Fill it in this order.
 - Health and fitness: **Health info**, **Fitness info**
 - Photos and videos: **Photos**
 - Files and docs: **Files and docs**
-- App activity: **App interactions**, **Other user-generated content**, **Other actions**
-- App info and performance: **Crash logs**, **Diagnostics**
+- App activity: **Other user-generated content**, **Other actions** (not App interactions: no Maps SDK, §6 item 1)
+- App info and performance: **Diagnostics** (not Crash logs)
 - Device or other IDs: **Device or other IDs**
 - Leave everything else unticked: Race and ethnicity, Political or religious beliefs, Sexual orientation, Purchase history, Credit score, Emails, SMS or MMS, Other in-app messages, Videos, Voice or sound recordings, Music files, Other audio files, Calendar events, Contacts, In-app search history, Installed apps, Web browsing history.
 
@@ -240,20 +239,18 @@ Matches `/data-safety` as of 6 Nov 2026. Fill it in this order.
 | Fitness info | ✓ | – | No | Optional | App functionality | – |
 | Photos | ✓ | – | No | Optional | App functionality | – |
 | Files and docs | ✓ | – | No | Optional | App functionality | – |
-| App interactions | ✓ | ✓ | No | Required | Analytics | Analytics |
 | Other user-generated content | ✓ | ✓ | No | Optional | App functionality | App functionality |
 | Other actions | ✓ | ✓ | No | Required | App functionality; Fraud prevention, security, and compliance | App functionality |
-| Crash logs | ✓ | ✓ | No | Required | Analytics | Analytics |
-| Diagnostics | ✓ | ✓ | No | Required | App functionality; Analytics | Analytics |
-| Device or other IDs | ✓ | ✓ | No | Required | App functionality; Fraud prevention, security, and compliance | App functionality; Analytics |
+| Diagnostics | ✓ | – | No | Required | App functionality; Analytics | – |
+| Device or other IDs | ✓ | ✓ | No | Required | App functionality; Fraud prevention, security, and compliance | App functionality |
 
-**Step 5 — Preview:** the listing should show "Data shared: Location, Personal info, App activity, App info and performance, Device or other IDs" and "Data collected" with all ten categories above; "Data is encrypted in transit"; "You can request that data be deleted". Save, then submit with the release.
+**Step 5 — Preview:** the listing should show "Data shared: Location, Personal info, App activity, Device or other IDs" and "Data collected" with every category ticked in Step 3; "Data is encrypted in transit"; "You can request that data be deleted". Save, then submit with the release.
 
 **Privacy policy URL** (App content → Privacy policy): `https://hrms.flowacord.com/privacy-policy`.
 
 ## 9. Owner must do / confirm
 
-- [ ] expo.dev → Project → Environment variables (production): is `GOOGLE_MAPS_ANDROID_API_KEY` set? (decision 1; never paste the value anywhere public)
+- [x] expo.dev → Project → Environment variables (production): `GOOGLE_MAPS_ANDROID_API_KEY` is not set, and no maps in the app for launch (owner, 6 Nov 2026; decision 1). If it is ever added, update the Play answers first.
 - [ ] Expo DPA: signed or available? If signed, decision 2 can be relaxed (§6).
 - [ ] Lawyer: confirm the employer-is-not-a-third-party reading (decision 7), and the Privacy Policy gaps in §7.
 - [ ] Build a new AAB on EAS (the app.json changes only take effect in a new build), then in App bundle explorer check: no `USE_BIOMETRIC`, `USE_FINGERPRINT`, `BIND_GET_INSTALL_REFERRER_SERVICE`; meta-data `firebase_messaging_auto_init_enabled=false` and `isMonitoringTool=enterprise_management`.
