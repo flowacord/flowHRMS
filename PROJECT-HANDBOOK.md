@@ -316,6 +316,11 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 26-10-2026: In Expo Go development mode the app ignores `EXPO_PUBLIC_API_URL` and calls the computer running Expo on port 3000 (`apps/mobile/lib/api.ts`, `getApiBaseUrl`). A 404 from `/api/v1/...` there means that computer's dev server is stale or not FlowHRMS. Restart it after a pull or branch switch (delete `apps/web/.next/dev`).
 - 26-10-2026: Remote names differ per machine. On Rishabh's PC `origin` = ankitkedia24/FLOWHRMS (public, live) and FLOWACORD1 isn't set up; on the office PC that repo is `ankit` and `origin` = FLOWACORD1. Name the repo, not the remote, in instructions.
 - 26-10-2026: Current Expo Go only opens SDK 58 projects; the app is on SDK 57 ("Project is incompatible with this version of Expo Go"). Use an older Expo Go (Android), a development build, or upgrade the project.
+- 17-11-2026: On the office PC only `C:\dev\FlowHRMS\.env.local` exists, and it points at the LIVE database. Worktrees (`C:\dev\FlowHRMS-pages`, `-play`) have none, so tests there run offline. Live commands (migrate status/deploy, read-only checks) load that file through a small wrapper kept in the session scratchpad, which never prints values.
+- 17-11-2026: Apply a migration to live BEFORE pushing main, because a push to `ankit` main deploys. Additive migrations (a new enum value) are harmless to the running build.
+- 17-11-2026: Deleting a company: use the platform's bin icon (`lib/platform/delete-company.ts`), not the script, which still deletes rows only. It removes rows (one transaction), then sign-ins of people in no other company, then files. `purgeTenant` never deletes a platform admin's or Flowacord support's login. The delete is recorded as platform audit event `tenant.deleted` (`metadata.closedCompany`, removed with the security log after a year). Flowacord's own workspace (plan INTERNAL) can't be deleted.
+- 17-11-2026: `getDb()` hides SUPPORT memberships from findMany/count unless the filter names "SUPPORT" (`lib/db.ts`). Anything that must see every membership (file lists, deletes) names it: `OR: [{ status: "SUPPORT" }, { status: { not: "SUPPORT" } }]`.
+- 06-11-2026: Hostinger's cron server runs in UTC. Jobs: push every minute; account purge `30 21 * * 0,3` (Mon/Thu 03:00 IST); orphaned-file sweep `30 22 * * 6` (Sun 04:00 IST), report-only until `ORPHAN_CLEANUP_DELETE=on`. They share `CRON_SECRET` (Bearer); logs in `$HOME/cron-*.log`.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
 ## 8. Domain knowledge (read before redoing research)
@@ -347,7 +352,33 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 26-10-2026 · FlowHRMS · (this) · Handbook only: record the mobile session fix, the remote names on Rishabh's PC, the Expo dev URL and SDK gotchas, and the mobile fixes still to do (Office PC)
+- 17-11-2026 · FlowHRMS · (this) · Handbook only: catch the change log up from 28-10 to 17-11 and record the company-delete gotchas (Office PC)
+- 17-11-2026 · FlowHRMS · 38a43ba · Merge: delete a company from the platform (bin icon next to Suspend; reason + slug + code emailed to info@; rows, sign-ins and files) and filter companies by status (Active by default). Migration `20261117120000_platform_delete_code` applied to live before the push (Office PC)
+- 17-11-2026 · FlowHRMS · 732e459 · Platform: delete a company from everywhere, and filter companies by status (Office PC)
+- 06-11-2026 · FlowHRMS · 39a23b9 · Merge: Data Safety matches an Android app without maps (Office PC)
+- 06-11-2026 · FlowHRMS · db6343c · Merge: route tracking stops when it should, and people can stop it (Office PC)
+- 06-11-2026 · FlowHRMS · 9d704ad · Merge: Data Safety answers, monitoring-tool flag, fewer Android permissions (Office PC)
+- 06-11-2026 · FlowHRMS · 0bd82e5 · Merge: accounts close at once and are erased within 90 days (twice-weekly purge cron); closed companies' audit events removed after a year; orphaned-file sweep (Office PC)
+- 06-11-2026 · FlowHRMS · 4ff7815 · Merge: consent records the exact notice shown; Privacy Policy v6 (Office PC)
+- 05-11-2026 · FlowHRMS · 9a60296 · Merge: the app's consent screen shows the notice being agreed to, and accepts it
+- 05-11-2026 · FlowHRMS · 72fb04f · Merge: RLS on every table, no API-role access, Privacy Policy links in the app
+- 04-11-2026 · FlowHRMS · b25ffe4 · Merge: sign-up checks every notice first, and a failed sign-up can be tried again
+- 03-11-2026 · FlowHRMS · b082e98 · Merge: route every 2 s, activity recognition, dead reckoning through short GPS gaps
+- 03-11-2026 · FlowHRMS · 9eda2c5 · Merge: route draws where people really went
+- 03-11-2026 · FlowHRMS · b527598 · Merge: push notifications reach the person's phone
+- 03-11-2026 · FlowHRMS · e619e11 · Merge: app builds pick up Firebase's push config from EAS
+- 03-11-2026 · FlowHRMS · c40cfaf · Merge: field visit taps and manager updates in the app
+- 02-11-2026 · FlowHRMS · 82f4baf · Merge: every time in IST, on the app as on the website
+- 02-11-2026 · FlowHRMS · 56bbd7d · Merge: route tracking for field staff, with their agreement
+- 31-10-2026 · FlowHRMS · 219725e · Merge: shared validation, calmer app messages, task cards and upload logs
+- 29-10-2026 · FlowHRMS · b576ff8 · Merge: dependency advisories fixed
+- 29-10-2026 · FlowHRMS · 70f9bb4 · Merge: Next.js 16.4.3 security upgrade
+- 29-10-2026 · FlowHRMS · 270febd · Merge: plans bought on the website, honest app screens, photo leak fix, app icon
+- 29-10-2026 · FlowHRMS · 5f49864 · Merge: automatic check-out at the end of a shift
+- 29-10-2026 · FlowHRMS · ce68837 · Merge: mobile in-app account deletion, password reset and wording fixes
+- 28-10-2026 · FlowHRMS · 56c6fd9 · Merge: homepage redesign with the owner's dashboard artwork
+- 28-10-2026 · FlowHRMS · 3dbac5c · Merge: public Privacy Policy, Account Deletion and Data Safety pages
+- 26-10-2026 · FlowHRMS · b0e989b · Handbook only: record the mobile session fix, the remote names on Rishabh's PC, the Expo dev URL and SDK gotchas, and the mobile fixes still to do (Office PC)
 - 26-10-2026 · FlowHRMS · 8bc3e1b · Merge: mobile app uses its own session, never a leftover cookie (Office PC)
 - 26-10-2026 · FlowHRMS · 06e3962 · Stop the mobile app acting as whoever signed in on the phone last (Office PC)
 - 26-10-2026 · FlowHRMS · 84da1b4 · Handbook only: record the 26-10 security fix and merge, the owner's to-do list (rotate the Cloudinary secret, migration + RLS, mobile update), what is still open, and new gotchas (Office PC)
