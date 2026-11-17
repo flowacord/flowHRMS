@@ -247,3 +247,59 @@ describe("deleting a company keeps its audit events", () => {
     expect(calls).toContain("tenant.delete");
   });
 });
+
+describe("deleting a company removes only the logins left with nowhere to go", () => {
+  it("never a platform admin's, Flowacord support's, or one still in another company", async () => {
+    const users: Record<string, { authUserId: string | null; isPlatformAdmin: boolean; supportOfUserId: string | null }> = {
+      plain: { authUserId: "auth-plain", isPlatformAdmin: false, supportOfUserId: null },
+      admin: { authUserId: "auth-admin", isPlatformAdmin: true, supportOfUserId: null },
+      support: { authUserId: null, isPlatformAdmin: false, supportOfUserId: "admin" },
+      elsewhere: { authUserId: "auth-elsewhere", isPlatformAdmin: false, supportOfUserId: null },
+      invited: { authUserId: null, isPlatformAdmin: false, supportOfUserId: null },
+    };
+    const deleted: string[] = [];
+    const generic = new Proxy({}, { get: () => async () => ({ count: 0 }) });
+    const tx = new Proxy(
+      {},
+      {
+        get: (_t, prop: string) => {
+          if (prop === "$executeRaw") return async () => 0;
+          if (prop === "tenantMembership") {
+            return new Proxy(
+              {},
+              {
+                get: (_m, method: string) =>
+                  method === "count"
+                    ? async ({ where }: { where: { userId: string } }) => (where.userId === "elsewhere" ? 1 : 0)
+                    : async () => ({ count: 0 }),
+              },
+            );
+          }
+          if (prop === "user") {
+            return {
+              findUnique: async ({ where }: { where: { id: string } }) => users[where.id] ?? null,
+              delete: async ({ where }: { where: { id: string } }) => {
+                deleted.push(where.id);
+              },
+            };
+          }
+          return generic;
+        },
+      },
+    );
+    const db = {
+      tenant: { findUnique: async () => ({ name: "Sunrise Traders" }) },
+      tenantMembership: {
+        findMany: async () => Object.keys(users).map((userId, i) => ({ id: `m${i}`, userId })),
+      },
+      $transaction: async (fn: (t: unknown) => Promise<void>) => fn(tx),
+    };
+
+    const result = await purgeTenant(db as never, T);
+
+    expect(deleted.sort()).toEqual(["invited", "plain"]);
+    expect(result.orphanedUsersRemoved).toBe(2);
+    // Only real sign-ins are handed back for Supabase Auth.
+    expect(result.removedAuthUserIds).toEqual(["auth-plain"]);
+  });
+});

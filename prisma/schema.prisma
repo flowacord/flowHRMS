@@ -2366,6 +2366,8 @@ model SignupVerification {
 enum PlatformLockoutAction {
   SUSPEND
   END_TRIAL
+  /// Delete the company and everything belonging to it (lib/platform/delete-company.ts).
+  DELETE
 }
 
 /// A one-time code emailed to Flowacord's own inbox before a company is

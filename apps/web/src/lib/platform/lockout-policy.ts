@@ -1,7 +1,8 @@
 /**
  * The rules for the code emailed to Flowacord before a company is locked
- * out — suspended, or its free trial ended now. No platform admin can do
- * either without it, whoever they are (owner decision, 30 Sept 2026).
+ * out — suspended, or its free trial ended now — or deleted for good. No
+ * platform admin can do any of these without it, whoever they are (owner
+ * decisions, 30 Sept 2026; deleting, 17 Nov 2026).
  *
  * Pure, and tested in src/tests/platform-lockout.test.ts; lockout-code.ts
  * does the database and the email.
@@ -16,7 +17,7 @@ import { OTP_MAX_ATTEMPTS, OTP_TTL_MS } from "@/lib/signup/otp";
  */
 export const PLATFORM_APPROVAL_EMAIL = "info@flowacord.com";
 
-export type LockoutAction = "SUSPEND" | "END_TRIAL";
+export type LockoutAction = "SUSPEND" | "END_TRIAL" | "DELETE";
 
 /** A code works for ten minutes. */
 export const LOCKOUT_CODE_TTL_MS = OTP_TTL_MS;
@@ -36,6 +37,11 @@ export const LOCKOUT_WORDS: Record<LockoutAction, { doing: string; consequence: 
   END_TRIAL: {
     doing: "end the free trial of",
     consequence: "Everyone there will be paused until the company pays.",
+  },
+  DELETE: {
+    doing: "permanently delete",
+    consequence:
+      "Everything about the company is deleted for good: its people, records, files and the sign-ins of people in no other company. It cannot be undone.",
   },
 };
 
@@ -74,6 +80,12 @@ export function lockoutPrecondition(
   if (action === "SUSPEND") {
     if (tenant.status === "SUSPENDED") return "This company is already suspended.";
     if (tenant.status !== "ACTIVE") return "Only an active company can be suspended.";
+    return null;
+  }
+  if (action === "DELETE") {
+    // Flowacord's own workspace holds the platform's people; it is never
+    // deleted from a screen.
+    if (tenant.plan === "INTERNAL") return "This is an internal Flowacord workspace. It can't be deleted here.";
     return null;
   }
   if (tenant.plan !== "TRIAL") {

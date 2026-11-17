@@ -6,6 +6,7 @@ import { requirePlatformAdmin } from "@/lib/authz/guard";
 import { provisionTenant } from "./provision";
 import { LockoutRefused, redeemLockoutCode } from "./lockout-code";
 import { PLATFORM_APPROVAL_EMAIL, lockoutPrecondition } from "./lockout-policy";
+import { companyDeleteDeps, deleteCompanyEverywhere, type DeleteCompanyReport } from "./delete-company";
 import type { DemoRequestStatusKey } from "./demo-requests";
 
 type Result =
@@ -164,6 +165,122 @@ export async function setTenantStatusAction(input: {
   revalidatePath(`/platform/companies/${tenant.id}`);
 
   return { ok: true, message: `${tenant.name} is active again.` };
+}
+
+/**
+ * Delete a company and everything belonging to it, for good
+ * (lib/platform/delete-company.ts says what goes and what is kept).
+ *
+ * Like suspending, it needs the code emailed to info@flowacord.com
+ * (requestLockoutCodeAction with action DELETE, then this with the code),
+ * and the company's slug typed again — owner decision, 17 Nov 2026. The
+ * reason is the one given when the code was sent.
+ *
+ * The record of the delete is Flowacord's (no company link — the company is
+ * gone). It names the company as `closedCompany`, like the detached security
+ * log, so the account-purge job removes it with them after a year.
+ */
+export async function deleteCompanyAction(input: {
+  tenantId: string;
+  confirmSlug: string;
+  codeId: string;
+  code: string;
+}): Promise<Result> {
+  const session = await requirePlatformAdmin();
+  if (!input.codeId || !input.code?.trim()) {
+    return { ok: false, error: `Deleting a company needs the code emailed to ${PLATFORM_APPROVAL_EMAIL}.` };
+  }
+  const db = getDb();
+  const before = await db.tenant.findUnique({ where: { id: input.tenantId }, select: { slug: true } });
+  if (!before) return { ok: false, error: "That company no longer exists." };
+  if (input.confirmSlug?.trim() !== before.slug) {
+    return { ok: false, error: `Type ${before.slug} exactly to confirm.` };
+  }
+
+  const redeemed = await redeemLockoutCode(
+    { codeId: input.codeId, code: input.code, actorId: session.user.id, tenantId: input.tenantId, action: "DELETE" },
+    async (tx) => {
+      const tenant = await tx.tenant.findUnique({ where: { id: input.tenantId } });
+      if (!tenant) throw new LockoutRefused("That company no longer exists.");
+      const refusal = lockoutPrecondition("DELETE", tenant, new Date());
+      if (refusal) throw new LockoutRefused(refusal);
+      return { name: tenant.name, slug: tenant.slug, status: tenant.status, plan: tenant.plan };
+    },
+  );
+  if (!redeemed.ok) return { ok: false, error: redeemed.error };
+  const company = redeemed.value;
+
+  let report: DeleteCompanyReport;
+  try {
+    report = await deleteCompanyEverywhere(companyDeleteDeps(), input.tenantId);
+  } catch (error) {
+    const why = (error instanceof Error ? error.message : String(error))
+      .replace(/postgres(ql)?:\/\/\S*/gi, "[redacted]")
+      .slice(0, 200);
+    console.error(`[platform] deleting company ${input.tenantId} failed: ${why}`);
+    // The rows are deleted in one transaction, so a failure there changed nothing.
+    await db.auditEvent
+      .create({
+        data: {
+          tenantId: input.tenantId,
+          actorUserId: session.user.id,
+          actorType: "USER",
+          action: "tenant.delete_failed",
+          entityType: "tenant",
+          entityId: input.tenantId,
+          reason: redeemed.reason,
+          metadata: { codeId: input.codeId, error: why },
+        },
+      })
+      .catch(() => undefined);
+    return {
+      ok: false,
+      error: "The company couldn't be deleted, and nothing was changed. The code is used up — ask for a new one to try again.",
+    };
+  }
+
+  await db.auditEvent.create({
+    data: {
+      tenantId: null,
+      actorUserId: session.user.id,
+      actorType: "USER",
+      action: "tenant.deleted",
+      entityType: "tenant",
+      entityId: input.tenantId,
+      reason: redeemed.reason,
+      before: { name: company.name, slug: company.slug, status: company.status, plan: company.plan },
+      metadata: {
+        closedCompany: { id: input.tenantId, name: company.name },
+        confirmedWith: `code emailed to ${PLATFORM_APPROVAL_EMAIL}`,
+        codeId: input.codeId,
+        memberships: report.memberships,
+        usersRemoved: report.usersRemoved,
+        auditEventsKept: report.auditEventsKept,
+        signIns: report.signIns,
+        files: report.files,
+      },
+    },
+  });
+
+  revalidatePath("/platform");
+  revalidatePath(`/platform/companies/${input.tenantId}`);
+
+  const left: string[] = [];
+  if (report.files.failed > 0) {
+    left.push(`${report.files.failed} file${report.files.failed === 1 ? "" : "s"} couldn't be removed and will show in the weekly orphaned-file report`);
+  }
+  if (report.signIns.failed.length > 0) {
+    left.push(`${report.signIns.failed.length} sign-in${report.signIns.failed.length === 1 ? "" : "s"} couldn't be removed (listed in the activity record)`);
+  }
+  return {
+    ok: true,
+    message: `${company.name} is deleted.`,
+    detail:
+      `Removed ${report.memberships} ${report.memberships === 1 ? "person" : "people"}, ` +
+      `${report.signIns.deleted} sign-in${report.signIns.deleted === 1 ? "" : "s"} and ` +
+      `${report.files.deleted} file${report.files.deleted === 1 ? "" : "s"}.` +
+      (left.length ? ` ${left.join("; ")}.` : ""),
+  };
 }
 
 /** Move an enquiry along, with a note about what happened. */

@@ -24,8 +24,10 @@ import type { PrismaClient } from "@/generated/prisma/client";
  *   names the closed company in its metadata (`closedCompany`).
  *
  * What it cannot reach (the database only): files in Supabase Storage and
- * Cloudinary, and Supabase Auth sign-ins. scripts/delete-tenant.ts lists
- * them in its dry run; ACCOUNT-DELETION-RUNBOOK.md §5 says how to remove them.
+ * Cloudinary, and Supabase Auth sign-ins. The platform's Delete button
+ * (lib/platform/delete-company.ts) removes those after this commits;
+ * scripts/delete-tenant.ts lists them in its dry run, and
+ * ACCOUNT-DELETION-RUNBOOK.md §5 says how to remove them by hand.
  *
  * This is genuinely destructive and has no undo. The GUARDS belong to the
  * caller: this function trusts that the decision has already been made.
@@ -33,7 +35,13 @@ import type { PrismaClient } from "@/generated/prisma/client";
 export async function purgeTenant(
   db: PrismaClient,
   tenantId: string,
-): Promise<{ memberships: number; orphanedUsersRemoved: number; auditEventsKept: number }> {
+): Promise<{
+  memberships: number;
+  orphanedUsersRemoved: number;
+  /** Supabase Auth ids of the logins removed — the caller deletes those sign-ins. */
+  removedAuthUserIds: string[];
+  auditEventsKept: number;
+}> {
   const tenantRow = await db.tenant.findUnique({ where: { id: tenantId }, select: { name: true } });
   let auditEventsKept = 0;
   const memberships = await db.tenantMembership.findMany({
@@ -42,6 +50,7 @@ export async function purgeTenant(
   });
   const userIds = [...new Set(memberships.map((m) => m.userId))];
   let orphanedUsersRemoved = 0;
+  const removedAuthUserIds: string[] = [];
 
   const t = { tenantId };
 
@@ -132,17 +141,25 @@ export async function purgeTenant(
       await tx.tenant.delete({ where: { id: tenantId } });
 
       // Logins are platform-level and may belong to other companies. Remove
-      // only those left with no membership anywhere.
+      // only those left with no membership anywhere — and never a platform
+      // admin or a Flowacord support identity, whose access does not come
+      // from this company (a platform admin who owns a test company keeps
+      // their login when it goes).
       for (const userId of userIds) {
         const remaining = await tx.tenantMembership.count({ where: { userId } });
-        if (remaining === 0) {
-          await tx.user.delete({ where: { id: userId } });
-          orphanedUsersRemoved += 1;
-        }
+        if (remaining > 0) continue;
+        const user = await tx.user.findUnique({
+          where: { id: userId },
+          select: { authUserId: true, isPlatformAdmin: true, supportOfUserId: true },
+        });
+        if (!user || user.isPlatformAdmin || user.supportOfUserId) continue;
+        await tx.user.delete({ where: { id: userId } });
+        orphanedUsersRemoved += 1;
+        if (user.authUserId) removedAuthUserIds.push(user.authUserId);
       }
     },
     { timeout: 120_000, maxWait: 20_000 },
   );
 
-  return { memberships: memberships.length, orphanedUsersRemoved, auditEventsKept };
+  return { memberships: memberships.length, orphanedUsersRemoved, removedAuthUserIds, auditEventsKept };
 }

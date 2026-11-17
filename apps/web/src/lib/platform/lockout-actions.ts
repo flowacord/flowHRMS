@@ -7,14 +7,15 @@ import { sendLockoutCode } from "./lockout-code";
 import { lockoutPrecondition } from "./lockout-policy";
 
 /**
- * Step one of suspending a company or ending its trial: say why, and a
- * code goes to info@flowacord.com. Step two is the action itself, which
- * takes the code (setTenantStatusAction, endTrialAction).
+ * Step one of suspending a company, ending its trial or deleting it: say
+ * why, and a code goes to info@flowacord.com. Step two is the action
+ * itself, which takes the code (setTenantStatusAction, endTrialAction,
+ * deleteCompanyAction).
  */
 
 const schema = z.object({
   tenantId: z.string().uuid(),
-  action: z.enum(["SUSPEND", "END_TRIAL"]),
+  action: z.enum(["SUSPEND", "END_TRIAL", "DELETE"]),
   reason: z.string().trim().min(1, "Say why. It goes on the record.").max(300, "Keep the reason under 300 characters."),
 });
 
