@@ -8,6 +8,8 @@ import { Table } from "@/components/ui/Table";
 import { EmptyState } from "@/components/ui/EmptyState";
 import type { Status } from "@/lib/status";
 import { TenantStatusControl } from "./TenantStatusControl";
+import { DeleteCompanyControl } from "./DeleteCompanyControl";
+import { CompanyStatusFilter, type CompanyStatusFilterValue } from "./CompanyStatusFilter";
 import { accessState } from "@/lib/billing/pricing";
 
 export const metadata: Metadata = { title: "Companies" };
@@ -21,7 +23,14 @@ interface Row {
   created: string;
   status: "ACTIVE" | "SUSPENDED" | "ARCHIVED";
   plan: Status;
+  /** Flowacord's own workspace: never deleted from this screen. */
+  internal: boolean;
   ownerJoined: boolean | null;
+}
+
+/** `?status=` → the filter; anything unknown is the default, Active. */
+function statusFilter(value: string | undefined): CompanyStatusFilterValue {
+  return value === "suspended" || value === "all" ? value : "active";
 }
 
 function planStatus(
@@ -66,11 +75,25 @@ function when(date: Date | null): string {
   }).format(date);
 }
 
-export default async function PlatformCompaniesPage() {
+export default async function PlatformCompaniesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ status?: string }>;
+}) {
   await requirePlatformAdmin();
   const db = getDb();
+  const filter = statusFilter((await searchParams).status);
+
+  const byStatus = await db.tenant.groupBy({ by: ["status"], _count: { _all: true } });
+  const countOf = (s: Row["status"]) => byStatus.find((g) => g.status === s)?._count._all ?? 0;
+  const counts = {
+    active: countOf("ACTIVE"),
+    suspended: countOf("SUSPENDED"),
+    all: byStatus.reduce((sum, g) => sum + g._count._all, 0),
+  };
 
   const tenants = await db.tenant.findMany({
+    where: filter === "active" ? { status: "ACTIVE" } : filter === "suspended" ? { status: "SUSPENDED" } : {},
     orderBy: { createdAt: "desc" },
     include: {
       // Not the hidden Flowacord support member (lib/auth/support.ts).
@@ -102,24 +125,31 @@ export default async function PlatformCompaniesPage() {
     created: when(t.createdAt),
     status: t.status,
     plan: planStatus(t, now),
+    internal: t.plan === "INTERNAL",
     ownerJoined: t.memberships[0] ? t.memberships[0].status === "ACTIVE" : null,
   }));
+
+  const showing =
+    filter === "all" ? null : `Showing ${rows.length} ${filter}.`;
 
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-heading text-h1 text-text-primary">Companies</h1>
-          <p className="mt-1 text-secondary text-text-secondary">
-            {rows.length} on the platform.
+          <p className="mt-1 text-secondary text-text-secondary" aria-live="polite">
+            {counts.all} on the platform.{showing && ` ${showing}`}
           </p>
         </div>
-        <Link
-          href="/platform/new"
-          className="inline-flex h-11 items-center rounded-button bg-brand-primary px-4 font-heading text-label text-text-on-primary hover:bg-brand-primary-hover"
-        >
-          Add a company
-        </Link>
+        <div className="flex flex-wrap items-end gap-3">
+          <CompanyStatusFilter selected={filter} counts={counts} />
+          <Link
+            href="/platform/new"
+            className="inline-flex h-11 items-center rounded-button bg-brand-primary px-4 font-heading text-label text-text-on-primary hover:bg-brand-primary-hover"
+          >
+            Add a company
+          </Link>
+        </div>
       </div>
 
       <div className="mt-5">
@@ -129,10 +159,17 @@ export default async function PlatformCompaniesPage() {
           rowKey={(row) => row.id}
           empty={
             <Card>
-              <EmptyState
-                title="No companies yet."
-                body="Add the first one — you'll get a link to send its owner."
-              />
+              {counts.all === 0 ? (
+                <EmptyState
+                  title="No companies yet."
+                  body="Add the first one — you'll get a link to send its owner."
+                />
+              ) : (
+                <EmptyState
+                  title={filter === "suspended" ? "No suspended companies." : "No active companies."}
+                  body="Choose another status above to see the rest."
+                />
+              )}
             </Card>
           }
           columns={[
@@ -176,14 +213,7 @@ export default async function PlatformCompaniesPage() {
             {
               key: "action",
               header: "",
-              render: (row) => (
-                <TenantStatusControl
-                  tenantId={row.id}
-                  name={row.name}
-                  status={row.status}
-                  people={row.people}
-                />
-              ),
+              render: (row) => <RowActions row={row} />,
             },
           ]}
           renderMobileCard={(row) => (
@@ -217,16 +247,23 @@ export default async function PlatformCompaniesPage() {
                   <dd className="text-text-primary">{row.created}</dd>
                 </div>
               </dl>
-              <TenantStatusControl
-                tenantId={row.id}
-                name={row.name}
-                status={row.status}
-                people={row.people}
-              />
+              <RowActions row={row} />
             </div>
           )}
         />
       </div>
     </>
+  );
+}
+
+/** Suspend or restore, and delete — never for Flowacord's own workspace. */
+function RowActions({ row }: { row: Row }) {
+  return (
+    <div className="flex items-center justify-end gap-1.5">
+      <TenantStatusControl tenantId={row.id} name={row.name} status={row.status} people={row.people} />
+      {!row.internal && (
+        <DeleteCompanyControl tenantId={row.id} name={row.name} slug={row.slug} people={row.people} />
+      )}
+    </div>
   );
 }

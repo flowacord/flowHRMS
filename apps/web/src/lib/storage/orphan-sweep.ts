@@ -104,15 +104,22 @@ const CLOUDINARY_RESOURCE_TYPES = ["image", "raw", "video"] as const;
 /** "authenticated" is what we upload now; "upload" and "private" in case of older files. */
 const CLOUDINARY_DELIVERY_TYPES = ["authenticated", "upload", "private"] as const;
 
-/** Every Cloudinary file under flowhrms/, of every kind, page by page. */
+/**
+ * Every Cloudinary file under flowhrms/ (or under `prefix`, a folder inside
+ * it — one company's, when a company is deleted), of every kind, page by page.
+ */
 export async function listCloudinaryFiles(
   cld: CloudinaryAdmin,
   limits: { calls: number; files: number } = { calls: LISTING_LIMITS.cloudinaryCalls, files: LISTING_LIMITS.files },
+  prefix: string = CLOUDINARY_ROOT,
 ): Promise<ListingResult> {
   const files: ListedFile[] = [];
   const notes: string[] = [];
   let complete = true;
   let calls = 0;
+  if (!prefix.startsWith(CLOUDINARY_ROOT) || prefix.includes("..")) {
+    return { files, complete: false, notes: [`Cloudinary: refused to list outside ${CLOUDINARY_ROOT}.`] };
+  }
   for (const resourceType of CLOUDINARY_RESOURCE_TYPES) {
     for (const deliveryType of CLOUDINARY_DELIVERY_TYPES) {
       let cursor: string | undefined;
@@ -128,7 +135,7 @@ export async function listCloudinaryFiles(
           page = (await cld.api.resources({
             resource_type: resourceType,
             type: deliveryType,
-            prefix: CLOUDINARY_ROOT,
+            prefix,
             max_results: 500,
             ...(cursor ? { next_cursor: cursor } : {}),
           })) as typeof page;
@@ -139,7 +146,7 @@ export async function listCloudinaryFiles(
         }
         for (const r of page.resources ?? []) {
           const publicId = typeof r.public_id === "string" ? r.public_id : "";
-          if (!publicId.startsWith(CLOUDINARY_ROOT)) continue;
+          if (!publicId.startsWith(prefix)) continue;
           files.push({
             store: "cloudinary",
             id: publicId,
@@ -156,18 +163,27 @@ export async function listCloudinaryFiles(
   return { files, complete, notes };
 }
 
-/** Every object in one private bucket, folder by folder (folders have no id). */
+/**
+ * Every object in one private bucket, folder by folder (folders have no id).
+ * `root` starts the walk in one folder — a company's id, when it is deleted.
+ */
 export async function listStorageFiles(
   admin: StorageAdmin,
   bucket: string,
   budget: { calls: number; files: number },
+  root = "",
 ): Promise<ListingResult> {
   const files: ListedFile[] = [];
   const notes: string[] = [];
   let complete = true;
   const PAGE = 1000;
   const MAX_DEPTH = 4; // expense-receipts: company/person/draft/file
-  const queue: Array<{ prefix: string; depth: number }> = [{ prefix: "", depth: 0 }];
+  if (root.includes("..") || root.startsWith("/")) {
+    return { files, complete: false, notes: [`Storage ${bucket}: refused to list "${root}".`] };
+  }
+  const queue: Array<{ prefix: string; depth: number }> = [
+    { prefix: root, depth: root ? root.split("/").length : 0 },
+  ];
   const api = admin.storage.from(bucket);
   while (queue.length > 0) {
     const { prefix, depth } = queue.shift()!;

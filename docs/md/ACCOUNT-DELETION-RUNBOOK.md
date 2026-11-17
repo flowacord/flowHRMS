@@ -343,7 +343,24 @@ Ask the owner which they want:
   days (Terms of Service §7). After 30 days, the company is deleted.
 
 **Deleting a company** — only with the owner of FlowHRMS's approval, after
-the 30 days, and never in bulk:
+the 30 days, and never in bulk.
+
+**From the platform (since 17 Nov 2026, preferred):** Companies → the bin
+icon next to Suspend. It asks for a reason and the company's slug typed
+again, then a code emailed to info@flowacord.com (like suspending). It
+deletes, in order (`lib/platform/delete-company.ts`): the rows (one
+transaction, `purgeTenant`; if it fails nothing changes), then the Supabase
+Auth sign-ins of people left in no other company (never a platform admin's
+or Flowacord support's), then the files — every file the company's records
+pointed at (older Cloudinary uploads included) and whatever is left in
+`<t>/` in the four buckets and `flowhrms/<t>/` on Cloudinary. What is kept
+is as in step 2 below. The record is a platform audit event
+`tenant.deleted` (no company link; `metadata.closedCompany`, so it goes
+with the security log after a year), with counts and any file or sign-in
+that couldn't be removed — remove those by hand as in step 4. Flowacord's
+own workspace (plan INTERNAL) has no Delete button.
+
+**By script (fallback):**
 
 1. Dry run, and save the output with the request:
    `npm run delete-tenant -- --slug <slug>` (no `--confirm`: changes nothing).
@@ -441,9 +458,9 @@ account only.
 1. **Company deletion and audit logs** — DECIDED 5 Nov 2026: detached and
    kept, not deleted (§5). Removed once a year old by the scheduled purge
    (§3c), from 6 Nov 2026.
-2. **Company deletion leftovers** — `purgeTenant` still cannot reach
-   Storage, Cloudinary or Supabase Auth; the delete-tenant dry run now lists
-   them and §5 says how to remove them. Automating it is a later step.
+2. **Company deletion leftovers** — FIXED 17 Nov 2026: the platform's
+   Delete button removes the files and sign-ins too (§5). The
+   delete-tenant script still deletes rows only, and lists the rest.
 3. **Single-document deletion** — fixed in code 5 Nov 2026: the file is
    deleted with its record. Files of documents deleted before that deploy
    are still in Cloudinary/Storage with no record pointing at them: they
