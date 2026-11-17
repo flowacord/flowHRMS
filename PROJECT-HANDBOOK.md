@@ -320,6 +320,11 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 17-11-2026: Apply a migration to live BEFORE pushing main, because a push to `ankit` main deploys. Additive migrations (a new enum value) are harmless to the running build.
 - 17-11-2026: Deleting a company: use the platform's bin icon (`lib/platform/delete-company.ts`), not the script, which still deletes rows only. It removes rows (one transaction), then sign-ins of people in no other company, then files. `purgeTenant` never deletes a platform admin's or Flowacord support's login. The delete is recorded as platform audit event `tenant.deleted` (`metadata.closedCompany`, removed with the security log after a year). Flowacord's own workspace (plan INTERNAL) can't be deleted.
 - 17-11-2026: `getDb()` hides SUPPORT memberships from findMany/count unless the filter names "SUPPORT" (`lib/db.ts`). Anything that must see every membership (file lists, deletes) names it: `OR: [{ status: "SUPPORT" }, { status: { not: "SUPPORT" } }]`.
+- 17-11-2026: Staging is a separate Supabase project, Cloudinary environment and Hostinger app (`docs/md/ENVIRONMENTS.md`). `APP_ENV` (production | staging | development) is read at BUILD time. Orphan-file deletion needs `APP_ENV=production` as well as `ORPHAN_CLEANUP_DELETE=on`, and production's Supabase project behind both the database and the sign-ins. Add `APP_ENV=production` to production before switching deletion on.
+- 17-11-2026: `npm run env:bootstrap -- --settings <file>` checks only; add `--apply` to run. Not `--env-file`: Node itself takes that flag. Test-login passwords go to `staging-logins.local.txt` next to the settings file (git-ignored).
+- 17-11-2026: `next.config.ts` must not import local TypeScript files: `next build` copes, `next dev` fails with "Cannot find module".
+- 17-11-2026: There is no account linking by email at sign-in (SETUP.md is out of date). A login works only once `users.authUserId` is set: invites, sign-up and env:bootstrap set it.
+- 17-11-2026: A local `next build` run by Claude ended with a Next.js "SecurityFatalError" urging `next upgrade --agent=security`, after compiling every page. Not acted on; checking whether Next 16.4.3 is really affected is a separate task.
 - 06-11-2026: Hostinger's cron server runs in UTC. Jobs: push every minute; account purge `30 21 * * 0,3` (Mon/Thu 03:00 IST); orphaned-file sweep `30 22 * * 6` (Sun 04:00 IST), report-only until `ORPHAN_CLEANUP_DELETE=on`. They share `CRON_SECRET` (Bearer); logs in `$HOME/cron-*.log`.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
@@ -352,7 +357,9 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 17-11-2026 · FlowHRMS · (this) · Handbook only: catch the change log up from 28-10 to 17-11 and record the company-delete gotchas (Office PC)
+- 17-11-2026 · FlowHRMS · (this) · Handbook only: record the staging environment work and its gotchas (Office PC)
+- 17-11-2026 · FlowHRMS · 2351816 · Staging environment (branch `env/staging`, not merged to main): `npm run env:bootstrap` (refuses production), APP_ENV banner + noindex, orphan cleanup deletes only in production, "FlowHRMS Staging" app on the `preview` profile, CI workflow, `docs/md/ENVIRONMENTS.md`; `prisma/seed.ts` imports fixed (Office PC)
+- 17-11-2026 · FlowHRMS · 0df01fa · Handbook only: catch the change log up from 28-10 to 17-11 and record the company-delete gotchas (Office PC)
 - 17-11-2026 · FlowHRMS · 38a43ba · Merge: delete a company from the platform (bin icon next to Suspend; reason + slug + code emailed to info@; rows, sign-ins and files) and filter companies by status (Active by default). Migration `20261117120000_platform_delete_code` applied to live before the push (Office PC)
 - 17-11-2026 · FlowHRMS · 732e459 · Platform: delete a company from everywhere, and filter companies by status (Office PC)
 - 06-11-2026 · FlowHRMS · 39a23b9 · Merge: Data Safety matches an Android app without maps (Office PC)
