@@ -89,7 +89,8 @@
       ],
       "./plugins/withoutFirebaseAutoInit",
       "./plugins/withMonitoringToolFlag",
-      "./plugins/withoutTaskRestartOnBoot"
+      "./plugins/withoutTaskRestartOnBoot",
+      "./plugins/withOptionalHardwareFeatures"
     ],
     "extra": {
       "eas": {
