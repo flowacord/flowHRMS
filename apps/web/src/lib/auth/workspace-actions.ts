@@ -7,6 +7,7 @@ import { getDb } from "@/lib/db";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { provisionTenant } from "@/lib/platform/provision";
 import { loadTrialSettings } from "@/lib/platform/settings";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { slugify } from "@/lib/platform/slug";
 import { trialEndsAt } from "@/lib/signup/validate";
 import { ACTIVE_TENANT_COOKIE } from "@/lib/auth/session";
@@ -160,7 +161,7 @@ export async function createCompanyAction(
     }
 
     const settings = await loadTrialSettings();
-    const endsAt = trialEndsAt(new Date(), settings.days || 30);
+    const endsAt = trialEndsAt(new Date(), settings.days || DEFAULT_TRIAL_DAYS);
     const slug = await uniqueSlug(parsed.data.companyName);
 
     const h = await headers();

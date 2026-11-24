@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { Reveal } from "./Reveal";
 
 /**
@@ -52,7 +53,7 @@ export function CtaBand() {
         </Reveal>
         <Reveal delay={100}>
           <p className="mx-auto mb-[34px] max-w-[48ch] text-[18px] leading-[1.55] text-[color:var(--m-on-navy-2)]">
-            Set up your company in minutes and try it with your own team — every feature, free for 30 days.
+            Set up your company in minutes and try it with your own team — every feature, free for {DEFAULT_TRIAL_DAYS} days.
           </p>
         </Reveal>
         <Reveal delay={200}>
@@ -63,7 +64,7 @@ export function CtaBand() {
             Start free trial
           </Link>
           <div className="mt-4 text-[13px] text-[color:var(--m-on-navy)]">
-            30 days free. No card, no call, no setup fee.
+            {DEFAULT_TRIAL_DAYS} days free. No card, no call, no setup fee.
           </div>
         </Reveal>
       </div>

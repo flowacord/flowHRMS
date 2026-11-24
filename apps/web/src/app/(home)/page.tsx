@@ -10,6 +10,7 @@ import { HeroShowcase } from "@/components/marketing/HeroShowcase";
 import { OperatingLoop } from "@/components/marketing/OperatingLoop";
 import { Pricing } from "@/components/marketing/Pricing";
 import { loadMarketingPlans } from "@/lib/billing/store";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { Reveal } from "@/components/marketing/Reveal";
 import { TrustStrip } from "@/components/marketing/TrustStrip";
 import { UseCases } from "@/components/marketing/UseCases";
@@ -92,7 +93,7 @@ export default async function LandingPage() {
             </Reveal>
             <Reveal delay={300}>
               <ul className="m-hero-ticks">
-                {["30 days free", "No credit card", "No setup fee"].map((t) => (
+                {[`${DEFAULT_TRIAL_DAYS} days free`, "No credit card", "No setup fee"].map((t) => (
                   <li key={t}>
                     <span className="m-tick" aria-hidden="true">
                       <Check strokeWidth={3} />

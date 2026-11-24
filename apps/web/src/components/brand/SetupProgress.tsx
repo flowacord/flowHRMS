@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, CircleCheck } from "lucide-react";
 import { FlowacordMark } from "@/components/brand/FlowacordMark";
 import { cn } from "@/lib/cn";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 
 /**
  * What someone sees while their company is being created.
@@ -54,7 +55,7 @@ export function SetupProgress({
     `Creating ${companyName.trim() || "your company"}`,
     "Setting up roles and permissions",
     "Switching on your modules",
-    "Preparing your 30-day trial",
+    `Preparing your ${DEFAULT_TRIAL_DAYS}-day trial`,
   ];
   // `current` is the step in progress; list.length means every step is done.
   const [current, setCurrent] = useState(0);

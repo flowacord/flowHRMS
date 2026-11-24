@@ -1,4 +1,5 @@
 import { isModuleBuilt, MODULES, type ModuleKey } from "@/lib/catalog";
+import { DEFAULT_TRIAL_DAYS } from "./trial-length";
 
 /**
  * What a new self-signup company gets, until Flowacord changes it in
@@ -24,7 +25,7 @@ export const STARTER_MODULES: readonly ModuleKey[] = [
 ];
 
 export const DEFAULT_TRIAL_SETTINGS: TrialSettings = {
-  days: 30,
+  days: DEFAULT_TRIAL_DAYS,
   modules: [...STARTER_MODULES],
 };
 

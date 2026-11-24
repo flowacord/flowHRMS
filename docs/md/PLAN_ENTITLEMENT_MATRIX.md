@@ -10,7 +10,7 @@ Tiering by module is **deferred**: the owner will decide modules tier by tier, p
 
 | | CORE | PRO | BUSINESS | New free trial |
 |---|---|---|---|---|
-| Price | ₹1,499/mo, 25 incl., +₹49 | ₹2,999/mo, 50 incl., +₹59 | ₹6,999/mo, 100 incl., +₹49 | Free, 30 days |
+| Price | ₹1,499/mo, 25 incl., +₹49 | ₹2,999/mo, 50 incl., +₹59 | ₹6,999/mo, 100 incl., +₹49 | Free, 7 days (new sign-ups from 24 Nov 2026; earlier companies keep their own end date) |
 | Annual | ₹14,990, +₹490/extra/yr | ₹29,990, +₹590/extra/yr | ₹69,990, +₹490/extra/yr | — |
 | Modules unlocked | Starter set | Starter set | Starter set | Starter set |
 

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createCompanyAction } from "@/lib/auth/workspace-actions";
 import { ConsentChecklist, allRequiredGranted } from "@/components/consent/ConsentChecklist";
 import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 
 interface OnboardingFormProps {
   userEmail: string;
@@ -255,7 +256,7 @@ export function OnboardingForm({ userEmail }: OnboardingFormProps) {
               )}
             </button>
             <p className="mt-2 text-center text-xs text-slate-500">
-              Starts with a 30-day Pro trial with all features enabled.
+              Starts with a {DEFAULT_TRIAL_DAYS}-day Pro trial with all features enabled.
             </p>
           </div>
         </form>
