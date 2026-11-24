@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { FlowHRMSLockup } from "@/components/brand/FlowHRMSWordmark";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { StartTrialForm } from "./StartTrialForm";
 
 export const metadata: Metadata = {
   title: "Start your free trial",
   description:
-    "Try FlowHRMS free for 30 days — attendance, leave, tasks and payroll inputs for your team. No card needed.",
+    `Try FlowHRMS free for ${DEFAULT_TRIAL_DAYS} days — attendance, leave, tasks and payroll inputs for your team. No card needed.`,
 };
 
 /**

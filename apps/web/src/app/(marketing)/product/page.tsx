@@ -8,6 +8,7 @@ import {
   ReceiptIndianRupee,
 } from "lucide-react";
 import { Card } from "@/components/ui/Card";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 
 export const metadata: Metadata = {
   title: "Product",
@@ -149,7 +150,7 @@ export default function ProductPage() {
           </h2>
           <p className="mt-3 max-w-[60ch] text-body-lg text-[color:var(--fh-color-brand-primary-subtle)]">
             Set up your company in minutes and try it with your own team —
-            free for 30 days, no card needed.
+            free for {DEFAULT_TRIAL_DAYS} days, no card needed.
           </p>
           <Link
             href="/start"

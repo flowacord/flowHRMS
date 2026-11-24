@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { provisionTenant } from "@/lib/platform/provision";
 import { loadTrialSettings } from "@/lib/platform/settings";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { slugify } from "@/lib/platform/slug";
 import { appSignUpSchema, fieldErrors } from "@flowhrms/validation";
 import { trialEndsAt } from "@/lib/signup/validate";
@@ -261,7 +262,8 @@ export async function POST(req: NextRequest) {
 
     // Provision new tenant atomically
     const settings = await loadTrialSettings();
-    const endsAt = trialEndsAt(new Date(), settings.days || 30);
+    const trialDays = settings.days || DEFAULT_TRIAL_DAYS;
+    const endsAt = trialEndsAt(new Date(), trialDays);
     const slug = await uniqueSlug(companyName);
 
     let provisionResult;
@@ -392,13 +394,13 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      message: `Welcome to FlowHRMS! 30-day Pro Trial activated for ${companyName}.`,
+      message: `Welcome to FlowHRMS! ${trialDays}-day Pro Trial activated for ${companyName}.`,
       tenant: {
         id: provisionResult.tenantId,
         name: companyName.trim(),
         code: provisionResult.slug.toUpperCase(),
         slug: provisionResult.slug,
-        trialDaysLeft: 30,
+        trialDaysLeft: trialDays,
         plan: "Pro Trial",
       },
       user: {

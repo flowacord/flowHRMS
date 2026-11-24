@@ -22,6 +22,7 @@ import { startTrialAction, type StartTrialResult } from "@/lib/signup/actions";
 import { checkSignupContactAction } from "@/lib/signup/contact-check";
 import { AcceptInviteForm } from "../invite/[token]/AcceptInviteForm";
 import { cn } from "@/lib/cn";
+import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 
 const STEPS = ["Company", "Address", "Your details", "Consent"] as const;
 
@@ -261,7 +262,7 @@ export function StartTrialForm() {
     <div className="mt-7">
       <h1 className="font-heading text-h1 text-text-primary">Start your free trial</h1>
       <p className="mt-1 text-body text-text-secondary">
-        30 days free, every feature your team needs. No card, no call.
+        {DEFAULT_TRIAL_DAYS} days free, every feature your team needs. No card, no call.
       </p>
 
       {/* Progress: text plus bar, never the bar alone. */}
