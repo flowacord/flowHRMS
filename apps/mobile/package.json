@@ -27,6 +27,7 @@
     "expo-status-bar": "~57.0.1",
     "expo-symbols": "~57.0.3",
     "expo-task-manager": "~57.0.21",
+    "expo-updates": "~57.0.29",
     "expo-web-browser": "~57.0.3",
     "lucide-react-native": "^1.48.0",
     "react": "19.2.3",
@@ -50,7 +51,11 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "build:apk": "eas build --platform android --profile preview"
+    "build:apk": "eas build --platform android --profile preview",
+    "build:ios": "eas build --platform ios --profile production",
+    "submit:ios": "eas submit --platform ios --profile production --latest",
+    "update:production": "node scripts/publish-update.mjs production",
+    "update:preview": "node scripts/publish-update.mjs preview"
   },
   "private": true
 }

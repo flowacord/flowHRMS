@@ -8,9 +8,19 @@ import { useColorScheme } from '@/components/useColorScheme';
 import type { DayRoute, LatLng } from '@/lib/route-api';
 import { clock } from '@/lib/route-api';
 
-/** Set at build time (app.config.ts) when the Android Maps key was given. */
+/**
+ * Google Maps on both phones, never Apple Maps. Set at build time
+ * (app.config.ts) when that platform's Google Maps key was given; without
+ * it the Google map can't be drawn (on an iPhone the Google Maps SDK isn't
+ * even in the build), so the screens show the timeline instead.
+ */
+const extra = Constants.expoConfig?.extra as { mapsConfigured?: boolean; iosMapsConfigured?: boolean } | undefined;
 export const MAPS_READY =
-  Platform.OS !== 'web' && Boolean((Constants.expoConfig?.extra as { mapsConfigured?: boolean } | undefined)?.mapsConfigured);
+  Platform.OS === 'android'
+    ? Boolean(extra?.mapsConfigured)
+    : Platform.OS === 'ios'
+      ? Boolean(extra?.iosMapsConfigured)
+      : false;
 
 const ll = ([latitude, longitude]: LatLng): MapLatLng => ({ latitude, longitude });
 

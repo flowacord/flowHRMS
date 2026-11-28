@@ -1,0 +1,6 @@
+{
+  "_read_me": "What the store builds of the current app version contain. Over-the-air updates use these instead of the build keys they can't see (app.config.ts, docs/md/mobile/OTA-UPDATES.md). Change one only together with a new store build AND a new app version.",
+  "androidMaps": false,
+  "androidPush": true,
+  "iosMaps": true
+}

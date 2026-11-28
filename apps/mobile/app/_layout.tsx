@@ -15,6 +15,7 @@ import { AuthProvider, useAuth } from '@/lib/auth-context';
 import '@/lib/route-tracker';
 import { RouteTrackingProvider } from '@/lib/route-context';
 import { appPathFor, forgetTappedNotification, registerForPush, useTappedNotification } from '@/lib/push';
+import { useBackgroundUpdates } from '@/lib/updates';
 
 export {
   // Catch any errors thrown by the Layout component.
@@ -64,6 +65,7 @@ export default function RootLayout() {
   const [loaded, error] = useFonts({
     SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
   });
+  useBackgroundUpdates();
 
   // Expo Router uses Error Boundaries to catch errors in the navigation tree.
   useEffect(() => {

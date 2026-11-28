@@ -6,7 +6,8 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "channel": "development"
     },
     "preview": {
       "distribution": "internal",
@@ -17,7 +18,8 @@
         "EXPO_PUBLIC_API_URL": "https://hrms.flowacord.com/api/v1",
         "EXPO_PUBLIC_SUPABASE_URL": "https://qmhvwnepdxrfreivevle.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_YUONSne9ATDolT1RZwwNxQ_l0PhoTMI"
-      }
+      },
+      "channel": "preview"
     },
     "production": {
       "autoIncrement": true,
@@ -28,10 +30,15 @@
         "EXPO_PUBLIC_API_URL": "https://hrms.flowacord.com/api/v1",
         "EXPO_PUBLIC_SUPABASE_URL": "https://qmhvwnepdxrfreivevle.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_YUONSne9ATDolT1RZwwNxQ_l0PhoTMI"
-      }
+      },
+      "channel": "production"
     }
   },
   "submit": {
-    "production": {}
+    "production": {
+      "ios": {
+        "ascAppId": "6840091857"
+      }
+    }
   }
 }

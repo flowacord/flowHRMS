@@ -30,6 +30,8 @@ const PUBLIC_PATHS = [
   "/privacy-policy",
   "/data-safety",
   "/delete-account",
+  // Linked from the App Store and Google Play listings as the support URL.
+  "/support",
   "/verify-email",
   // Razorpay's servers report payments here. No cookie; the request's
   // HMAC signature is the credential, checked by the route itself.
@@ -60,6 +62,8 @@ const MARKETING_PATHS = [
   "/privacy-policy",
   "/data-safety",
   "/delete-account",
+  // Linked from the App Store and Google Play listings as the support URL.
+  "/support",
   "/verify-email",
   "/api/razorpay",
   "/api/health",
