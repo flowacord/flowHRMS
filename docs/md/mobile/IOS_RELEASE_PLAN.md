@@ -1,5 +1,7 @@
 # FlowHRMS — iOS Release Plan
 
+> **Superseded (27 Nov 2026).** This plan was for the Capacitor shell, which was dropped. The iPhone app is the Expo app in `apps/mobile`; follow [`IOS-APP-STORE.md`](IOS-APP-STORE.md) and [`OTA-UPDATES.md`](OTA-UPDATES.md).
+
 Future steps, documented in order. **Nothing here has been executed.** Same remote-loaded shell as Android.
 
 ## 0. Hard prerequisites
