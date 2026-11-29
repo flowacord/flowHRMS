@@ -58,15 +58,17 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
             {children}
           </span>
         </button>
-        {/* Tooltip: appears on hover AND keyboard focus, matching aria-label. */}
+        {/* Tooltip: appears on hover AND keyboard focus, matching aria-label.
+            Not rendered (display: none) until then: an invisible tooltip still
+            counts towards its container's width, and at the right edge of a
+            table it gave the whole table a sideways scrollbar. */}
         <span
           role="presentation"
           className={cn(
             "pointer-events-none absolute -top-9 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap",
             "max-w-[60vw] overflow-hidden text-ellipsis",
             "rounded-md bg-surface-inverse px-2 py-1 text-caption text-text-inverse shadow-elevation-3",
-            "opacity-0 transition-opacity duration-[var(--fh-motion-duration-fast)]",
-            "group-hover/icon-button:opacity-100 group-focus-within/icon-button:opacity-100",
+            "hidden group-hover/icon-button:block group-focus-within/icon-button:block",
           )}
         >
           {label}

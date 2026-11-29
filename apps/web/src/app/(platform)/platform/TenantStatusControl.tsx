@@ -26,7 +26,10 @@ export function TenantStatusControl({
   name,
   status,
   people,
+  size = "sm",
 }: {
+  /** "xs" in the compact companies table. */
+  size?: "xs" | "sm";
   tenantId: string;
   name: string;
   status: "ACTIVE" | "SUSPENDED" | "ARCHIVED";
@@ -47,7 +50,7 @@ export function TenantStatusControl({
   if (suspending) {
     return (
       <>
-        <Button size="sm" variant="dangerSubtle" onClick={() => setOpen(true)}>
+        <Button size={size} variant="dangerSubtle" onClick={() => setOpen(true)}>
           Suspend
         </Button>
         <LockoutCodeModal
@@ -89,7 +92,7 @@ export function TenantStatusControl({
 
   return (
     <>
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+      <Button size={size} variant="outline" onClick={() => setOpen(true)}>
         Restore
       </Button>
 
