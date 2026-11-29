@@ -7,6 +7,7 @@ import { getDb } from "@/lib/db";
 import { applyPlanToTenant } from "./activate";
 import { PLATFORM_APPROVAL_EMAIL } from "@/lib/platform/lockout-policy";
 import { planModuleProblems } from "./plan-modules";
+import { planPriceProblems } from "./plan-checks";
 import { pausesSooner } from "./pricing";
 import { saveSeller, type PlanFeature } from "./store";
 import { sellerGaps } from "./seller";
@@ -100,8 +101,23 @@ export async function savePlanAction(input: z.input<typeof planSchema>): Promise
   if (d.extraEmployeeAnnual > d.extraEmployeeMonthly * 12) {
     return { ok: false, error: "The yearly price per extra employee should not be more than twelve monthly ones." };
   }
+  const priceProblems = planPriceProblems(d);
+  if (priceProblems.length) return { ok: false, error: `${priceProblems.join(". ")}.` };
 
   const db = getDb();
+  // Plans on sale are shown in this order on the website: no two share a place.
+  if (d.active) {
+    const clash = await db.billingPlan.findFirst({
+      where: { active: true, sortOrder: d.sortOrder, ...(d.id ? { id: { not: d.id } } : {}) },
+      select: { name: true },
+    });
+    if (clash) {
+      return {
+        ok: false,
+        error: `${clash.name} is already number ${d.sortOrder} on the website. Give this plan a different order.`,
+      };
+    }
+  }
   const data = {
     name: d.name,
     target: d.target,
