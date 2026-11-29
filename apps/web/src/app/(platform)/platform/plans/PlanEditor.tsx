@@ -10,6 +10,15 @@ import { Switch } from "@/components/ui/Switch";
 import { useToast } from "@/components/ui/Toast";
 import { applyPlanToCompaniesAction, savePlanAction } from "@/lib/billing/platform-actions";
 import { monthsFree } from "@/lib/billing/pricing";
+import { Alert } from "@/components/ui/Alert";
+import {
+  planPriceProblems,
+  planPriceWarnings,
+  priceAt,
+  PRICE_CHECK_SIZES,
+} from "@/lib/billing/plan-checks";
+
+const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
 type NumberField =
   | "priceMonthly"
@@ -72,12 +81,33 @@ export function PlanEditor({
   });
   const set = <K extends keyof typeof draft>(k: K, v: (typeof draft)[K]) => setDraft((d) => ({ ...d, [k]: v }));
 
-  const free = monthsFree({ priceMonthly: Number(draft.priceMonthly), priceAnnual: Number(draft.priceAnnual) });
-  const extraFree = monthsFree({
-    priceMonthly: Number(draft.extraEmployeeMonthly),
-    priceAnnual: Number(draft.extraEmployeeAnnual),
-  });
+  // "Months free" only makes sense for a yearly price of at least one month.
+  const freeMonths = (monthly: number, annual: number) =>
+    annual >= monthly ? monthsFree({ priceMonthly: monthly, priceAnnual: annual }) : 0;
+  const free = freeMonths(Number(draft.priceMonthly), Number(draft.priceAnnual));
+  const extraFree = freeMonths(Number(draft.extraEmployeeMonthly), Number(draft.extraEmployeeAnnual));
   const digits = (k: NumberField) => (e: { target: { value: string } }) => set(k, e.target.value.replace(/\D/g, ""));
+
+  // The same checks the server makes, shown while typing (lib/billing/plan-checks.ts).
+  const prices = {
+    priceMonthly: Number(draft.priceMonthly || 0),
+    priceAnnual: Number(draft.priceAnnual || 0),
+    includedEmployees: Number(draft.includedEmployees || 0),
+    extraEmployeeMonthly: Number(draft.extraEmployeeMonthly || 0),
+    extraEmployeeAnnual: Number(draft.extraEmployeeAnnual || 0),
+  };
+  const rules = { ...prices, name: draft.name, active: draft.active, flagship: draft.flagship };
+  const problems = planPriceProblems(rules);
+  const warnings = planPriceWarnings(rules);
+  const priced = prices.priceMonthly > 0 && prices.priceAnnual > 0;
+  const yearlyHelper = (annual: number, free: number, lead: string) =>
+    [
+      lead,
+      annual > 0 ? `${rupees(Math.round(annual / 12))} a month` : null,
+      free ? `${free} ${free === 1 ? "month" : "months"} free` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
   function save() {
     startTransition(async () => {
@@ -149,7 +179,7 @@ export function PlanEditor({
             />
             <Input
               label="Base price, yearly"
-              helper={free ? `Paid at once — ${free} ${free === 1 ? "month" : "months"} free` : "Paid at once for the year"}
+              helper={yearlyHelper(prices.priceAnnual, free, "Paid at once for the year")}
               prefix="₹"
               suffix="/ year"
               inputMode="numeric"
@@ -175,7 +205,7 @@ export function PlanEditor({
             />
             <Input
               label="Each extra employee, yearly"
-              helper={extraFree ? `${extraFree} ${extraFree === 1 ? "month" : "months"} free` : undefined}
+              helper={yearlyHelper(prices.extraEmployeeAnnual, extraFree, "For the year")}
               prefix="₹"
               suffix="/ year"
               inputMode="numeric"
@@ -183,6 +213,40 @@ export function PlanEditor({
               onChange={digits("extraEmployeeAnnual")}
             />
           </div>
+          {priced && (
+            <div>
+              <p className="text-label text-text-primary">What a company pays, before GST</p>
+              <div className="mt-1 overflow-x-auto rounded-surface-card border border-border-default">
+                <table className="w-full text-secondary">
+                  <caption className="sr-only">Price at different company sizes</caption>
+                  <thead>
+                    <tr className="bg-surface-sunken text-text-tertiary">
+                      <th scope="col" className="px-2 py-1 text-left font-normal">Employees</th>
+                      {PRICE_CHECK_SIZES.map((n) => (
+                        <th key={n} scope="col" className="px-2 py-1 text-right font-normal tabular-nums">
+                          {n}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(["MONTHLY", "ANNUAL"] as const).map((cycle) => (
+                      <tr key={cycle} className="border-t border-border-subtle">
+                        <th scope="row" className="px-2 py-1 text-left font-normal text-text-secondary">
+                          {cycle === "MONTHLY" ? "Per month" : "Per year"}
+                        </th>
+                        {PRICE_CHECK_SIZES.map((n) => (
+                          <td key={n} className="px-2 py-1 text-right tabular-nums text-text-primary">
+                            {rupees(priceAt(prices, n, cycle))}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           <TextArea
             label="Bullet points on the website"
             helper="One per line. Start a line with * to make it bold."
@@ -198,8 +262,20 @@ export function PlanEditor({
               onChange={(e) => set("sortOrder", e.target.value.replace(/\D/g, ""))}
             />
           </div>
-          <Switch label="Highlighted as “Most popular”" checked={draft.flagship} onChange={(v) => set("flagship", v)} />
-          <Switch label="Offered to buyers" checked={draft.active} onChange={(v) => set("active", v)} />
+          <Switch
+            label="Offered to buyers"
+            checked={draft.active}
+            // A hidden plan can't be the highlighted one on the website.
+            onChange={(v) => setDraft((d) => ({ ...d, active: v, flagship: v ? d.flagship : false }))}
+          />
+          <Switch
+            label="Highlighted as “Most popular”"
+            description="One plan at most: highlighting this one removes it from the others."
+            checked={draft.flagship}
+            disabled={!draft.active}
+            disabledReason={!draft.active ? "Only a plan offered to buyers can be highlighted." : undefined}
+            onChange={(v) => set("flagship", v)}
+          />
         </div>
 
         <fieldset>
@@ -238,8 +314,36 @@ export function PlanEditor({
         </fieldset>
       </div>
 
+      {(problems.length > 0 || warnings.length > 0) && (
+        <div className="mt-4 flex flex-col gap-2">
+          {problems.length > 0 && (
+            <Alert variant="error" title="Fix before saving">
+              <ul className="list-disc pl-5">
+                {problems.map((p) => (
+                  <li key={p}>{p}.</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          {warnings.length > 0 && (
+            <Alert variant="warning" title="Check this">
+              <ul className="list-disc pl-5">
+                {warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+        </div>
+      )}
+
       <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-4">
-        <Button loading={pending} onClick={save}>
+        <Button
+          loading={pending}
+          disabled={problems.length > 0}
+          disabledReason={problems.length > 0 ? "Fix the problems above first." : undefined}
+          onClick={save}
+        >
           {plan ? "Save plan" : "Create plan"}
         </Button>
         {plan && companies > 0 && (
