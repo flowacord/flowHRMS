@@ -19,6 +19,8 @@ import {
   resolveBranchFilter,
 } from "@/lib/branches/scope";
 import { EmployeeSearch } from "./EmployeeSearch";
+import { ExpiredInvites } from "./ExpiredInvites";
+import { expiredInvites } from "@/lib/invites/expired";
 
 export const metadata: Metadata = { title: "Employees" };
 
@@ -121,6 +123,13 @@ export default async function AdminEmployeesPage({
 
   const filtered = query.length >= 2 || branchFilter || showInactive;
 
+  // Everyone whose invitation expired, whatever the filters: the banner
+  // offers to send them all a fresh one (held invitations send themselves).
+  const expiredCount =
+    session.permissions.has("employees.manage") && !held && !devFixtureOffline()
+      ? (await expiredInvites(getDb(), session.tenant.id, visible, now)).length
+      : 0;
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -145,6 +154,8 @@ export default async function AdminEmployeesPage({
           )}
         </div>
       </div>
+
+      {expiredCount > 0 && <ExpiredInvites count={expiredCount} />}
 
       <EmployeeSearch
         initialQuery={query}

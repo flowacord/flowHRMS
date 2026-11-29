@@ -12,6 +12,10 @@ import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/valida
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
 import { deliverInvite, type InviteDelivery } from "./deliver";
+import { BULK_RESEND_LIMIT, expiredInvites } from "./expired";
+import { whatsappInviteUrl } from "./whatsapp";
+import { visibleIds } from "@/lib/authz/scope";
+import { loadRecordScope } from "@/lib/authz/record-scope";
 import { statusChangeRefusal } from "@/lib/employees/guard";
 import { applyLeaving, endSessions, otherActiveOwners } from "@/lib/employees/leaving";
 import {
@@ -40,8 +44,8 @@ import {
  */
 
 export type ActionResult =
-  | { ok: true; message: string; detail?: string; inviteLink?: string }
-  | { ok: false; error: string; inviteLink?: string };
+  | { ok: true; message: string; detail?: string; inviteLink?: string; whatsappUrl?: string }
+  | { ok: false; error: string; inviteLink?: string; whatsappUrl?: string };
 
 // The invitation form's rules (name, Indian mobile, optional email, dates)
 // live in @flowhrms/validation (employees.ts): inviteEmployeeSchema.
@@ -369,9 +373,19 @@ export async function resendInviteAction(input: {
   revalidatePath("/admin/employees");
   revalidatePath(`/admin/employees/${membership.id}`);
 
+  const whatsappUrl = delivery.link
+    ? (whatsappInviteUrl({
+        phone: membership.user.phone,
+        employeeName: membership.user.displayName,
+        companyName: session.tenant.name,
+        link: delivery.link,
+      }) ?? undefined)
+    : undefined;
+
   return delivery.sent
     ? {
         ok: true,
+        whatsappUrl,
         message: "Invitation sent again.",
         detail: `To ${membership.user.email}. The previous link no longer works.`,
         inviteLink: delivery.link ?? undefined,
@@ -380,7 +394,105 @@ export async function resendInviteAction(input: {
         ok: false,
         error: delivery.reason ?? "The email didn't go through.",
         inviteLink: delivery.link ?? undefined,
+        whatsappUrl,
       };
+}
+
+// ------------------------------------------------- resend every expired
+
+export interface BulkResendRow {
+  membershipId: string;
+  name: string;
+  email: string | null;
+  sent: boolean;
+  /** Why it wasn't emailed (no address, sent too often, mail failed). */
+  reason?: string;
+  /** The fresh link, to copy or share; present even when the email failed. */
+  link?: string;
+  /** Opens WhatsApp with the invitation typed out, when the mobile allows. */
+  whatsappUrl?: string;
+}
+
+export type BulkResendResult =
+  | { ok: true; results: BulkResendRow[]; remaining: number }
+  | { ok: false; error: string };
+
+/**
+ * "Send them all again": a fresh invitation for everyone whose link expired,
+ * by the same rules as each person's own Send again button (five resends at
+ * most, two minutes apart, an activity record each). One press sends up to
+ * BULK_RESEND_LIMIT; the result says how many are left.
+ */
+export async function resendExpiredInvitesAction(): Promise<BulkResendResult> {
+  const { session, decision } = await checkAccess({
+    module: "EMPLOYEES",
+    permission: "employees.manage",
+  });
+  if (!decision.allowed) {
+    return { ok: false, error: decision.message ?? "You don't have access to this." };
+  }
+
+  const db = getDb();
+  const tenant = await db.tenant.findUnique({
+    where: { id: session.tenant.id },
+    select: { selfSignup: true, ownerEmailVerifiedAt: true },
+  });
+  if (tenant && invitationsHeld(tenant)) return { ok: false, error: INVITE_HELD_REASON };
+
+  const visible = visibleIds(await loadRecordScope(session), session.membership.id);
+  const everyone = await expiredInvites(db, session.tenant.id, visible);
+  if (everyone.length === 0) return { ok: false, error: "No invitation has expired. Nothing to send." };
+  const batch = everyone.slice(0, BULK_RESEND_LIMIT);
+
+  const results: BulkResendRow[] = [];
+  for (const person of batch) {
+    const row: BulkResendRow = { membershipId: person.membershipId, name: person.name, email: person.email, sent: false };
+    results.push(row);
+    if (!person.email) {
+      row.reason = "No email address. Add one on their profile.";
+      continue;
+    }
+    const gate = canResendInvite(
+      { status: "PENDING", resendCount: person.resendCount, lastResendAt: person.lastResendAt },
+      new Date(),
+    );
+    if (!gate.allowed) {
+      row.reason = gate.reason;
+      continue;
+    }
+    try {
+      const delivery = await issueInvite({
+        session,
+        membershipId: person.membershipId,
+        employeeName: person.name,
+        email: person.email,
+        isResend: true,
+      });
+      row.sent = delivery.sent;
+      if (!delivery.sent) row.reason = delivery.reason ?? "The email didn't go through.";
+      if (delivery.link) {
+        row.link = delivery.link;
+        row.whatsappUrl =
+          whatsappInviteUrl({
+            phone: person.phone,
+            employeeName: person.name,
+            companyName: session.tenant.name,
+            link: delivery.link,
+          }) ?? undefined;
+      }
+      await recordAuditEvent(session, {
+        action: "employee.invite_resent",
+        entityType: "membership",
+        entityId: person.membershipId,
+        metadata: { to: person.email, attempt: person.resendCount + 1, delivered: delivery.sent, bulk: true },
+      });
+    } catch {
+      row.reason = "Couldn't create a new invitation. Try this person from their own page.";
+    }
+  }
+
+  revalidatePath("/admin/employees");
+  return { ok: true, results, remaining: everyone.length - batch.length };
 }
 
 // -------------------------------------------------------------- revoke
