@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Copy, Mail, UserMinus, X } from "lucide-react";
+import { Check, Copy, Mail, MessageCircle, UserMinus, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Modal } from "@/components/ui/Modal";
@@ -58,6 +58,7 @@ export function InvitePanel({
   const toast = useToast();
   const [pending, startTransition] = useTransition();
   const [link, setLink] = useState<string | null>(null);
+  const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -76,9 +77,11 @@ export function InvitePanel({
         detail?: string;
         error?: string;
         inviteLink?: string;
+        whatsappUrl?: string;
       };
       if (result.inviteLink) {
         setLink(result.inviteLink);
+        setWhatsappUrl(result.whatsappUrl ?? null);
         setCopied(false);
       }
       if (!result.ok) {
@@ -153,19 +156,32 @@ export function InvitePanel({
           <p className="mt-2 break-all rounded-surface-card border border-border-default bg-surface-sunken px-4 py-3 font-mono text-mono text-text-secondary">
             {link}
           </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="mt-3"
-            leadingIcon={
-              copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />
-            }
-            onClick={() => {
-              void navigator.clipboard.writeText(link).then(() => setCopied(true));
-            }}
-          >
-            {copied ? "Copied" : "Copy link"}
-          </Button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              leadingIcon={
+                copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />
+              }
+              onClick={() => {
+                void navigator.clipboard.writeText(link).then(() => setCopied(true));
+              }}
+            >
+              {copied ? "Copied" : "Copy link"}
+            </Button>
+            {/* Opens WhatsApp with the invitation typed out; you press send. */}
+            {whatsappUrl && (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-9 items-center gap-2 rounded-button border-[1.5px] border-border-strong bg-surface-default px-3 text-label text-text-primary hover:bg-surface-sunken"
+              >
+                <MessageCircle className="size-4" aria-hidden="true" />
+                Send on WhatsApp
+              </a>
+            )}
+          </div>
         </div>
       )}
 
