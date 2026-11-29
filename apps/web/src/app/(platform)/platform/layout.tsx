@@ -12,6 +12,9 @@ import { FlowHRMSWordmark } from "@/components/brand/FlowHRMSWordmark";
  * here would say the opposite of the truth. This band says whose screen you
  * are on, permanently, so "which company am I looking at?" is never a
  * question you answer from memory.
+ *
+ * Full width (owner, 29 Nov 2026): these are mostly wide lists, read like a
+ * spreadsheet. Forms on these pages keep their own max widths.
  */
 export default async function PlatformLayout({
   children,
@@ -41,7 +44,7 @@ export default async function PlatformLayout({
         </div>
 
         <header className="border-b border-border-default bg-surface-default">
-          <div className="mx-auto flex max-w-[1200px] flex-wrap items-center gap-x-6 gap-y-2 px-5 py-3 lg:px-8">
+          <div className="flex w-full flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 lg:px-6">
             <FlowHRMSWordmark height={24} />
             <nav aria-label="Platform" className="flex flex-wrap gap-1">
               <Link
@@ -134,7 +137,7 @@ export default async function PlatformLayout({
 
         <main
           id="main"
-          className="mx-auto w-full max-w-[1200px] px-4 py-5 sm:px-5 lg:px-8"
+          className="w-full px-4 py-5 lg:px-6"
         >
           {children}
         </main>

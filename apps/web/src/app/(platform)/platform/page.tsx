@@ -10,6 +10,8 @@ import type { Status } from "@/lib/status";
 import { TenantStatusControl } from "./TenantStatusControl";
 import { DeleteCompanyControl } from "./DeleteCompanyControl";
 import { CompanyStatusFilter, type CompanyStatusFilterValue } from "./CompanyStatusFilter";
+import { CompanySearch } from "./CompanySearch";
+import type { Prisma } from "@/generated/prisma/client";
 import { accessState } from "@/lib/billing/pricing";
 
 export const metadata: Metadata = { title: "Companies" };
@@ -26,6 +28,13 @@ interface Row {
   /** Flowacord's own workspace: never deleted from this screen. */
   internal: boolean;
   ownerJoined: boolean | null;
+  /** When the trial or paid period ends; null for Internal. */
+  expires: string | null;
+  ownerName: string | null;
+  ownerEmail: string | null;
+  ownerPhone: string | null;
+  /** While searching: the person the search found, when it wasn't the company itself. */
+  matched: string | null;
 }
 
 /** `?status=` → the filter; anything unknown is the default, Active. */
@@ -61,28 +70,76 @@ function tenantStatus(key: Row["status"]): Status {
   return { key: "tenant-archived", label: "Archived", tone: "neutral" };
 }
 
+/**
+ * What a search looks in: the company's own details, and every person in it
+ * (not Flowacord's hidden support member). Typed digits also match mobiles
+ * however they were typed ("98765 43210", "+91 98765…", "098765…").
+ */
+function personWhere(q: string): Prisma.TenantMembershipWhereInput {
+  const text = { contains: q, mode: "insensitive" as const };
+  let digits = q.replace(/\D/g, "");
+  if (digits.length > 10 && digits.startsWith("91")) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  const person: Prisma.UserWhereInput[] = [{ displayName: text }, { email: text }];
+  if (digits.length >= 4) person.push({ phone: { contains: digits } });
+  return { status: { not: "SUPPORT" }, user: { OR: person } };
+}
+
+function searchWhere(q: string): Prisma.TenantWhereInput {
+  const text = { contains: q, mode: "insensitive" as const };
+  return {
+    OR: [
+      { name: text },
+      { slug: text },
+      { billingName: text },
+      { billingGstin: text },
+      { addressCity: text },
+      { memberships: { some: personWhere(q) } },
+    ],
+  };
+}
+
+/** A calendar date in India, e.g. "5 Dec 2026" (not en-GB's "Sept"). */
+function dateIn(date: Date | null): string | null {
+  if (!date) return null;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("day")} ${part("month")} ${part("year")}`;
+}
+
+/** +919876543210 → "+91 98765 43210"; anything else as stored. */
+function phoneText(phone: string | null): string | null {
+  if (!phone) return null;
+  const m = /^\+91(\d{5})(\d{5})$/.exec(phone);
+  return m ? `+91 ${m[1]} ${m[2]}` : phone;
+}
+
 function when(date: Date | null): string {
   if (!date) return "Never";
   const days = Math.floor((Date.now() - date.getTime()) / 86_400_000);
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
   if (days < 30) return `${days} days ago`;
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(date);
+  return dateIn(date)!;
 }
 
 export default async function PlatformCompaniesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ status?: string; q?: string }>;
 }) {
   await requirePlatformAdmin();
   const db = getDb();
-  const filter = statusFilter((await searchParams).status);
+  const params = await searchParams;
+  const filter = statusFilter(params.status);
+  // Searching looks across every status: a company you're hunting for may be suspended.
+  const q = (params.q ?? "").trim().slice(0, 100);
+  const searching = q.length >= 2;
 
   const byStatus = await db.tenant.groupBy({ by: ["status"], _count: { _all: true } });
   const countOf = (s: Row["status"]) => byStatus.find((g) => g.status === s)?._count._all ?? 0;
@@ -93,7 +150,13 @@ export default async function PlatformCompaniesPage({
   };
 
   const tenants = await db.tenant.findMany({
-    where: filter === "active" ? { status: "ACTIVE" } : filter === "suspended" ? { status: "SUSPENDED" } : {},
+    where: searching
+      ? searchWhere(q)
+      : filter === "active"
+        ? { status: "ACTIVE" }
+        : filter === "suspended"
+          ? { status: "SUSPENDED" }
+          : {},
     orderBy: { createdAt: "desc" },
     include: {
       // Not the hidden Flowacord support member (lib/auth/support.ts).
@@ -110,11 +173,37 @@ export default async function PlatformCompaniesPage({
         where: { role: { key: "OWNER" }, status: { not: "SUPPORT" } },
         orderBy: { createdAt: "asc" },
         take: 1,
-        select: { status: true },
+        select: { status: true, user: { select: { displayName: true, email: true, phone: true } } },
       },
     },
   });
   const now = new Date();
+
+  // While searching: for companies found through a person rather than their
+  // own details, who that person is.
+  const matchedBy = new Map<string, string>();
+  if (searching && tenants.length > 0) {
+    const lower = q.toLowerCase();
+    const viaPerson = tenants.filter(
+      (t) =>
+        ![t.name, t.slug, t.billingName, t.billingGstin, t.addressCity].some((v) =>
+          v?.toLowerCase().includes(lower),
+        ),
+    );
+    if (viaPerson.length > 0) {
+      const found = await db.tenantMembership.findMany({
+        where: { tenantId: { in: viaPerson.map((t) => t.id) }, ...personWhere(q) },
+        orderBy: { createdAt: "asc" },
+        select: { tenantId: true, user: { select: { displayName: true, email: true } } },
+      });
+      // The owner already has their own columns; name anyone else who matched.
+      const ownerEmail = new Map(tenants.map((t) => [t.id, t.memberships[0]?.user.email ?? null]));
+      for (const m of found) {
+        if (matchedBy.has(m.tenantId) || m.user.email === ownerEmail.get(m.tenantId)) continue;
+        matchedBy.set(m.tenantId, `${m.user.displayName} · ${m.user.email}`);
+      }
+    }
+  }
 
   const rows: Row[] = tenants.map((t) => ({
     id: t.id,
@@ -127,10 +216,18 @@ export default async function PlatformCompaniesPage({
     plan: planStatus(t, now),
     internal: t.plan === "INTERNAL",
     ownerJoined: t.memberships[0] ? t.memberships[0].status === "ACTIVE" : null,
+    expires: dateIn(t.plan === "TRIAL" ? t.trialEndsAt : t.plan === "PAID" ? t.paidUntil : null),
+    ownerName: t.memberships[0]?.user.displayName ?? null,
+    ownerEmail: t.memberships[0]?.user.email ?? null,
+    ownerPhone: phoneText(t.memberships[0]?.user.phone ?? null),
+    matched: matchedBy.get(t.id) ?? null,
   }));
 
-  const showing =
-    filter === "all" ? null : `Showing ${rows.length} ${filter}.`;
+  const showing = searching
+    ? `${rows.length} ${rows.length === 1 ? "match" : "matches"} for “${q}”, across every status.`
+    : filter === "all"
+      ? null
+      : `Showing ${rows.length} ${filter}.`;
 
   return (
     <>
@@ -141,7 +238,8 @@ export default async function PlatformCompaniesPage({
             {counts.all} on the platform.{showing && ` ${showing}`}
           </p>
         </div>
-        <div className="flex flex-wrap items-end gap-3">
+        <div className="flex flex-wrap items-start gap-3">
+          <CompanySearch initialQuery={searching ? q : ""} />
           <CompanyStatusFilter selected={filter} counts={counts} />
           <Link
             href="/platform/new"
@@ -159,7 +257,12 @@ export default async function PlatformCompaniesPage({
           rowKey={(row) => row.id}
           empty={
             <Card>
-              {counts.all === 0 ? (
+              {searching ? (
+                <EmptyState
+                  title={`No company matches “${q}”.`}
+                  body="Search looks at company names, slugs, cities, billing names and GSTINs, and at the name, email and mobile of everyone in each company."
+                />
+              ) : counts.all === 0 ? (
                 <EmptyState
                   title="No companies yet."
                   body="Add the first one — you'll get a link to send its owner."
@@ -172,33 +275,69 @@ export default async function PlatformCompaniesPage({
               )}
             </Card>
           }
+          dense
           columns={[
             {
               key: "name",
               header: "Company",
               rowHeader: true,
               render: (row) => (
-                <span className="block">
-                  <Link
-                    href={`/platform/companies/${row.id}`}
-                    className="block font-semibold text-brand-primary underline-offset-2 hover:underline"
-                  >
-                    {row.name}
-                  </Link>
-                  <span className="block font-mono text-mono text-text-tertiary">
-                    {row.slug}
-                  </span>
-                </span>
+                <Link
+                  href={`/platform/companies/${row.id}`}
+                  title={`${row.name} · ${row.slug}`}
+                  className="block max-w-[13rem] truncate font-semibold text-brand-primary underline-offset-2 hover:underline"
+                >
+                  {row.name}
+                </Link>
               ),
             },
+            ...(matchedBy.size > 0
+              ? [
+                  {
+                    key: "matched",
+                    header: "Found via",
+                    render: (row: Row) =>
+                      row.matched ? (
+                        <span title={row.matched} className="block max-w-[16rem] truncate text-text-secondary">
+                          {row.matched}
+                        </span>
+                      ) : (
+                        "—"
+                      ),
+                  },
+                ]
+              : []),
             {
               key: "plan",
               header: "Plan",
               render: (row) => <StatusChip status={row.plan} size="sm" />,
             },
+            { key: "expires", header: "Expires", render: (row) => row.expires ?? "—" },
+            { key: "ownerName", header: "Owner", render: (row) => row.ownerName ?? "—" },
+            {
+              key: "ownerEmail",
+              header: "Email",
+              render: (row) =>
+                row.ownerEmail ? (
+                  <a
+                    href={`mailto:${row.ownerEmail}`}
+                    title={row.ownerEmail}
+                    className="block max-w-[14rem] truncate underline-offset-2 hover:underline"
+                  >
+                    {row.ownerEmail}
+                  </a>
+                ) : (
+                  "—"
+                ),
+            },
+            {
+              key: "ownerPhone",
+              header: "Mobile",
+              render: (row) => <span className="tabular-nums">{row.ownerPhone ?? "—"}</span>,
+            },
             {
               key: "owner",
-              header: "Owner joined",
+              header: "Joined",
               render: (row) =>
                 row.ownerJoined === null ? "—" : row.ownerJoined ? "Yes" : "Not yet",
             },
@@ -213,7 +352,7 @@ export default async function PlatformCompaniesPage({
             {
               key: "action",
               header: "",
-              render: (row) => <RowActions row={row} />,
+              render: (row) => <RowActions row={row} compact />,
             },
           ]}
           renderMobileCard={(row) => (
@@ -234,6 +373,22 @@ export default async function PlatformCompaniesPage({
                 </div>
               </div>
               <dl className="flex flex-col gap-1 text-secondary text-text-secondary">
+                <div className="flex justify-between gap-3">
+                  <dt>Expires</dt>
+                  <dd className="text-text-primary">{row.expires ?? "—"}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>Owner</dt>
+                  <dd className="min-w-0 truncate text-text-primary">{row.ownerName ?? "—"}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>Email</dt>
+                  <dd className="min-w-0 truncate text-text-primary">{row.ownerEmail ?? "—"}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>Mobile</dt>
+                  <dd className="text-text-primary">{row.ownerPhone ?? "—"}</dd>
+                </div>
                 <div className="flex justify-between gap-3">
                   <dt>People</dt>
                   <dd className="text-text-primary">{row.people}</dd>
@@ -257,10 +412,16 @@ export default async function PlatformCompaniesPage({
 }
 
 /** Suspend or restore, and delete — never for Flowacord's own workspace. */
-function RowActions({ row }: { row: Row }) {
+function RowActions({ row, compact = false }: { row: Row; compact?: boolean }) {
   return (
     <div className="flex items-center justify-end gap-1.5">
-      <TenantStatusControl tenantId={row.id} name={row.name} status={row.status} people={row.people} />
+      <TenantStatusControl
+        tenantId={row.id}
+        name={row.name}
+        status={row.status}
+        people={row.people}
+        size={compact ? "xs" : "sm"}
+      />
       {!row.internal && (
         <DeleteCompanyControl tenantId={row.id} name={row.name} slug={row.slug} people={row.people} />
       )}

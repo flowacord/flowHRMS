@@ -20,7 +20,7 @@ export type ButtonVariant =
   | "dangerSubtle"
   | "warmSuccess";
 
-export type ButtonSize = "sm" | "md" | "lg" | "xl";
+export type ButtonSize = "xs" | "sm" | "md" | "lg" | "xl";
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
@@ -40,6 +40,8 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
+  // Compact spreadsheet-style tables on desktop only (Table `dense`).
+  xs: "h-8 px-2.5 text-label rounded-button",
   sm: "h-9 px-3 text-label rounded-button",
   md: "h-11 px-5 text-label rounded-button",
   lg: "h-12 px-6 text-body font-semibold rounded-button",

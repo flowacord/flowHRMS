@@ -33,6 +33,12 @@ export interface TableProps<Row> {
   empty?: ReactNode;
   footer?: ReactNode;
   className?: string;
+  /**
+   * Compact, spreadsheet-like rows: tighter padding, smaller text, and every
+   * cell on one line (the table scrolls sideways if it must). For operator
+   * lists with many columns; md and up only, the mobile cards are unchanged.
+   */
+  dense?: boolean;
 }
 
 export function Table<Row>({
@@ -44,7 +50,10 @@ export function Table<Row>({
   empty,
   footer,
   className,
+  dense = false,
 }: TableProps<Row>) {
+  const cellPad = dense ? "px-2 py-1" : "px-4 py-2.5";
+  const cellText = dense ? "whitespace-nowrap text-secondary" : "text-body";
   if (rows.length === 0 && empty) {
     return <div className={className}>{empty}</div>;
   }
@@ -70,7 +79,9 @@ export function Table<Row>({
                     key={col.key}
                     scope="col"
                     className={cn(
-                      "micro-label px-4 py-2.5 text-text-tertiary",
+                      "micro-label text-text-tertiary",
+                      cellPad,
+                      dense && "whitespace-nowrap",
                       col.align === "right" || col.numeric
                         ? "text-right"
                         : "text-left",
@@ -85,14 +96,17 @@ export function Table<Row>({
               {rows.map((row) => (
                 <tr
                   key={rowKey(row)}
-                  className="h-13 border-t border-border-subtle transition-colors duration-[var(--fh-motion-duration-fast)] hover:bg-surface-sunken"
+                  className={cn(
+                    "border-t border-border-subtle transition-colors duration-[var(--fh-motion-duration-fast)] hover:bg-surface-sunken",
+                    dense ? "h-9" : "h-13",
+                  )}
                 >
                   {columns.map((col) =>
                     col.rowHeader ? (
                       <th
                         key={col.key}
                         scope="row"
-                        className="px-4 py-2.5 text-left text-body font-semibold text-text-primary"
+                        className={cn("text-left font-semibold text-text-primary", cellPad, cellText)}
                       >
                         {col.render(row)}
                       </th>
@@ -100,7 +114,9 @@ export function Table<Row>({
                       <td
                         key={col.key}
                         className={cn(
-                          "px-4 py-2.5 text-body text-text-primary",
+                          "text-text-primary",
+                          cellPad,
+                          cellText,
                           col.numeric &&
                             "text-right font-mono text-data tabular-nums",
                           col.align === "right" && "text-right",
