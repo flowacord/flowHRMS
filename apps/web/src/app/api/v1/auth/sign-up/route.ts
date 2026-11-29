@@ -6,6 +6,7 @@ import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { slugify } from "@/lib/platform/slug";
 import { appSignUpSchema, fieldErrors } from "@flowhrms/validation";
 import { trialEndsAt } from "@/lib/signup/validate";
+import { checkAnotherCompany } from "@/lib/signup/trial-eligibility";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { createClient } from "@supabase/supabase-js";
 import type { AuthError, UserResponse } from "@supabase/supabase-js";
@@ -101,8 +102,9 @@ export async function POST(req: NextRequest) {
     // Check if the caller has a valid, verified authentication token
     let authenticatedUser: { id: string; email: string | null } | null = null;
     try {
-      // Who is asking, whatever state their current company is in: an owner
-      // whose trial ended may still add a new company.
+      // Who is asking, whatever state their current company is in. Whether
+      // they may add another company is decided below (one free trial per
+      // person, lib/signup/trial-eligibility.ts).
       const auth = await resolveApiAuth(req, {
         requireTenant: false,
         allowPaused: true,
@@ -143,6 +145,12 @@ export async function POST(req: NextRequest) {
           },
           { status: 409 }
         );
+      }
+
+      // The same person adding a company: one free trial per person.
+      const refusal = await checkAnotherCompany(db, existingUser.id);
+      if (refusal) {
+        return NextResponse.json({ ok: false, code: refusal.code, error: refusal.message }, { status: 403 });
       }
     }
 

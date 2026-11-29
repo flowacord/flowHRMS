@@ -15,6 +15,7 @@ import type { AvailableWorkspace } from "@/lib/auth/types";
 import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
 import { choicesFor } from "@/lib/consent/chain";
 import { appendConsents, requestMeta } from "@/lib/consent/record";
+import { checkAnotherCompany } from "@/lib/signup/trial-eligibility";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -159,6 +160,10 @@ export async function createCompanyAction(
     if (!userEmail) {
       return { ok: false, error: "Your user account does not have an associated email address." };
     }
+
+    // One free trial per person (lib/signup/trial-eligibility.ts).
+    const refusal = await checkAnotherCompany(db, caller.dbUser.id);
+    if (refusal) return { ok: false, error: refusal.message };
 
     const settings = await loadTrialSettings();
     const endsAt = trialEndsAt(new Date(), settings.days || DEFAULT_TRIAL_DAYS);
