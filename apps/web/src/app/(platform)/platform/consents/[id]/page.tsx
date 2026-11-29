@@ -11,7 +11,7 @@ import {
   GENESIS_HASH,
   recordHash,
   sha256,
-  type PurposeChoice,
+  purposeChoices,
 } from "@/lib/consent/chain";
 import { PrintButton } from "./PrintButton";
 
@@ -61,7 +61,7 @@ export default async function ConsentCertificatePage({
   const linkOk = record.prevHash === expectedPrev;
   const hashOk = recordHash(record.prevHash, fieldsFromRow(record)) === record.recordHash;
   const noticeOk = sha256(record.notice.body) === record.noticeHash;
-  const purposes = record.purposes as unknown as PurposeChoice[];
+  const purposes = purposeChoices(record.purposes);
   const documents = record.documents as Record<string, { version: number; sha256: string }> | null;
 
   const checks = [

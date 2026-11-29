@@ -5,7 +5,7 @@ import { getDb } from "@/lib/db";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
-import { fieldsFromRow, verifyChain, type PurposeChoice } from "@/lib/consent/chain";
+import { fieldsFromRow, purposeChoices, verifyChain } from "@/lib/consent/chain";
 
 export const metadata: Metadata = { title: "Consent records" };
 
@@ -138,7 +138,7 @@ export default async function ConsentRecordsPage({
           <Card flush>
             <ul>
               {records.map((r) => {
-                const purposes = r.purposes as unknown as PurposeChoice[];
+                const purposes = purposeChoices(r.purposes);
                 return (
                   <li key={r.id} className="border-b border-border-subtle last:border-0">
                     <Link
