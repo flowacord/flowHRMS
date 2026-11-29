@@ -158,13 +158,22 @@ Functionality).
 | Location → Precise Location, Coarse Location | Yes | Check-in/out; field visits; consented route tracking |
 | User Content → Photos or Videos | Yes | Profile photo, task proof, field-visit photo |
 | User Content → Other User Content | Yes | Leave reasons, task notes, documents |
-| Identifiers → User ID, Device ID | Yes | Account id; push notification token |
+| Identifiers → User ID | Yes | Account id |
+| Identifiers → Device ID | Yes | Push notification token; Google Maps SDK. Purposes: App Functionality **and Analytics** |
 | Diagnostics → Other Diagnostic Data | Yes | Battery level and tracking status sent with route points |
-| Usage Data, Contacts, Browsing, Search, Purchases, Sensitive Info, Audio | No | — |
+| Other Data → Other Data Types | Yes | Department, designation, ID details on uploaded documents; Google Maps SDK. Purposes: App Functionality **and Analytics** |
+| Usage Data → Product Interaction | Yes, **not linked** | Google Maps SDK only. Purpose: Analytics |
+| Diagnostics → Crash Data | Yes, **not linked** | Google Maps SDK only. Purpose: Analytics |
+| Diagnostics → Performance Data | Yes, **not linked** | Google Maps SDK only. Purpose: Analytics |
+| Contacts, Browsing, Search, Purchases, Sensitive Info, Audio, Fitness | No | — |
 
-If the iOS Google Maps key is added later, add what the Google Maps SDK
-collects (Usage Data → Product Interaction; Diagnostics → Crash Data) before
-that build ships.
+The Google Maps rows come from the SDK's own privacy manifest
+(`GoogleMaps.bundle/PrivacyInfo.xcprivacy` in Google's
+`GoogleMapsResources.zip`, version 11.4.0, read 28 Nov 2026): Crash Data,
+Performance Data and Product Interaction not linked, Analytics; Device ID
+linked, Analytics and App Functionality; Other Data Types linked, Analytics;
+none used for tracking. Recheck it when react-native-maps or the Google
+Maps SDK is upgraded.
 
 ## Google Maps key for iPhone
 
