@@ -27,6 +27,35 @@ export interface PurposeChoice {
   granted: boolean;
 }
 
+/**
+ * A record's choices, whatever shape they were stored in, for showing and
+ * for deciding what someone agreed to. Never used for hashing: the hash
+ * covers the stored value exactly as written (fieldsFromRow).
+ *
+ * Nearly every record holds a list of choices. Two (#83 and #84, 11 Oct
+ * 2026, written by the mobile app's old company sign-up before the
+ * hardening of 26 Oct) hold `{ required: [keys], optional: [keys] }`: the
+ * purposes agreed, by key, with no labels. Those read here as granted,
+ * labelled by their key. Anything else reads as no choices rather than
+ * breaking the page that shows it.
+ */
+export function purposeChoices(raw: unknown): PurposeChoice[] {
+  if (Array.isArray(raw)) {
+    return raw.filter(
+      (p): p is PurposeChoice => typeof p === "object" && p !== null && typeof (p as PurposeChoice).key === "string",
+    );
+  }
+  if (typeof raw === "object" && raw !== null) {
+    const { required, optional } = raw as { required?: unknown; optional?: unknown };
+    const keys = (v: unknown) => (Array.isArray(v) ? v.filter((k): k is string => typeof k === "string") : []);
+    return [
+      ...keys(required).map((key) => ({ key, label: key, required: true, granted: true })),
+      ...keys(optional).map((key) => ({ key, label: key, required: false, granted: true })),
+    ];
+  }
+  return [];
+}
+
 /** The fields a record's hash covers — everything that is evidence. */
 export interface HashedConsentFields {
   noticeKey: string;
@@ -60,7 +89,11 @@ export function canonicalRecord(fields: HashedConsentFields): string {
     fields.tenantName,
     fields.subject,
     fields.action,
-    fields.purposes.map((p) => [p.key, p.label, p.required, p.granted]),
+    // A list is the only shape the chain writes. Any other stored value is
+    // hashed as it is, so it can only fail to match, never stop the check.
+    Array.isArray(fields.purposes)
+      ? fields.purposes.map((p) => [p.key, p.label, p.required, p.granted])
+      : (fields.purposes as unknown),
     fields.documents
       ? Object.keys(fields.documents)
           .sort()
@@ -175,7 +208,7 @@ export function consentStatus(
     state: "current",
     grantedAt: latest.createdAt,
     version: latest.noticeVersion,
-    choices: (latest.purposes as PurposeChoice[]) ?? [],
+    choices: purposeChoices(latest.purposes),
   };
 }
 
