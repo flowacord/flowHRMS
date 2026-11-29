@@ -122,15 +122,15 @@ describe("trial dates", () => {
 });
 
 describe("trial settings", () => {
-  it("falls back to 30 days and the default modules", () => {
+  it("falls back to 7 days (owner, 24 Nov 2026) and the default modules", () => {
     const s = normaliseTrialSettings(null);
-    expect(s.days).toBe(30);
+    expect(s.days).toBe(7);
     expect(s.modules).toContain("ATTENDANCE");
   });
 
   it("drops unknown modules, bounds the length, and always keeps notifications", () => {
     const s = normaliseTrialSettings({ days: 900, modules: ["ATTENDANCE", "NOT_A_MODULE"] });
-    expect(s.days).toBe(30);
+    expect(s.days).toBe(7);
     expect(s.modules).toEqual(["ATTENDANCE", "NOTIFICATIONS"]);
   });
 });

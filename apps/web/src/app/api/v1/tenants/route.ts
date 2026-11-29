@@ -8,6 +8,7 @@ import { slugify } from "@/lib/platform/slug";
 import { trialEndsAt } from "@/lib/signup/validate";
 import { requestMeta } from "@/lib/consent/record";
 import { appendOwnerConsents, ownerConsentChoicesFromBody } from "@/lib/consent/owner";
+import { checkAnotherCompany } from "@/lib/signup/trial-eligibility";
 
 export const dynamic = "force-dynamic";
 
@@ -113,6 +114,12 @@ export async function POST(req: NextRequest) {
         { ok: false, error: "Your account must have an associated email address to create a workspace." },
         { status: 400 }
       );
+    }
+
+    // One free trial per person (lib/signup/trial-eligibility.ts).
+    const refusal = await checkAnotherCompany(db, userId);
+    if (refusal) {
+      return NextResponse.json({ ok: false, code: refusal.code, error: refusal.message }, { status: 403 });
     }
 
     const body = await req.json().catch(() => ({}));
