@@ -155,7 +155,8 @@ export default async function AdminEmployeesPage({
         </div>
       </div>
 
-      {expiredCount > 0 && <ExpiredInvites count={expiredCount} />}
+      {/* Always there for managers (it hides itself at 0): see ExpiredInvites. */}
+      {session.permissions.has("employees.manage") && !held && <ExpiredInvites count={expiredCount} />}
 
       <EmployeeSearch
         initialQuery={query}
