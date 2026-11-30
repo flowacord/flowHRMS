@@ -4,10 +4,12 @@ import {
   companyCodeRefusal,
   couponDiscountRupees,
   couponInputSchema,
+  couponRecordFromInput,
   couponRefusal,
   describeCoupon,
   istDayEnd,
   istDayStart,
+  istYmd,
   normaliseCouponCode,
   type CouponRecord,
   type CouponTerms,
@@ -200,4 +202,52 @@ describe("couponInputSchema", () => {
     expect(
       couponInputSchema.safeParse({ ...base, validFrom: "2028-02-29", validUntil: "2028-03-01" }).success,
     ).toBe(true));
+});
+
+describe("couponRecordFromInput", () => {
+  const parse = (o: object) =>
+    couponInputSchema.parse({
+      code: " spring25 ",
+      description: "Spring offer",
+      kind: "PERCENT",
+      percent: "25",
+      amountRupees: "",
+      capRupees: "2000",
+      validFrom: "2026-12-01",
+      validUntil: "",
+      maxUses: "",
+      active: true,
+      ...o,
+    });
+  it("stores an upper-case code, IST day start, and null for blanks", () => {
+    const r = couponRecordFromInput(parse({}));
+    expect(r).toEqual({
+      code: "SPRING25",
+      description: "Spring offer",
+      kind: "PERCENT",
+      percent: 25,
+      amountRupees: null,
+      capRupees: 2000,
+      validFrom: istDayStart("2026-12-01"),
+      validUntil: null,
+      maxUses: null,
+      active: true,
+    });
+  });
+  it("ends the last day at the end of the Indian day", () => {
+    const r = couponRecordFromInput(parse({ validUntil: "2026-12-31", maxUses: "50" }));
+    expect(r.validUntil).toEqual(istDayEnd("2026-12-31"));
+    expect(r.maxUses).toBe(50);
+  });
+  it("maps a fixed coupon", () => {
+    const r = couponRecordFromInput(parse({ kind: "FIXED", percent: "", capRupees: "", amountRupees: "500" }));
+    expect([r.percent, r.amountRupees, r.capRupees]).toEqual([null, 500, null]);
+  });
+});
+
+describe("istYmd", () => {
+  it("gives the Indian calendar day, round-tripping the day boundaries", () => {
+    expect(istYmd(istDayStart("2026-12-01"))).toBe("2026-12-01");
+    expect(istYmd(istDayEnd("2026-12-31"))).toBe("2026-12-31");
+  });
 });

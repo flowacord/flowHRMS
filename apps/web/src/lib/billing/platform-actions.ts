@@ -11,6 +11,7 @@ import { planPriceProblems } from "./plan-checks";
 import { pausesSooner } from "./pricing";
 import { saveSeller, type PlanFeature } from "./store";
 import { sellerGaps } from "./seller";
+import { couponInputSchema, couponRecordFromInput } from "./coupons";
 
 /**
  * Flowacord's controls over what it sells: plan prices and modules, the
@@ -303,4 +304,85 @@ export async function setCompanyPlanAction(input: z.input<typeof manualSchema>):
     ok: true,
     message: `${tenant.name} is on ${plan.name}${paidUntil ? ` until ${d.until}` : " with no end date"}.`,
   };
+}
+
+const couponIdSchema = z.string().uuid();
+
+function couponAudit(c: ReturnType<typeof couponRecordFromInput>) {
+  return {
+    code: c.code,
+    description: c.description,
+    kind: c.kind,
+    percent: c.percent,
+    amountRupees: c.amountRupees,
+    capRupees: c.capRupees,
+    validFrom: c.validFrom.toISOString(),
+    validUntil: c.validUntil?.toISOString() ?? null,
+    maxUses: c.maxUses,
+    active: c.active,
+  };
+}
+
+/**
+ * Create a coupon code, or change one (`id` given). The code is fixed once
+ * created: on an edit any code in the input is ignored. Switching a code off
+ * is a change like any other and is audited with before and after.
+ */
+export async function saveCouponAction(
+  input: z.input<typeof couponInputSchema> & { id?: string },
+): Promise<{ ok: true; message: string; id: string } | { ok: false; error: string }> {
+  const session = await requirePlatformAdmin();
+  const db = getDb();
+  const idParsed = input.id === undefined ? null : couponIdSchema.safeParse(input.id);
+  if (idParsed && !idParsed.success) return { ok: false, error: "That coupon no longer exists." };
+  const id = idParsed?.data;
+
+  const existing = id ? await db.coupon.findUnique({ where: { id } }) : null;
+  if (id && !existing) return { ok: false, error: "That coupon no longer exists." };
+
+  // Editing: the stored code stands, whatever the form sent.
+  const parsed = couponInputSchema.safeParse(existing ? { ...input, code: existing.code } : input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the coupon details." };
+  const data = couponRecordFromInput(parsed.data);
+
+  if (existing) {
+    const { code: _fixed, ...changes } = data;
+    void _fixed;
+    const saved = await db.coupon.update({ where: { id: existing.id }, data: { ...changes, updatedById: session.user.id } });
+    await auditPlatform({
+      actorUserId: session.user.id,
+      action: "billing.coupon_changed",
+      entityType: "coupon",
+      entityId: saved.id,
+      before: couponAudit(existing),
+      after: couponAudit(data),
+    });
+    revalidatePath("/platform/coupons");
+    return { ok: true, message: `${saved.code} saved.`, id: saved.id };
+  }
+
+  if (await db.coupon.findUnique({ where: { code: data.code } })) {
+    return { ok: false, error: `A coupon with the code ${data.code} already exists.` };
+  }
+  let created;
+  try {
+    created = await db.coupon.create({
+      data: { ...data, createdById: session.user.id, updatedById: session.user.id },
+    });
+  } catch (e) {
+    // Two admins saving the same code at once: the unique index decides.
+    if ((e as { code?: string }).code === "P2002") {
+      return { ok: false, error: `A coupon with the code ${data.code} already exists.` };
+    }
+    throw e;
+  }
+  await auditPlatform({
+    actorUserId: session.user.id,
+    action: "billing.coupon_created",
+    entityType: "coupon",
+    entityId: created.id,
+    after: couponAudit(data),
+  });
+  revalidatePath("/platform/coupons");
+  return { ok: true, message: `${created.code} created.`, id: created.id };
 }

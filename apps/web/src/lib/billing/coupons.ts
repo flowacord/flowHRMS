@@ -58,6 +58,14 @@ export function istDayEnd(ymd: string): Date {
   return new Date(`${ymd}T23:59:59.999+05:30`);
 }
 
+/** "2026-12-01": the calendar day of `d` in Indian time, for a date input. */
+export function istYmd(d: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
+
+/** "1 Dec 2026" in Indian time, for the platform screens. */
+export const couponDate = (d: Date): string => dateIn(d);
+
 /** The words to show when a code can't be used, or null when it can. */
 export function couponRefusal(
   c: CouponRecord | null,
@@ -179,3 +187,19 @@ export const couponInputSchema = z
       bad("validUntil", "The last day can't be before the first day.");
     }
   });
+
+/** What `couponInputSchema` produces, ready to store: blanks become null, dates become Indian day boundaries. */
+export function couponRecordFromInput(p: z.output<typeof couponInputSchema>) {
+  return {
+    code: p.code,
+    description: p.description,
+    kind: p.kind,
+    percent: p.percent ?? null,
+    amountRupees: p.amountRupees ?? null,
+    capRupees: p.capRupees ?? null,
+    validFrom: istDayStart(p.validFrom),
+    validUntil: p.validUntil === "" ? null : istDayEnd(p.validUntil),
+    maxUses: p.maxUses ?? null,
+    active: p.active,
+  };
+}
