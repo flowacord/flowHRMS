@@ -121,12 +121,23 @@ describe("couponInputSchema", () => {
     active: true,
   };
   it("accepts a good percent coupon", () => expect(couponInputSchema.safeParse(base).success).toBe(true));
+  const pathsOf = (input: unknown) => {
+    const r = couponInputSchema.safeParse(input);
+    return r.success ? null : r.error.issues.map((x) => x.path.join("."));
+  };
   it("rejects PERCENT without percent", () =>
-    expect(couponInputSchema.safeParse({ ...base, percent: "" }).success).toBe(false));
+    expect(pathsOf({ ...base, percent: "" })).toEqual(["percent"]));
   it("rejects validUntil before validFrom", () =>
-    expect(couponInputSchema.safeParse({ ...base, validUntil: "2026-11-01" }).success).toBe(false));
+    expect(pathsOf({ ...base, validUntil: "2026-11-01" })).toEqual(["validUntil"]));
   it("rejects FIXED with a cap", () =>
+    expect(pathsOf({ ...base, kind: "FIXED", percent: "", amountRupees: 500, capRupees: 100 })).toEqual([
+      "capRupees",
+    ]));
+  it("rejects a date that rolls over (31 Feb)", () =>
+    expect(pathsOf({ ...base, validFrom: "2026-02-31" })).toEqual(["validFrom"]));
+  it("rejects month 13", () => expect(pathsOf({ ...base, validUntil: "2026-13-01" })).toEqual(["validUntil"]));
+  it("accepts a leap day", () =>
     expect(
-      couponInputSchema.safeParse({ ...base, kind: "FIXED", percent: "", amountRupees: 500, capRupees: 100 }).success,
-    ).toBe(false));
+      couponInputSchema.safeParse({ ...base, validFrom: "2028-02-29", validUntil: "2028-03-01" }).success,
+    ).toBe(true));
 });

@@ -98,7 +98,15 @@ const optionalInt = (min: number, max: number, what: string) =>
       .optional(),
   );
 
-const ymd = (what: string) => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, `Pick ${what}.`);
+const ymd = (what: string) =>
+  z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, `Pick ${what}.`)
+    .refine((s) => {
+      // Round-trip so 2026-02-31 and 2026-13-01 are refused, not rolled over or Invalid.
+      const d = new Date(`${s}T00:00:00.000Z`);
+      return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+    }, `That isn't a real date. Pick ${what}.`);
 
 export const couponInputSchema = z
   .object({
