@@ -6,9 +6,11 @@ import { requireSession } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
 import { settlePayment } from "./activate";
 import { openCheckoutOrderTx } from "./checkout";
+import { findUsableCoupon } from "./coupon-store";
+import type { CouponTerms } from "./coupons";
 import type { Buyer } from "./invoice";
 import { buyerSchema, canManageBilling, type BuyerInput } from "./policy";
-import { MAX_ORDER_PAISE, quote, type Cycle } from "./pricing";
+import { formatPaise, MAX_ORDER_PAISE, quote, type Cycle } from "./pricing";
 import { createOrder, RazorpayError, razorpayKeys } from "./razorpay";
 import { sellerGaps } from "./seller";
 import { checkoutSignatureValid } from "./signature";
@@ -37,12 +39,66 @@ export type StartCheckoutResult =
 const startSchema = z.object({
   planKey: z.string().min(1).max(60),
   cycle: z.enum(["MONTHLY", "ANNUAL"]),
+  couponCode: z.string().max(60).nullish(),
+  quotedTotalPaise: z.number().int().nonnegative(),
 });
+
+export type CheckCouponResult = { ok: true; coupon: CouponTerms } | { ok: false; error: string };
+
+// Apply is rate-limited per company (in memory, per server process), so
+// it can't be used to guess codes. Same pattern as lib/signup/contact-check.ts.
+const COUPON_WINDOW_MS = 10 * 60 * 1000;
+const MAX_COUPON_CHECKS = 10;
+const couponChecks = new Map<string, number[]>();
+
+function couponCheckAllowed(key: string): boolean {
+  const now = Date.now();
+  const recent = (couponChecks.get(key) ?? []).filter((t) => now - t < COUPON_WINDOW_MS);
+  if (recent.length >= MAX_COUPON_CHECKS) {
+    couponChecks.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  couponChecks.set(key, recent);
+  if (couponChecks.size > 10_000) couponChecks.clear();
+  return true;
+}
+
+/**
+ * The Apply button: can this company use this code? Only the coupon's
+ * terms go back to the browser, to show the discount. Paying checks the
+ * code again on the server (startCheckoutAction); this is the courtesy.
+ */
+export async function checkCouponAction(input: { code: string }): Promise<CheckCouponResult> {
+  const session = await requireSession({ allowPaused: true });
+  if (!canManageBilling(session)) {
+    return { ok: false, error: "Only the company's owner or an admin can pay." };
+  }
+  if (!couponCheckAllowed(session.tenant.id)) {
+    return { ok: false, error: "Too many tries. Wait a few minutes and try again." };
+  }
+  const code = typeof input?.code === "string" ? input.code.slice(0, 60) : "";
+  // Only paid orders count here: an order opened and not paid never blocks Apply.
+  const found = await findUsableCoupon(getDb(), code, session.tenant.id, new Date(), { countOpenOrders: false });
+  if (!found.ok) return found;
+  const c = found.coupon;
+  return {
+    ok: true,
+    coupon: { code: c.code, kind: c.kind, percent: c.percent, amountRupees: c.amountRupees, capRupees: c.capRupees },
+  };
+}
+
+const priceChanged = (totalPaise: number) =>
+  `The price has changed to ${formatPaise(totalPaise)}. Check it and press Pay again.`;
 
 export async function startCheckoutAction(input: {
   planKey: string;
   cycle: Cycle;
   buyer: BuyerInput;
+  /** The code the customer applied, if any. Checked again here. */
+  couponCode?: string | null;
+  /** The total the customer was shown. The order is never for more. */
+  quotedTotalPaise: number;
 }): Promise<StartCheckoutResult> {
   const session = await requireSession({ allowPaused: true });
   if (!canManageBilling(session)) {
@@ -69,12 +125,26 @@ export async function startCheckoutAction(input: {
   const plan = await db.billingPlan.findUnique({ where: { key: choice.data.planKey } });
   if (!plan || !plan.active) return { ok: false, error: "That plan isn't offered any more. Choose another." };
 
-  const employees = await activeEmployeeCount(session.tenant.id);
+  const now = new Date();
+  const tenantId = session.tenant.id;
+  const couponCode = choice.data.couponCode?.trim() || null;
+  // A first look at the code, for its terms; it is checked again, under
+  // the company's checkout lock, before any order is made (checkout.ts).
+  const applied = couponCode ? await findUsableCoupon(db, couponCode, tenantId, now, { countOpenOrders: false }) : null;
+  if (applied && !applied.ok) return { ok: false, error: applied.error };
+  const coupon = applied?.coupon ?? null;
+
+  const employees = await activeEmployeeCount(tenantId);
   const b = parsedBuyer.data;
-  const q = quote({ plan, cycle: choice.data.cycle, employees, sellerState: seller.state, buyerState: b.state });
+  const priceFor = (terms: CouponTerms | null) =>
+    quote({ plan, cycle: choice.data.cycle, employees, sellerState: seller.state, buyerState: b.state, coupon: terms });
+  const q = priceFor(coupon);
   if (q.totalPaise > MAX_ORDER_PAISE) {
     return { ok: false, error: "This is above what we take online. Write to help@flowacord.com and we'll invoice you directly." };
   }
+  // Never charge more than the customer saw (employees added, a plan's
+  // price changed, a coupon's terms changed since the page was loaded).
+  if (q.totalPaise > choice.data.quotedTotalPaise) return { ok: false, error: priceChanged(q.totalPaise) };
 
   const buyer: Buyer = {
     name: b.name,
@@ -107,17 +177,35 @@ export async function startCheckoutAction(input: {
         openCheckoutOrderTx(
           tx,
           {
-            tenant: { id: session.tenant.id, name: session.tenant.name, slug: session.tenant.slug },
+            tenant: { id: tenantId, name: session.tenant.name, slug: session.tenant.slug },
             plan: { id: plan.id, key: plan.key, name: plan.name },
             quote: q,
             buyer,
             createdById: session.user.id,
-            now: new Date(),
+            now,
+            coupon: coupon && {
+              id: coupon.id,
+              code: coupon.code,
+              // Run by openCheckoutOrderTx after it holds the company's lock.
+              // Open orders with the code count now, except the one this
+              // same purchase would reuse.
+              stillUsable: async (ignoreOrderIds) => {
+                const again = await findUsableCoupon(tx, coupon.code, tenantId, now, {
+                  countOpenOrders: true,
+                  ignoreOrderIds,
+                });
+                if (!again.ok) return again.error;
+                // Terms edited since the first look: the price above is stale.
+                const fresh = priceFor(again.coupon);
+                return fresh.totalPaise === q.totalPaise ? null : priceChanged(fresh.totalPaise);
+              },
+            },
           },
           createOrder,
         ),
       { timeout: 20_000, maxWait: 10_000 },
     );
+    if (opened.kind === "refused") return { ok: false, error: opened.error };
     if (opened.kind === "recently_paid") {
       return {
         ok: false,

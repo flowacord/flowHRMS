@@ -64,7 +64,7 @@ d("paying once (integration, rolled back)", () => {
           const open = (buyer: typeof BUYER) =>
             openCheckoutOrderTx(
               tx,
-              { tenant, plan: { id: plan.id, key: plan.key, name: plan.name }, quote: q, buyer, createdById: user.id, now: new Date() },
+              { tenant, plan: { id: plan.id, key: plan.key, name: plan.name }, quote: q, buyer, createdById: user.id, now: new Date(), coupon: null },
               rz.createOrder,
             );
 

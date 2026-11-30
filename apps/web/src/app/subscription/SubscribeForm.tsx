@@ -112,6 +112,7 @@ export function SubscribeForm({
   };
 
   async function pay() {
+    if (!q) return;
     setFormError(null);
     const parsed = buyerSchema.safeParse(buyer);
     if (!parsed.success) {
@@ -124,7 +125,7 @@ export function SubscribeForm({
     setPhase({ name: "paying" });
     const [loaded, started] = await Promise.all([
       loadCheckout(),
-      startCheckoutAction({ planKey, cycle, buyer: parsed.data }),
+      startCheckoutAction({ planKey, cycle, buyer: parsed.data, quotedTotalPaise: q.totalPaise }),
     ]);
     if (!started.ok) {
       setPhase({ name: "choose" });

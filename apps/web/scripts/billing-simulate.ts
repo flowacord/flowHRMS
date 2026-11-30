@@ -133,7 +133,7 @@ async function rehearseFlow(tenant: { id: string; name: string; slug: string }, 
         const q = quote({ plan, cycle: "MONTHLY", employees: 10, sellerState: "Rajasthan", buyerState: "Rajasthan" });
         const seller = normaliseSeller({ legalName: "Flowacord (simulated)", gstin: "08AAPFU0939F1ZV", address: "Simulated", state: "Rajasthan" });
         const open = (b: typeof buyer) =>
-          openCheckoutOrderTx(tx, { tenant, plan: { id: plan.id, key: plan.key, name: plan.name }, quote: q, buyer: b, createdById: owner.userId, now: new Date() }, rz.createOrder);
+          openCheckoutOrderTx(tx, { tenant, plan: { id: plan.id, key: plan.key, name: plan.name }, quote: q, buyer: b, createdById: owner.userId, now: new Date(), coupon: null }, rz.createOrder);
 
         step("status before", describe(await readStatus(tx, tenant.id)));
         const first = await open(buyer);

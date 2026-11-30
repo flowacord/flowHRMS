@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  companyHoldsCode,
+  companyUsedCode,
   couponDiscountRupees,
   couponInputSchema,
   couponRefusal,
@@ -85,6 +87,41 @@ describe("couponRefusal", () => {
     expect(
       couponRefusal(record({ validFrom: istDayStart("2026-09-09") }), ctx({ now: new Date("2026-09-01T00:00:00Z") })),
     ).toBe("That code starts on 9 Sep 2026."));
+});
+
+describe("companyHoldsCode", () => {
+  const NOW = new Date("2026-12-05T06:00:00Z");
+  const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60 * 1000);
+  it("no orders", () => expect(companyHoldsCode([], NOW)).toBe(false));
+  it("an open order past the reuse window", () =>
+    expect(companyHoldsCode([{ status: "CREATED", createdAt: ago(31) }], NOW)).toBe(false));
+  it("an open order inside the reuse window", () =>
+    expect(companyHoldsCode([{ status: "CREATED", createdAt: ago(10) }], NOW)).toBe(true));
+  it("a paid order, however old", () =>
+    expect(companyHoldsCode([{ status: "PAID", createdAt: ago(365 * 24 * 60) }], NOW)).toBe(true));
+  it("a failed order", () => expect(companyHoldsCode([{ status: "FAILED", createdAt: ago(1) }], NOW)).toBe(false));
+});
+
+describe("companyUsedCode (which orders count against the code)", () => {
+  const NOW = new Date("2026-12-05T06:00:00Z");
+  const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60 * 1000);
+  const open = { id: "open-1", status: "CREATED", createdAt: ago(5) };
+  const paid = { id: "paid-1", status: "PAID", createdAt: ago(60 * 24 * 90) };
+
+  it("Apply: an open, unpaid order never blocks the code", () =>
+    expect(companyUsedCode([open], NOW, { countOpenOrders: false })).toBe(false));
+  it("Apply: a paid order does", () =>
+    expect(companyUsedCode([open, paid], NOW, { countOpenOrders: false })).toBe(true));
+  it("Pay: another open order with the code blocks it", () =>
+    expect(companyUsedCode([open], NOW, { countOpenOrders: true })).toBe(true));
+  it("Pay: the order being reused for this same purchase doesn't", () =>
+    expect(companyUsedCode([open], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] })).toBe(false));
+  it("Pay: ignoring the reused order still sees a second open one", () =>
+    expect(
+      companyUsedCode([open, { ...open, id: "open-2" }], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] }),
+    ).toBe(true));
+  it("Pay: a paid order blocks it even when an open one is ignored", () =>
+    expect(companyUsedCode([open, paid], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] })).toBe(true));
 });
 
 describe("IST day bounds", () => {

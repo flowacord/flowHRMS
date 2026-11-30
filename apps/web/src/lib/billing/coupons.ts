@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ORDER_REUSE_MINUTES } from "./idempotency";
 
 export type CouponTerms = {
   code: string;
@@ -68,6 +69,36 @@ export function couponRefusal(
   if (c.maxUses !== null && ctx.paidUses >= c.maxUses) return "That code has been fully used.";
   if (ctx.usedByCompany) return "Your company has already used that code.";
   return null;
+}
+
+/**
+ * Has the company already got this code? True when one of its orders with
+ * the code is paid, or still open (made within the order-reuse window, so
+ * it could yet be paid). Pass only the company's orders with this coupon.
+ */
+export function companyHoldsCode(orders: Array<{ status: string; createdAt: Date }>, now: Date): boolean {
+  const since = now.getTime() - ORDER_REUSE_MINUTES * 60 * 1000;
+  return orders.some((o) => o.status === "PAID" || (o.status === "CREATED" && o.createdAt.getTime() >= since));
+}
+
+/**
+ * "Your company has already used that code", decided at each step:
+ *
+ * - Apply (`countOpenOrders: false`): only paid orders count. An order
+ *   opened and not paid (the Razorpay window closed) never blocks Apply.
+ * - Pay (`countOpenOrders: true`, under the company's checkout lock): an
+ *   open order with the code counts too, so two orders can't both carry it
+ *   at once — except the order this exact purchase is about to reuse
+ *   (`ignoreOrderIds`), so pressing Pay again isn't refused.
+ */
+export function companyUsedCode(
+  orders: Array<{ id: string; status: string; createdAt: Date }>,
+  now: Date,
+  opts: { countOpenOrders: boolean; ignoreOrderIds?: string[] },
+): boolean {
+  const ignore = new Set(opts.ignoreOrderIds ?? []);
+  const counted = orders.filter((o) => !ignore.has(o.id) && (opts.countOpenOrders || o.status === "PAID"));
+  return companyHoldsCode(counted, now);
 }
 
 /** One line for the platform list, e.g. "25% off, at most ₹2,000 · 1 Dec 2026–31 Dec 2026 · once per company". */

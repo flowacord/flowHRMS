@@ -38,6 +38,8 @@ export interface OrderLike {
   createdAt: Date;
   paidAt: Date | null;
   invoiceNumber?: string | null;
+  /** The coupon on the order; missing or null means none. */
+  couponCode?: string | null;
 }
 
 /** JSON with sorted keys, so two equal buyers compare equal. */
@@ -56,10 +58,14 @@ export function sameBuyer(a: unknown, b: unknown): boolean {
   return stable(a) === stable(b);
 }
 
-/** Layer 1: the newest open order for exactly this purchase, if recent. */
+/**
+ * Layer 1: the newest open order for exactly this purchase, if recent. The
+ * coupon is part of the purchase: an order opened with a code is never
+ * reused for a checkout without it, or with another code.
+ */
 export function reusableOrder<T extends OrderLike>(
   orders: T[],
-  want: { planKey: string; cycle: string; totalPaise: number; buyer: unknown },
+  want: { planKey: string; cycle: string; totalPaise: number; buyer: unknown; couponCode?: string | null },
   now: Date,
 ): T | null {
   const since = now.getTime() - ORDER_REUSE_MINUTES * MINUTE;
@@ -72,6 +78,7 @@ export function reusableOrder<T extends OrderLike>(
           o.planKey === want.planKey &&
           o.cycle === want.cycle &&
           o.totalPaise === want.totalPaise &&
+          (o.couponCode ?? null) === (want.couponCode ?? null) &&
           sameBuyer(o.buyer, want.buyer),
       )
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0] ?? null
