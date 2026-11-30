@@ -10,6 +10,8 @@
  * a whole-rupee amount are whole paise, so nothing here ever rounds.
  */
 
+import { couponDiscountRupees, type CouponTerms } from "./coupons";
+
 export type Cycle = "MONTHLY" | "ANNUAL";
 
 /** Access continues this many days after a paid period ends, then pauses. */
@@ -54,6 +56,13 @@ export interface Quote {
   extraRateRupees: number;
   basePaise: number;
   extraPaise: number;
+  /** Base plus extra employees, before any coupon. */
+  grossPaise: number;
+  /** What a coupon took off, before GST. 0 without one. */
+  discountPaise: number;
+  /** The coupon that gave the discount, if any. */
+  couponCode: string | null;
+  /** The taxable amount: gross less the discount. GST is charged on this. */
   subtotalPaise: number;
   /** Buyer and seller in the same state: CGST + SGST. Otherwise IGST. */
   intraState: boolean;
@@ -83,6 +92,8 @@ export function quote(input: {
   employees: number;
   sellerState: string;
   buyerState: string;
+  /** A coupon already checked as usable (lib/billing/coupons.ts). */
+  coupon?: CouponTerms | null;
 }): Quote {
   const months = monthsIn(input.cycle);
   const { base, extra } = cyclePrices(input.plan, input.cycle);
@@ -91,7 +102,10 @@ export function quote(input: {
   const extraEmployees = Math.max(0, employees - includedEmployees);
   const basePaise = base * 100;
   const extraPaise = extra * extraEmployees * 100;
-  const subtotalPaise = basePaise + extraPaise;
+  const grossPaise = basePaise + extraPaise;
+  const discountRupees = input.coupon ? couponDiscountRupees(input.coupon, grossPaise / 100) : 0;
+  const discountPaise = discountRupees * 100;
+  const subtotalPaise = grossPaise - discountPaise;
   const intraState = sameState(input.sellerState, input.buyerState);
   const cgstPaise = intraState ? (subtotalPaise * 9) / 100 : 0;
   const sgstPaise = cgstPaise;
@@ -106,6 +120,9 @@ export function quote(input: {
     extraRateRupees: extra,
     basePaise,
     extraPaise,
+    grossPaise,
+    discountPaise,
+    couponCode: input.coupon?.code ?? null,
     subtotalPaise,
     intraState,
     cgstPaise,
@@ -126,6 +143,16 @@ export function formatPaise(paise: number): string {
     minimumFractionDigits: paise % 100 === 0 ? 0 : 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/** Checkout refuses an order for more than the customer was shown. */
+export function priceChangedMessage(totalPaise: number): string {
+  return `The price has changed to ${formatPaise(totalPaise)}. Check it and press Pay again.`;
+}
+
+/** Like formatPaise, but a negative amount reads "−₹4,360", not "₹-4,360". */
+export function formatSignedPaise(paise: number): string {
+  return paise < 0 ? `−${formatPaise(-paise)}` : formatPaise(paise);
 }
 
 // ------------------------------------------------------------- the period

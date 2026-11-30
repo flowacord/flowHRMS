@@ -100,6 +100,7 @@ const TENANT_TABLES = [
   "billing_plans",
   "billing_payments",
   "invoice_counters",
+  "coupons",
   // Job titles and the access each carries.
   "designations",
   // Sign-up codes: hashes only, but tied to emails and phone numbers.

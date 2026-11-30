@@ -12,8 +12,10 @@ import { Select } from "@/components/ui/Select";
 import { cn } from "@/lib/cn";
 import { STATES_AND_UTS } from "@/lib/signup/catalog";
 import { buyerSchema } from "@/lib/billing/policy";
-import { cyclePrices, formatPaise, monthsFree, quote, type Cycle, type PlanPrice } from "@/lib/billing/pricing";
+import { cyclePrices, formatPaise, formatSignedPaise, monthsFree, quote, type Cycle, type PlanPrice } from "@/lib/billing/pricing";
+import type { CouponTerms } from "@/lib/billing/coupons";
 import {
+  checkCouponAction,
   confirmCheckoutAction,
   reportCheckoutFailureAction,
   startCheckoutAction,
@@ -93,14 +95,18 @@ export function SubscribeForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ name: "choose" });
+  const [coupon, setCoupon] = useState<CouponTerms | null>(null);
+  const [couponInput, setCouponInput] = useState("");
+  const [couponError, setCouponError] = useState<string | undefined>(undefined);
+  const [couponChecking, setCouponChecking] = useState(false);
 
   const plan = plans.find((p) => p.key === planKey) ?? null;
   const q = useMemo(
     () =>
       plan
-        ? quote({ plan, cycle, employees, sellerState, buyerState: buyer.state })
+        ? quote({ plan, cycle, employees, sellerState, buyerState: buyer.state, coupon })
         : null,
-    [plan, cycle, employees, sellerState, buyer.state],
+    [plan, cycle, employees, sellerState, buyer.state, coupon],
   );
   // The badge never promises more than every plan gives.
   const free = plans.length ? Math.min(...plans.map(monthsFree)) : 0;
@@ -111,7 +117,33 @@ export function SubscribeForm({
     setErrors((e) => ({ ...e, [field]: "" }));
   };
 
+  async function applyCoupon() {
+    const code = couponInput.trim();
+    if (!code || couponChecking) return;
+    setCouponError(undefined);
+    setCouponChecking(true);
+    try {
+      const result = await checkCouponAction({ code });
+      if (result.ok) {
+        setCoupon(result.coupon);
+        setCouponInput("");
+      } else {
+        setCouponError(result.error);
+      }
+    } catch {
+      setCouponError("We couldn't check that code. Try again.");
+    } finally {
+      setCouponChecking(false);
+    }
+  }
+
+  function removeCoupon() {
+    setCoupon(null);
+    setCouponError(undefined);
+  }
+
   async function pay() {
+    if (!q) return;
     setFormError(null);
     const parsed = buyerSchema.safeParse(buyer);
     if (!parsed.success) {
@@ -124,12 +156,32 @@ export function SubscribeForm({
     setPhase({ name: "paying" });
     const [loaded, started] = await Promise.all([
       loadCheckout(),
-      startCheckoutAction({ planKey, cycle, buyer: parsed.data }),
+      startCheckoutAction({
+        planKey,
+        cycle,
+        buyer: parsed.data,
+        couponCode: coupon?.code ?? null,
+        quotedTotalPaise: q.totalPaise,
+      }),
     ]);
     if (!started.ok) {
       setPhase({ name: "choose" });
-      if (started.field) setErrors({ [started.field]: started.error });
-      else setFormError(started.error);
+      if (started.field) {
+        setErrors({ [started.field]: started.error });
+        return;
+      }
+      setFormError(started.error);
+      // Only a refusal of the code itself takes the coupon off; the message
+      // says why. Anything else (Razorpay unreachable, too many tries, ...)
+      // leaves it on for the next try.
+      if (started.couponRefused) setCoupon(null);
+      if (started.priceChanged) {
+        // The total is now more than shown: take the coupon's current terms
+        // and reload the employee count and plan prices, so the summary
+        // shows the new price and pressing Pay again goes through.
+        if (started.coupon) setCoupon(started.coupon);
+        router.refresh();
+      }
       return;
     }
     if (!loaded || !window.Razorpay) {
@@ -308,6 +360,58 @@ export function SubscribeForm({
             );
           })}
         </div>
+
+        <div className="mt-5 max-w-md border-t border-border-default pt-4">
+          {coupon ? (
+            <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-text-primary" role="status">
+              <span>
+                Coupon <span className="font-mono font-semibold">{coupon.code}</span> applied
+              </span>
+              <button
+                type="button"
+                onClick={removeCoupon}
+                className="text-label text-brand-primary underline underline-offset-2"
+              >
+                Remove
+              </button>
+            </p>
+          ) : (
+            <div className="flex items-start gap-2">
+              <div className="flex-1">
+                <Input
+                  name="coupon"
+                  label="Have a coupon?"
+                  optional
+                  value={couponInput}
+                  onChange={(e) => {
+                    setCouponInput(e.target.value.toUpperCase());
+                    setCouponError(undefined);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void applyCoupon();
+                    }
+                  }}
+                  error={couponError}
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={60}
+                />
+              </div>
+              <Button
+                variant="secondary"
+                className="mt-[26px]"
+                onClick={applyCoupon}
+                loading={couponChecking}
+                disabled={!couponInput.trim() || couponChecking}
+              >
+                Apply
+              </Button>
+            </div>
+          )}
+        </div>
       </Card>
 
       <Card>
@@ -392,10 +496,30 @@ export function SubscribeForm({
                 <dd className="font-mono text-text-primary">{formatPaise(q.extraPaise)}</dd>
               </div>
             )}
-            <div className="flex justify-between gap-4">
-              <dt className="text-text-secondary">Subtotal</dt>
-              <dd className="font-mono text-text-primary">{formatPaise(q.subtotalPaise)}</dd>
-            </div>
+            {q.discountPaise > 0 && coupon ? (
+              <>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-text-secondary">Subtotal</dt>
+                  <dd className="font-mono text-text-primary">{formatPaise(q.grossPaise)}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-status-success-text">
+                    Coupon {coupon.code} (
+                    {coupon.kind === "PERCENT" ? `${coupon.percent}% off` : `${rupees(coupon.amountRupees ?? 0)} off`})
+                  </dt>
+                  <dd className="font-mono text-status-success-text">{formatSignedPaise(-q.discountPaise)}</dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="text-text-secondary">Taxable value</dt>
+                  <dd className="font-mono text-text-primary">{formatPaise(q.subtotalPaise)}</dd>
+                </div>
+              </>
+            ) : (
+              <div className="flex justify-between gap-4">
+                <dt className="text-text-secondary">Subtotal</dt>
+                <dd className="font-mono text-text-primary">{formatPaise(q.subtotalPaise)}</dd>
+              </div>
+            )}
             {q.intraState ? (
               <>
                 <div className="flex justify-between gap-4">

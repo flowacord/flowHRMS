@@ -74,6 +74,16 @@ describe("idempotency — starting checkout again reuses the open order", () => 
     const newer = order({ id: "b", razorpayOrderId: "order_mock_new", createdAt: new Date(NOW.getTime() - 2 * MIN) });
     expect(reusableOrder([older, newer], want, NOW)?.razorpayOrderId).toBe("order_mock_new");
   });
+
+  it("reuses an order with a coupon only for a purchase with the same coupon", () => {
+    const withCode = order({ couponCode: "DIWALI25" });
+    expect(reusableOrder([withCode], { ...want, couponCode: null }, NOW)).toBeNull();
+    expect(reusableOrder([withCode], want, NOW)).toBeNull();
+    expect(reusableOrder([withCode], { ...want, couponCode: "DIWALI25" }, NOW)?.razorpayOrderId).toBe("order_mock_1");
+    // An order made before coupons existed reads as "no coupon".
+    expect(reusableOrder([order()], { ...want, couponCode: null }, NOW)).not.toBeNull();
+    expect(reusableOrder([order({ couponCode: null })], { ...want, couponCode: "DIWALI25" }, NOW)).toBeNull();
+  });
 });
 
 describe("idempotency — no new checkout just after a payment", () => {

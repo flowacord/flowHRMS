@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
+import type { CouponRecheck } from "./coupon-store";
 import type { Buyer } from "./invoice";
 import { recentlyPaid, reusableOrder, ORDER_REUSE_MINUTES, RECENT_PAYMENT_MINUTES } from "./idempotency";
 import type { quote } from "./pricing";
@@ -15,7 +16,8 @@ export type OpenOrderResult =
   | { kind: "created"; orderId: string }
   | { kind: "reused"; orderId: string }
   | { kind: "recently_paid" }
-  | { kind: "rate_limited" };
+  | { kind: "rate_limited" }
+  | { kind: "refused"; refusal: CouponRecheck };
 
 /**
  * Open the Razorpay order for a checkout — or hand back the one already
@@ -26,6 +28,13 @@ export type OpenOrderResult =
  * moment (a double click, two tabs) are decided one after the other: the
  * second finds the first one's order and reuses it. `createOrder` is
  * Razorpay's (lib/billing/razorpay.ts); tests pass a stand-in.
+ *
+ * A coupon is checked again here, under that lock, before any order is
+ * reused or made — so two clicks can't both get past "once per company",
+ * and a code switched off since Apply is refused (`kind: "refused"`, no
+ * order, no row; `refusal` says whether the code or only its price changed). `stillUsable` gets the id of the order this purchase
+ * would reuse, so pressing Pay again for the same purchase isn't counted
+ * as a second use (coupon-store.ts, recheckCouponUnderLock).
  */
 export async function openCheckoutOrderTx(
   tx: Tx,
@@ -36,6 +45,13 @@ export async function openCheckoutOrderTx(
     buyer: Buyer;
     createdById: string;
     now: Date;
+    /** The coupon on this purchase; `quote` already includes its discount. */
+    coupon: {
+      id: string;
+      code: string;
+      /** Why the code can't be used now, else null. */
+      stillUsable: (ignoreOrderIds: string[]) => Promise<CouponRecheck | null>;
+    } | null;
   },
   createOrder: (order: {
     amountPaise: number;
@@ -43,7 +59,7 @@ export async function openCheckoutOrderTx(
     notes: Record<string, string>;
   }) => Promise<{ id: string }>,
 ): Promise<OpenOrderResult> {
-  const { tenant, plan, quote: q, buyer, now } = input;
+  const { tenant, plan, quote: q, buyer, now, coupon } = input;
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`billing-checkout:${tenant.id}`}))`;
 
   const since = (minutes: number) => new Date(now.getTime() - minutes * 60 * 1000);
@@ -62,9 +78,13 @@ export async function openCheckoutOrderTx(
 
   const open = reusableOrder(
     recent,
-    { planKey: plan.key, cycle: q.cycle, totalPaise: q.totalPaise, buyer },
+    { planKey: plan.key, cycle: q.cycle, totalPaise: q.totalPaise, buyer, couponCode: coupon?.code ?? null },
     now,
   );
+  if (coupon) {
+    const refusal = await coupon.stillUsable(open ? [open.id] : []);
+    if (refusal) return { kind: "refused", refusal };
+  }
   if (open) return { kind: "reused", orderId: open.razorpayOrderId };
 
   if (recent.filter((o) => o.createdAt >= since(60)).length >= MAX_ORDERS_PER_HOUR) {
@@ -96,6 +116,11 @@ export async function openCheckoutOrderTx(
       sgstPaise: q.sgstPaise,
       igstPaise: q.igstPaise,
       totalPaise: q.totalPaise,
+      couponId: coupon?.id ?? null,
+      couponCode: coupon?.code ?? null,
+      discountPaise: q.discountPaise,
+      // Only with a coupon: rows without one are written as before coupons.
+      grossPaise: coupon ? q.grossPaise : null,
       razorpayOrderId: order.id,
       buyer: buyer as unknown as object,
       createdById: input.createdById,
@@ -115,6 +140,8 @@ export async function openCheckoutOrderTx(
         employees: q.employees,
         extraEmployees: q.extraEmployees,
         totalPaise: q.totalPaise,
+        couponCode: coupon?.code ?? null,
+        discountPaise: q.discountPaise,
       },
     },
   });

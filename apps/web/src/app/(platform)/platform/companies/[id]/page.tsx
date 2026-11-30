@@ -6,7 +6,7 @@ import { getDb } from "@/lib/db";
 import { isModuleBuilt, MODULES, type ModuleKey } from "@/lib/catalog";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { StatusChip } from "@/components/ui/StatusChip";
-import { accessState, formatPaise } from "@/lib/billing/pricing";
+import { accessState, formatPaise, formatSignedPaise } from "@/lib/billing/pricing";
 import { loadPlans } from "@/lib/billing/store";
 import { TenantStatusControl } from "../../TenantStatusControl";
 import { TrialControls, ModuleControls, PaidPlanControl, VerifyEmailControl } from "./CompanyControls";
@@ -165,6 +165,9 @@ export default async function PlatformCompanyPage({
                 <span className="text-body text-text-primary">
                   {p.planName} · {p.cycle === "ANNUAL" ? "1 year" : "1 month"} · {p.employees} employees ·{" "}
                   <span className="font-mono">{formatPaise(p.totalPaise)}</span>
+                  {p.status === "PAID" && p.couponCode && p.discountPaise > 0 && (
+                    <span className="text-caption text-text-secondary"> Coupon {p.couponCode} {formatSignedPaise(-p.discountPaise)}</span>
+                  )}
                 </span>
                 <span className="text-caption text-text-secondary">
                   {p.status === "PAID" ? (

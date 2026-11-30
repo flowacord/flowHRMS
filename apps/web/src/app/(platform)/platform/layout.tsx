@@ -98,6 +98,12 @@ export default async function PlatformLayout({
                 Billing
               </Link>
               <Link
+                href="/platform/coupons"
+                className="inline-flex min-h-11 items-center rounded-button px-3 text-label text-text-secondary hover:bg-surface-sunken hover:text-text-primary"
+              >
+                Coupons
+              </Link>
+              <Link
                 href="/platform/settings"
                 className="inline-flex min-h-11 items-center rounded-button px-3 text-label text-text-secondary hover:bg-surface-sunken hover:text-text-primary"
               >

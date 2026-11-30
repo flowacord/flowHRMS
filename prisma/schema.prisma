@@ -2314,13 +2314,51 @@ model BillingPayment {
   /// Everything printed on the invoice, frozen when it was issued.
   invoice           Json?
   failureReason     String?
+  /// Coupon applied to this order, if any. The code is copied so the record
+  /// still reads correctly if the coupon is later changed or removed.
+  couponId          String?              @db.Uuid
+  coupon            Coupon?              @relation(fields: [couponId], references: [id])
+  couponCode        String?
+  /// Discount taken off the subtotal, in paise (0 when no coupon).
+  discountPaise     Int                  @default(0)
+  /// Subtotal before the discount, in paise; null on orders without a coupon.
+  grossPaise        Int?
   createdById       String?              @db.Uuid
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
   @@index([tenantId, createdAt])
   @@index([status])
+  @@index([couponId])
   @@map("billing_payments")
+}
+
+enum CouponKind {
+  PERCENT
+  FIXED
+}
+
+/// A discount code a platform admin creates. Percent coupons use `percent`
+/// (optionally capped by `capRupees`); fixed coupons use `amountRupees`.
+model Coupon {
+  id           String     @id @default(uuid()) @db.Uuid
+  code         String     @unique
+  description  String     @default("")
+  kind         CouponKind
+  percent      Int?
+  amountRupees Int?
+  capRupees    Int?
+  validFrom    DateTime
+  validUntil   DateTime?
+  maxUses      Int?
+  active       Boolean    @default(true)
+  createdById  String?    @db.Uuid
+  updatedById  String?    @db.Uuid
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  payments     BillingPayment[]
+
+  @@map("coupons")
 }
 
 /// The last invoice number used in each Indian financial year ("2627" =
