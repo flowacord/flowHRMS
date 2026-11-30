@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
+import type { CouponRecheck } from "./coupon-store";
 import type { Buyer } from "./invoice";
 import { recentlyPaid, reusableOrder, ORDER_REUSE_MINUTES, RECENT_PAYMENT_MINUTES } from "./idempotency";
 import type { quote } from "./pricing";
@@ -16,7 +17,7 @@ export type OpenOrderResult =
   | { kind: "reused"; orderId: string }
   | { kind: "recently_paid" }
   | { kind: "rate_limited" }
-  | { kind: "refused"; error: string };
+  | { kind: "refused"; refusal: CouponRecheck };
 
 /**
  * Open the Razorpay order for a checkout — or hand back the one already
@@ -31,7 +32,7 @@ export type OpenOrderResult =
  * A coupon is checked again here, under that lock, before any order is
  * reused or made — so two clicks can't both get past "once per company",
  * and a code switched off since Apply is refused (`kind: "refused"`, no
- * order, no row). `stillUsable` gets the id of the order this purchase
+ * order, no row; `refusal` says whether the code or only its price changed). `stillUsable` gets the id of the order this purchase
  * would reuse, so pressing Pay again for the same purchase isn't counted
  * as a second use (coupon-store.ts, recheckCouponUnderLock).
  */
@@ -48,8 +49,8 @@ export async function openCheckoutOrderTx(
     coupon: {
       id: string;
       code: string;
-      /** The refusal text if the code can't be used now, else null. */
-      stillUsable: (ignoreOrderIds: string[]) => Promise<string | null>;
+      /** Why the code can't be used now, else null. */
+      stillUsable: (ignoreOrderIds: string[]) => Promise<CouponRecheck | null>;
     } | null;
   },
   createOrder: (order: {
@@ -82,7 +83,7 @@ export async function openCheckoutOrderTx(
   );
   if (coupon) {
     const refusal = await coupon.stillUsable(open ? [open.id] : []);
-    if (refusal) return { kind: "refused", error: refusal };
+    if (refusal) return { kind: "refused", refusal };
   }
   if (open) return { kind: "reused", orderId: open.razorpayOrderId };
 

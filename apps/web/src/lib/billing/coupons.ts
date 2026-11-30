@@ -16,6 +16,11 @@ export type CouponRecord = CouponTerms & {
   maxUses: number | null;
 };
 
+/** Only the terms of a coupon: what the browser may see to show the discount. */
+export function couponTerms(c: CouponTerms): CouponTerms {
+  return { code: c.code, kind: c.kind, percent: c.percent, amountRupees: c.amountRupees, capRupees: c.capRupees };
+}
+
 /** Trim and upper-case a typed code; null when it isn't a plausible code. */
 export function normaliseCouponCode(raw: string): string | null {
   const code = raw.trim().toUpperCase();
@@ -116,7 +121,7 @@ export function companyCodeRefusal(
   const newest = Math.max(...counted.filter((o) => o.status === "CREATED").map((o) => o.createdAt.getTime()));
   const msLeft = newest + ORDER_REUSE_MINUTES * 60 * 1000 - now.getTime();
   const minutes = Math.max(1, Math.ceil(msLeft / (60 * 1000)));
-  return `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${minutes} minutes.`;
+  return `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
 }
 
 /** One line for the platform list, e.g. "25% off, at most ₹2,000 · 1 Dec 2026–31 Dec 2026 · once per company". */

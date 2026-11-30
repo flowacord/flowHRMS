@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { Prisma } from "@/generated/prisma/client";
 import { openCheckoutOrderTx } from "@/lib/billing/checkout";
-import { recheckCouponUnderLock } from "@/lib/billing/coupon-store";
+import { recheckCouponUnderLock, type CouponRecheck } from "@/lib/billing/coupon-store";
 import type { CouponTerms } from "@/lib/billing/coupons";
 import { quote } from "@/lib/billing/pricing";
 
@@ -51,7 +51,7 @@ function fakeTx(existing: Array<Record<string, unknown>> = []) {
   return { tx, log, created, audits, createOrder };
 }
 
-function input(stillUsable: (ignore: string[]) => Promise<string | null>, quoted = q) {
+function input(stillUsable: (ignore: string[]) => Promise<CouponRecheck | null>, quoted = q) {
   return {
     tenant: { id: "t1", name: "Demo Co", slug: "demo" },
     plan: { id: "p1", key: "core", name: "Core" },
@@ -92,11 +92,25 @@ describe("opening an order with a coupon", () => {
 
   it("a refused code makes no Razorpay order and no payment row", async () => {
     const f = fakeTx();
-    const result = await openCheckoutOrderTx(f.tx, input(async () => "That code isn't valid."), f.createOrder);
-    expect(result).toEqual({ kind: "refused", error: "That code isn't valid." });
+    const refusal: CouponRecheck = { kind: "coupon_refused", error: "That code isn't valid." };
+    const result = await openCheckoutOrderTx(f.tx, input(async () => refusal), f.createOrder);
+    expect(result).toEqual({ kind: "refused", refusal });
     expect(f.log).toEqual(["lock", "load"]);
     expect(f.created).toHaveLength(0);
     expect(f.audits).toHaveLength(0);
+  });
+
+  it("a price changed under the lock is passed back with the fresh terms, and makes no order", async () => {
+    const f = fakeTx();
+    const refusal: CouponRecheck = {
+      kind: "price_changed",
+      error: "The price has changed to ₹1. Check it and press Pay again.",
+      coupon: { ...COUPON, percent: 10 },
+    };
+    const result = await openCheckoutOrderTx(f.tx, input(async () => refusal), f.createOrder);
+    expect(result).toEqual({ kind: "refused", refusal });
+    expect(f.log).toEqual(["lock", "load"]);
+    expect(f.created).toHaveLength(0);
   });
 
   it("pressing Pay again for the same purchase passes the open order as not a second use, and reuses it", async () => {
@@ -244,7 +258,7 @@ describe("checking the coupon again under the checkout lock", () => {
 
   it("counts the company's other open order with the code", async () => {
     const { tx } = couponTx({ ours: [openOrder] });
-    expect(await recheck(tx)).toBe(STARTED(25));
+    expect(await recheck(tx)).toEqual({ kind: "coupon_refused", error: STARTED(25) });
   });
 
   it("doesn't count the order this same purchase reuses", async () => {
@@ -254,19 +268,25 @@ describe("checking the coupon again under the checkout lock", () => {
 
   it("a paid use still reads 'already used'", async () => {
     const { tx } = couponTx({ ours: [openOrder, { id: "row-paid", status: "PAID", createdAt: new Date("2026-06-01T00:00:00Z") }] });
-    expect(await recheck(tx, { ignoreOrderIds: ["row-open"] })).toBe("Your company has already used that code.");
+    expect(await recheck(tx, { ignoreOrderIds: ["row-open"] })).toEqual({
+      kind: "coupon_refused",
+      error: "Your company has already used that code.",
+    });
   });
 
   it("refuses a code switched off since Apply", async () => {
     const { tx } = couponTx({ row: { ...ROW, active: false } });
-    expect(await recheck(tx)).toBe("That code isn't valid.");
+    expect(await recheck(tx)).toEqual({ kind: "coupon_refused", error: "That code isn't valid." });
   });
 
-  it("refuses when the terms now give a higher total than the customer saw", async () => {
-    const { tx } = couponTx({});
-    expect(await recheck(tx, { totalWith: () => q.totalPaise + 100 })).toBe(
-      `The price has changed to ₹${((q.totalPaise + 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}. Check it and press Pay again.`,
-    );
+  it("refuses when the terms now give a higher total than the customer saw, handing back only the fresh terms", async () => {
+    const { tx } = couponTx({ row: { ...ROW, percent: 10 } });
+    expect(await recheck(tx, { totalWith: () => q.totalPaise + 100 })).toEqual({
+      kind: "price_changed",
+      error: `The price has changed to ₹${((q.totalPaise + 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}. Check it and press Pay again.`,
+      // Exactly the terms: no id, dates, limits or switch.
+      coupon: { code: "DIWALI25", kind: "PERCENT", percent: 10, amountRupees: null, capRupees: null },
+    });
   });
 
   it("doesn't refuse when the terms now give a lower total", async () => {

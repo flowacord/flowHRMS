@@ -15,12 +15,13 @@ export const metadata: Metadata = { title: "Coupon" };
 
 interface Use {
   id: string;
+  tenantId: string;
   company: string;
   paidAt: string;
   plan: string;
   cycle: string;
   discount: string;
-  invoice: string;
+  invoice: string | null;
 }
 
 export default async function CouponPage({ params }: { params: Promise<{ id: string }> }) {
@@ -37,6 +38,7 @@ export default async function CouponPage({ params }: { params: Promise<{ id: str
     orderBy: { paidAt: "desc" },
     select: {
       id: true,
+      tenantId: true,
       tenantName: true,
       paidAt: true,
       planName: true,
@@ -48,14 +50,30 @@ export default async function CouponPage({ params }: { params: Promise<{ id: str
   const given = payments.reduce((sum, p) => sum + p.discountPaise, 0);
   const rows: Use[] = payments.map((p) => ({
     id: p.id,
+    tenantId: p.tenantId,
     company: p.tenantName,
     paidAt: p.paidAt ? couponDate(p.paidAt) : "—",
     plan: p.planName,
     cycle: p.cycle === "ANNUAL" ? "Yearly" : "Monthly",
     discount: formatPaise(p.discountPaise),
-    // Plain text: the invoice view is the company's own, not open to the platform.
-    invoice: p.invoiceNumber ?? "—",
+    invoice: p.invoiceNumber,
   }));
+  const linkClass = "text-brand-primary underline-offset-2 hover:underline";
+  // The company's page in the platform, and its tax invoice: the invoice page
+  // (/subscription/invoice/[id]) is open to platform admins as well.
+  const company = (r: Use) => (
+    <Link href={`/platform/companies/${r.tenantId}`} className={linkClass}>
+      {r.company}
+    </Link>
+  );
+  const invoice = (r: Use) =>
+    r.invoice ? (
+      <Link href={`/subscription/invoice/${r.id}`} className={linkClass}>
+        {r.invoice}
+      </Link>
+    ) : (
+      "—"
+    );
 
   return (
     <>
@@ -96,18 +114,18 @@ export default async function CouponPage({ params }: { params: Promise<{ id: str
           dense
           empty={<EmptyState title="Not used yet." body="Paid orders that use this code will appear here." />}
           columns={[
-            { key: "company", header: "Company", rowHeader: true, render: (r) => r.company },
+            { key: "company", header: "Company", rowHeader: true, render: company },
             { key: "paidAt", header: "Paid on", render: (r) => r.paidAt },
             { key: "plan", header: "Plan", render: (r) => r.plan },
             { key: "cycle", header: "Billed", render: (r) => r.cycle },
             { key: "discount", header: "Discount", numeric: true, render: (r) => r.discount },
-            { key: "invoice", header: "Invoice", render: (r) => r.invoice },
+            { key: "invoice", header: "Invoice", render: invoice },
           ]}
           renderMobileCard={(r) => (
             <div className="flex flex-col gap-1">
-              <p className="font-semibold text-text-primary">{r.company}</p>
+              <p className="font-semibold text-text-primary">{company(r)}</p>
               <p className="text-secondary text-text-secondary">
-                {r.paidAt} · {r.plan}, {r.cycle.toLowerCase()} · {r.discount} off · {r.invoice}
+                {r.paidAt} · {r.plan}, {r.cycle.toLowerCase()} · {r.discount} off · {invoice(r)}
               </p>
             </div>
           )}

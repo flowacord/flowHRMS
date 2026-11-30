@@ -165,7 +165,7 @@ export default async function PlatformCompanyPage({
                 <span className="text-body text-text-primary">
                   {p.planName} · {p.cycle === "ANNUAL" ? "1 year" : "1 month"} · {p.employees} employees ·{" "}
                   <span className="font-mono">{formatPaise(p.totalPaise)}</span>
-                  {p.couponCode && (
+                  {p.status === "PAID" && p.couponCode && p.discountPaise > 0 && (
                     <span className="text-caption text-text-secondary"> Coupon {p.couponCode} {formatSignedPaise(-p.discountPaise)}</span>
                   )}
                 </span>

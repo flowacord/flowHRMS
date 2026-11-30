@@ -111,7 +111,7 @@ describe("companyCodeRefusal (which of the company's orders count against the co
   const paid = { id: "paid-1", status: "PAID", createdAt: ago(60 * 24 * 90) };
   const USED = "Your company has already used that code.";
   const started = (n: number) =>
-    `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${n} minutes.`;
+    `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${n} ${n === 1 ? "minute" : "minutes"}.`;
 
   it("no orders", () => expect(companyCodeRefusal([], NOW, { countOpenOrders: true })).toBeNull());
   it("Apply: an open, unpaid order never blocks the code", () =>
@@ -142,6 +142,14 @@ describe("companyCodeRefusal (which of the company's orders count against the co
         { countOpenOrders: true },
       ),
     ).toBe(started(21)));
+  it("says 'minutes' for more than one, 'minute' for one", () => {
+    expect(companyCodeRefusal([{ ...open, createdAt: ago(28) }], NOW, { countOpenOrders: true })).toMatch(
+      /try again in 2 minutes\.$/,
+    );
+    expect(companyCodeRefusal([{ ...open, createdAt: ago(29.5) }], NOW, { countOpenOrders: true })).toMatch(
+      /try again in 1 minute\.$/,
+    );
+  });
   it("at least 1 minute, even at the very end of the window", () => {
     const lastSecond = new Date(NOW.getTime() - (30 * 60 - 1) * 1000);
     expect(companyCodeRefusal([{ ...open, createdAt: lastSecond }], NOW, { countOpenOrders: true })).toBe(started(1));

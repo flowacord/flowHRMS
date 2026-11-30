@@ -7,7 +7,8 @@ import { getDb } from "@/lib/db";
 import { settlePayment } from "./activate";
 import { openCheckoutOrderTx } from "./checkout";
 import { findUsableCoupon, recheckCouponUnderLock } from "./coupon-store";
-import type { CouponTerms } from "./coupons";
+import { couponTriesUsedUp, noteFailedCouponTry, TOO_MANY_COUPON_TRIES } from "./coupon-tries";
+import { couponTerms, type CouponTerms } from "./coupons";
 import type { Buyer } from "./invoice";
 import { buyerSchema, canManageBilling, type BuyerInput } from "./policy";
 import { MAX_ORDER_PAISE, priceChangedMessage, quote, type Cycle } from "./pricing";
@@ -32,9 +33,26 @@ export interface CheckoutOptions {
   prefill: { name: string; email: string };
 }
 
+/**
+ * A refusal says what the page should do besides showing `error`:
+ * - `priceChanged`: the total is now more than the customer saw (an employee
+ *   added, a plan's price or the coupon's terms changed). The page reloads
+ *   its figures and, with a coupon, takes `coupon`'s fresh terms, so it shows
+ *   the new price and the next Pay goes through.
+ * - `couponRefused`: the code itself can't be used now; take it off.
+ * Any other refusal (Razorpay unreachable, too many tries, ...) leaves the
+ * coupon on: pressing Pay again later can still use it.
+ */
 export type StartCheckoutResult =
   | { ok: true; checkout: CheckoutOptions }
-  | { ok: false; error: string; field?: string };
+  | {
+      ok: false;
+      error: string;
+      field?: string;
+      priceChanged?: true;
+      coupon?: CouponTerms;
+      couponRefused?: true;
+    };
 
 const startSchema = z.object({
   planKey: z.string().min(1).max(60),
@@ -45,48 +63,26 @@ const startSchema = z.object({
 
 export type CheckCouponResult = { ok: true; coupon: CouponTerms } | { ok: false; error: string };
 
-// Looking up a code is rate-limited per company (in memory, per server
-// process), so codes can't be guessed: Apply and Pay-with-a-code share one
-// count. Same pattern as lib/signup/contact-check.ts.
-const COUPON_WINDOW_MS = 10 * 60 * 1000;
-const MAX_COUPON_CHECKS = 10;
-const couponChecks = new Map<string, number[]>();
-
-function couponCheckAllowed(key: string): boolean {
-  const now = Date.now();
-  const recent = (couponChecks.get(key) ?? []).filter((t) => now - t < COUPON_WINDOW_MS);
-  if (recent.length >= MAX_COUPON_CHECKS) {
-    couponChecks.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  couponChecks.set(key, recent);
-  if (couponChecks.size > 10_000) couponChecks.clear();
-  return true;
-}
-
 /**
  * The Apply button: can this company use this code? Only the coupon's
  * terms go back to the browser, to show the discount. Paying checks the
  * code again on the server (startCheckoutAction); this is the courtesy.
+ * Failed look-ups here and on Pay count towards one limit (coupon-tries.ts).
  */
-const TOO_MANY_COUPON_TRIES = "Too many tries. Wait a few minutes and try again.";
-
 export async function checkCouponAction(input: { code: string }): Promise<CheckCouponResult> {
   const session = await requireSession({ allowPaused: true });
   if (!canManageBilling(session)) {
     return { ok: false, error: "Only the company's owner or an admin can pay." };
   }
-  if (!couponCheckAllowed(session.tenant.id)) return { ok: false, error: TOO_MANY_COUPON_TRIES };
+  if (couponTriesUsedUp(session.tenant.id)) return { ok: false, error: TOO_MANY_COUPON_TRIES };
   const code = typeof input?.code === "string" ? input.code.slice(0, 60) : "";
   // Only paid orders count here: an order opened and not paid never blocks Apply.
   const found = await findUsableCoupon(getDb(), code, session.tenant.id, new Date(), { countOpenOrders: false });
-  if (!found.ok) return found;
-  const c = found.coupon;
-  return {
-    ok: true,
-    coupon: { code: c.code, kind: c.kind, percent: c.percent, amountRupees: c.amountRupees, capRupees: c.capRupees },
-  };
+  if (!found.ok) {
+    noteFailedCouponTry(session.tenant.id);
+    return { ok: false, error: found.error };
+  }
+  return { ok: true, coupon: couponTerms(found.coupon) };
 }
 
 export async function startCheckoutAction(input: {
@@ -126,13 +122,17 @@ export async function startCheckoutAction(input: {
   const now = new Date();
   const tenantId = session.tenant.id;
   const couponCode = choice.data.couponCode?.trim() || null;
-  // Pay with a code counts against the same limit as Apply, so Pay can't
-  // be used to guess codes either.
-  if (couponCode && !couponCheckAllowed(tenantId)) return { ok: false, error: TOO_MANY_COUPON_TRIES };
+  // Pay with a code shares Apply's limit on failed look-ups, so Pay can't be
+  // used to guess codes either (coupon-tries.ts). Being over the limit isn't
+  // the code's fault: no `couponRefused`, the page keeps the coupon.
+  if (couponCode && couponTriesUsedUp(tenantId)) return { ok: false, error: TOO_MANY_COUPON_TRIES };
   // A first look at the code, for its terms; it is checked again, under
   // the company's checkout lock, before any order is made (checkout.ts).
   const applied = couponCode ? await findUsableCoupon(db, couponCode, tenantId, now, { countOpenOrders: false }) : null;
-  if (applied && !applied.ok) return { ok: false, error: applied.error };
+  if (applied && !applied.ok) {
+    noteFailedCouponTry(tenantId);
+    return { ok: false, error: applied.error, couponRefused: true };
+  }
   const coupon = applied?.coupon ?? null;
 
   const employees = await activeEmployeeCount(tenantId);
@@ -145,7 +145,14 @@ export async function startCheckoutAction(input: {
   }
   // Never charge more than the customer saw (employees added, a plan's
   // price changed, a coupon's terms changed since the page was loaded).
-  if (q.totalPaise > choice.data.quotedTotalPaise) return { ok: false, error: priceChangedMessage(q.totalPaise) };
+  if (q.totalPaise > choice.data.quotedTotalPaise) {
+    return {
+      ok: false,
+      error: priceChangedMessage(q.totalPaise),
+      priceChanged: true,
+      ...(coupon ? { coupon: couponTerms(coupon) } : {}),
+    };
+  }
 
   const buyer: Buyer = {
     name: b.name,
@@ -203,7 +210,12 @@ export async function startCheckoutAction(input: {
         ),
       { timeout: 20_000, maxWait: 10_000 },
     );
-    if (opened.kind === "refused") return { ok: false, error: opened.error };
+    if (opened.kind === "refused") {
+      const r = opened.refusal;
+      return r.kind === "price_changed"
+        ? { ok: false, error: r.error, priceChanged: true, coupon: r.coupon }
+        : { ok: false, error: r.error, couponRefused: true };
+    }
     if (opened.kind === "recently_paid") {
       return {
         ok: false,

@@ -122,13 +122,18 @@ export function SubscribeForm({
     if (!code || couponChecking) return;
     setCouponError(undefined);
     setCouponChecking(true);
-    const result = await checkCouponAction({ code });
-    setCouponChecking(false);
-    if (result.ok) {
-      setCoupon(result.coupon);
-      setCouponInput("");
-    } else {
-      setCouponError(result.error);
+    try {
+      const result = await checkCouponAction({ code });
+      if (result.ok) {
+        setCoupon(result.coupon);
+        setCouponInput("");
+      } else {
+        setCouponError(result.error);
+      }
+    } catch {
+      setCouponError("We couldn't check that code. Try again.");
+    } finally {
+      setCouponChecking(false);
     }
   }
 
@@ -161,12 +166,21 @@ export function SubscribeForm({
     ]);
     if (!started.ok) {
       setPhase({ name: "choose" });
-      if (started.field) setErrors({ [started.field]: started.error });
-      else {
-        setFormError(started.error);
-        // With a coupon applied, any refusal other than a price change is
-        // about the coupon, so take it off; the message says why.
-        if (coupon && !started.error.startsWith("The price has changed")) setCoupon(null);
+      if (started.field) {
+        setErrors({ [started.field]: started.error });
+        return;
+      }
+      setFormError(started.error);
+      // Only a refusal of the code itself takes the coupon off; the message
+      // says why. Anything else (Razorpay unreachable, too many tries, ...)
+      // leaves it on for the next try.
+      if (started.couponRefused) setCoupon(null);
+      if (started.priceChanged) {
+        // The total is now more than shown: take the coupon's current terms
+        // and reload the employee count and plan prices, so the summary
+        // shows the new price and pressing Pay again goes through.
+        if (started.coupon) setCoupon(started.coupon);
+        router.refresh();
       }
       return;
     }
