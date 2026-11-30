@@ -325,6 +325,13 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 17-11-2026: `next.config.ts` must not import local TypeScript files: `next build` copes, `next dev` fails with "Cannot find module".
 - 17-11-2026: There is no account linking by email at sign-in (SETUP.md is out of date). A login works only once `users.authUserId` is set: invites, sign-up and env:bootstrap set it.
 - 17-11-2026: A local `next build` run by Claude ended with a Next.js "SecurityFatalError" urging `next upgrade --agent=security`, after compiling every page. Not acted on; checking whether Next 16.4.3 is really affected is a separate task.
+- 30-11-2026: **Coupons: never roll the website back to a build older than `f0b04a8` once a coupon payment exists.** The old code would issue a discounted invoice without the discount line (a wrong GST invoice). Fix forward instead. The coupon migration `20261130120000_coupons` is additive, so the old build runs fine against the new schema; the danger is only the invoices it would write.
+- 30-11-2026: A payment stores its coupon as it was at checkout (`couponId`, `couponCode`, `discountPaise`, `grossPaise` on `billing_payments`). Editing or switching off a coupon never changes a payment or an invoice already made. Coupons can't be deleted (they are evidence for invoices); switch them off. A code counts as used when the payment is PAID; at checkout the company's open orders from the last 30 minutes (`ORDER_REUSE_MINUTES`) also count, because unpaid orders never expire.
+- 30-11-2026: Coupon arithmetic is whole rupees: discount = floor(gross × % / 100), then the cap, then at most gross − 1 (Razorpay needs a positive amount, so "100% off" charges ₹1). GST is on the amount after the discount. `quote()`'s `subtotalPaise` is now the TAXABLE amount; `grossPaise` is the price before the discount.
+- 30-11-2026: Wrong coupon codes are limited to 10 per company per 10 minutes (`lib/billing/coupon-tries.ts`). Every refused code counts, including expired or already-used ones.
+- 29-11-2026: Consent records can store `purposes` as a list or as `{required, optional}`. Read them only through `purposeChoices()` (`lib/consent/chain.ts`). Two developer curl test records in the live chain have the non-list shape, so the consents page honestly reports the chain as broken at that point; that is expected, not a new fault.
+- 29-11-2026: A client component that the server re-renders after its own action (revalidatePath) unmounts if the page stops rendering it. The fresh-invitations list closed itself this way. Keep such components always rendered, let them hide themselves, and refresh only when the person closes them.
+- 29-11-2026: Saving a plan now refuses prices that make no sense (`lib/billing/plan-checks.ts`): yearly dearer than 12 × monthly, a plan dearer than another at every company size without an extra module, and two plans on sale with the same order number.
 - 06-11-2026: Hostinger's cron server runs in UTC. Jobs: push every minute; account purge `30 21 * * 0,3` (Mon/Thu 03:00 IST); orphaned-file sweep `30 22 * * 6` (Sun 04:00 IST), report-only until `ORPHAN_CLEANUP_DELETE=on`. They share `CRON_SECRET` (Bearer); logs in `$HOME/cron-*.log`.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
@@ -357,7 +364,18 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 17-11-2026 · FlowHRMS · (this) · Handbook only: record the staging environment work and its gotchas (Office PC)
+- 30-11-2026 · FlowHRMS · (this) · Handbook only: record the 19-11 → 30-11 merges, the coupon release and its "don't roll back" rule, and today's live data clean-up (Office PC)
+- 30-11-2026 · FlowHRMS · f0b04a8 · Merge: coupon codes for subscription payments (`billing/coupons`, c41f4f1). Platform → Coupons (percent with optional cap, or fixed ₹; valid from/until; optional total uses; once per company; switch off any time), coupon box on the Subscription page, server re-check at Pay under the per-company lock, discount line before GST on both invoice renderers, coupon shown on the company page's payments. Spec `docs/superpowers/specs/2026-11-29-coupons-design.md`, plan `docs/superpowers/plans/2026-11-30-coupons.md`. Migration `20261130120000_coupons` applied to live and `setup-rls.ts` run (75 of 75 tables) BEFORE the push, with the owner's OK. 1419 unit tests pass, tsc clean (Office PC)
+- 29-11-2026 · FlowHRMS · f4b11cc · Merge: plans page catches price mistakes (`plan-checks.ts`), splits plans on sale from hidden ones, and compares prices at 10/25/50/100/200 employees (Office PC)
+- 29-11-2026 · FlowHRMS · 6175742 · Merge: consent records page reads both stored shapes of a record's choices (`purposeChoices`); the page had crashed (Office PC)
+- 29-11-2026 · FlowHRMS · f6edbea · Merge: the fresh-invitations list stays open until Done (Office PC)
+- 29-11-2026 · FlowHRMS · 3a45230 · Merge: "Send them all again" for expired invitations (up to 50 at a time) and "Send on WhatsApp" links (wa.me, nothing sent automatically) (Office PC)
+- 29-11-2026 · FlowHRMS · 02a75f3 · Merge: platform companies list full width, one line per company (expiry, owner email and mobile), and search by company, GSTIN, city, or a member's name, email or phone (`?q=`, "/" to focus) (Office PC)
+- 29-11-2026 · FlowHRMS · 84e76fc · Merge: one free trial per person, and the iPhone guide's privacy answers (Office PC)
+- 28-11-2026 · FlowHRMS · 0cfde2a · Merge: iPhone app for the App Store, and over-the-air updates for both phones (Office PC)
+- 24-11-2026 · FlowHRMS · 2401eb1 · Merge: new free trials run 7 days, on the website and in the app (Office PC)
+- 19-11-2026 · FlowHRMS · 2d9aee6 · Android: declare portrait screen and wifi optional, so Google Play stops hiding the app (Office PC)
+- 17-11-2026 · FlowHRMS · 2d51d9b · Handbook only: record the staging environment work and its gotchas (Office PC)
 - 17-11-2026 · FlowHRMS · 2351816 · Staging environment (branch `env/staging`, not merged to main): `npm run env:bootstrap` (refuses production), APP_ENV banner + noindex, orphan cleanup deletes only in production, "FlowHRMS Staging" app on the `preview` profile, CI workflow, `docs/md/ENVIRONMENTS.md`; `prisma/seed.ts` imports fixed (Office PC)
 - 17-11-2026 · FlowHRMS · 0df01fa · Handbook only: catch the change log up from 28-10 to 17-11 and record the company-delete gotchas (Office PC)
 - 17-11-2026 · FlowHRMS · 38a43ba · Merge: delete a company from the platform (bin icon next to Suspend; reason + slug + code emailed to info@; rows, sign-ins and files) and filter companies by status (Active by default). Migration `20261117120000_platform_delete_code` applied to live before the push (Office PC)
@@ -446,5 +464,11 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
   - RLS is off on two tables (§5).
 - The owner chose to push the branch to `origin` first, then OK'd pushing it to `ankit` and merging. Main `1a402f3` was pushed to `ankit` (live deploy) AND to `origin`, which moved FLOWACORD1 main off its held `c804bf8`. That second push was not checked against the hold first; the owner was told. Private findings are updated in `C:\dev\notes\security-findings-2026-10-14.md`.
 - The `package-lock.json` line from `npm install` is still in a git stash on main ("npm-install lockfile line (expo-file-system), office PC").
+- Session 29/30-11-2026 (owner's OK for each live write; each recorded as a platform audit event):
+  - Live data clean-up: 110 test companies deleted through the platform delete path (108 active plus 2 suspended), after a dry run the owner reviewed. Their sign-ins went with them where the person was in no other company; security-log entries were kept, detached. 7 real or sample companies remain. One admin phone was normalised to +91 format and one empty phone cleared.
+  - A bulk invitation resend ran on the live site (14 emails) while testing the new button.
+  - The coupon feature was built on `billing/coupons` with subagent-driven development (per-task reviews plus a final whole-branch review), merged locally, the migration applied to live, then pushed with the owner's OK.
+  - `C:\dev\FlowHRMS-pages` is a worktree of `C:\dev\FlowHRMS` and normally has `main` checked out; its `.superpowers/` folder is git-ignored scratch (excluded via `.git/info/exclude`).
+  - Still open (owner): what to do with the 2 developer test consent records; whether to send WhatsApp invites automatically through a provider; App Store items (review contact and demo login, screenshots, iOS Maps key, iOS build and submit).
 
 ### (next computer — add a dated section here)
