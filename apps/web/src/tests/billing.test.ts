@@ -116,6 +116,47 @@ describe("quote", () => {
   });
 });
 
+describe("quote with a coupon", () => {
+  const pct25 = { code: "SAVE25", kind: "PERCENT" as const, percent: 25, amountRupees: null, capRupees: null };
+  const fixed500 = { code: "FLAT500", kind: "FIXED" as const, percent: null, amountRupees: 500, capRupees: null };
+
+  it("changes nothing without a coupon", () => {
+    const q = quote({ plan: CORE, cycle: "ANNUAL", employees: 30, sellerState: "Odisha", buyerState: "Delhi" });
+    expect(q.grossPaise).toBe(1744000);
+    expect(q.subtotalPaise).toBe(1744000);
+    expect(q.discountPaise).toBe(0);
+    expect(q.couponCode).toBeNull();
+    expect(q.igstPaise).toBe(313920);
+    expect(q.totalPaise).toBe(2057920);
+  });
+
+  it("takes a percentage off before GST", () => {
+    const q = quote({ plan: CORE, cycle: "ANNUAL", employees: 30, sellerState: "Odisha", buyerState: "Delhi", coupon: pct25 });
+    expect(q.grossPaise).toBe(1744000);
+    expect(q.discountPaise).toBe(436000);
+    expect(q.subtotalPaise).toBe(1308000);
+    expect(q.couponCode).toBe("SAVE25");
+    expect(q.igstPaise).toBe(235440);
+    expect(q.totalPaise).toBe(1543440);
+  });
+
+  it("keeps GST in whole paise when the gross is odd", () => {
+    const odd = { ...CORE, priceAnnual: 17449 };
+    const q = quote({ plan: odd, cycle: "ANNUAL", employees: 1, sellerState: "Odisha", buyerState: "Delhi", coupon: pct25 });
+    expect(q.discountPaise).toBe(436200);
+    for (const n of [q.cgstPaise, q.sgstPaise, q.igstPaise]) expect(Number.isInteger(n)).toBe(true);
+    const intra = quote({ plan: odd, cycle: "ANNUAL", employees: 1, sellerState: "Odisha", buyerState: "Odisha", coupon: pct25 });
+    for (const n of [intra.cgstPaise, intra.sgstPaise, intra.igstPaise]) expect(Number.isInteger(n)).toBe(true);
+  });
+
+  it("splits GST between CGST and SGST after a fixed discount", () => {
+    const q = quote({ plan: CORE, cycle: "MONTHLY", employees: 10, sellerState: "Odisha", buyerState: "Odisha", coupon: fixed500 });
+    expect(q.subtotalPaise).toBe(99900);
+    expect(q.cgstPaise).toBe(8991);
+    expect(q.sgstPaise).toBe(8991);
+  });
+});
+
 describe("period", () => {
   it("adds calendar months, clamping to the month's end", () => {
     expect(addMonths(new Date("2026-01-31T10:00:00Z"), 1).toISOString()).toBe("2026-02-28T10:00:00.000Z");
