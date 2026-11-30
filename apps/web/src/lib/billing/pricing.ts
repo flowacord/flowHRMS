@@ -145,6 +145,11 @@ export function formatPaise(paise: number): string {
   })}`;
 }
 
+/** Checkout refuses an order for more than the customer was shown. */
+export function priceChangedMessage(totalPaise: number): string {
+  return `The price has changed to ${formatPaise(totalPaise)}. Check it and press Pay again.`;
+}
+
 /** Like formatPaise, but a negative amount reads "−₹4,360", not "₹-4,360". */
 export function formatSignedPaise(paise: number): string {
   return paise < 0 ? `−${formatPaise(-paise)}` : formatPaise(paise);

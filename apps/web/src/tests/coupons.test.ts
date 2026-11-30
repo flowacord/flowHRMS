@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   companyHoldsCode,
-  companyUsedCode,
+  companyCodeRefusal,
   couponDiscountRupees,
   couponInputSchema,
   couponRefusal,
@@ -102,26 +102,49 @@ describe("companyHoldsCode", () => {
   it("a failed order", () => expect(companyHoldsCode([{ status: "FAILED", createdAt: ago(1) }], NOW)).toBe(false));
 });
 
-describe("companyUsedCode (which orders count against the code)", () => {
+describe("companyCodeRefusal (which of the company's orders count against the code)", () => {
   const NOW = new Date("2026-12-05T06:00:00Z");
   const ago = (minutes: number) => new Date(NOW.getTime() - minutes * 60 * 1000);
   const open = { id: "open-1", status: "CREATED", createdAt: ago(5) };
   const paid = { id: "paid-1", status: "PAID", createdAt: ago(60 * 24 * 90) };
+  const USED = "Your company has already used that code.";
+  const started = (n: number) =>
+    `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${n} minutes.`;
 
+  it("no orders", () => expect(companyCodeRefusal([], NOW, { countOpenOrders: true })).toBeNull());
   it("Apply: an open, unpaid order never blocks the code", () =>
-    expect(companyUsedCode([open], NOW, { countOpenOrders: false })).toBe(false));
+    expect(companyCodeRefusal([open], NOW, { countOpenOrders: false })).toBeNull());
   it("Apply: a paid order does", () =>
-    expect(companyUsedCode([open, paid], NOW, { countOpenOrders: false })).toBe(true));
-  it("Pay: another open order with the code blocks it", () =>
-    expect(companyUsedCode([open], NOW, { countOpenOrders: true })).toBe(true));
+    expect(companyCodeRefusal([open, paid], NOW, { countOpenOrders: false })).toBe(USED));
+  it("Pay: another open order with the code blocks it, saying when to try again", () =>
+    expect(companyCodeRefusal([open], NOW, { countOpenOrders: true })).toBe(started(25)));
   it("Pay: the order being reused for this same purchase doesn't", () =>
-    expect(companyUsedCode([open], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] })).toBe(false));
+    expect(companyCodeRefusal([open], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] })).toBeNull());
   it("Pay: ignoring the reused order still sees a second open one", () =>
     expect(
-      companyUsedCode([open, { ...open, id: "open-2" }], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] }),
-    ).toBe(true));
-  it("Pay: a paid order blocks it even when an open one is ignored", () =>
-    expect(companyUsedCode([open, paid], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] })).toBe(true));
+      companyCodeRefusal([open, { ...open, id: "open-2" }], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] }),
+    ).toBe(started(25)));
+  it("Pay: a paid order says 'already used', even with an open one too", () =>
+    expect(companyCodeRefusal([open, paid], NOW, { countOpenOrders: true })).toBe(USED));
+  it("Pay: a paid order blocks it even when the open one is ignored", () =>
+    expect(companyCodeRefusal([open, paid], NOW, { countOpenOrders: true, ignoreOrderIds: ["open-1"] })).toBe(USED));
+  it("Pay: an open order past the reuse window doesn't block", () =>
+    expect(companyCodeRefusal([{ ...open, createdAt: ago(31) }], NOW, { countOpenOrders: true })).toBeNull());
+  it("Pay: failed orders don't block", () =>
+    expect(companyCodeRefusal([{ ...open, status: "FAILED" }], NOW, { countOpenOrders: true })).toBeNull());
+  it("minutes count from the newest open order, rounded up", () =>
+    expect(
+      companyCodeRefusal(
+        [{ ...open, createdAt: ago(20) }, { ...open, id: "open-2", createdAt: new Date(NOW.getTime() - 9.5 * 60 * 1000) }],
+        NOW,
+        { countOpenOrders: true },
+      ),
+    ).toBe(started(21)));
+  it("at least 1 minute, even at the very end of the window", () => {
+    const lastSecond = new Date(NOW.getTime() - (30 * 60 - 1) * 1000);
+    expect(companyCodeRefusal([{ ...open, createdAt: lastSecond }], NOW, { countOpenOrders: true })).toBe(started(1));
+    expect(companyCodeRefusal([{ ...open, createdAt: ago(30) }], NOW, { countOpenOrders: true })).toBe(started(1));
+  });
 });
 
 describe("IST day bounds", () => {

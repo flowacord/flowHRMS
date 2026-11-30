@@ -82,7 +82,8 @@ export function companyHoldsCode(orders: Array<{ status: string; createdAt: Date
 }
 
 /**
- * "Your company has already used that code", decided at each step:
+ * What to say when the company's own orders with the code stand in the
+ * way, or null when they don't. Decided at each step:
  *
  * - Apply (`countOpenOrders: false`): only paid orders count. An order
  *   opened and not paid (the Razorpay window closed) never blocks Apply.
@@ -90,15 +91,24 @@ export function companyHoldsCode(orders: Array<{ status: string; createdAt: Date
  *   open order with the code counts too, so two orders can't both carry it
  *   at once — except the order this exact purchase is about to reuse
  *   (`ignoreOrderIds`), so pressing Pay again isn't refused.
+ *
+ * A paid order means the code is used. An open one only means a payment
+ * was started, so the words say that, and when the code frees up again:
+ * once the newest open order is past the reuse window.
  */
-export function companyUsedCode(
+export function companyCodeRefusal(
   orders: Array<{ id: string; status: string; createdAt: Date }>,
   now: Date,
   opts: { countOpenOrders: boolean; ignoreOrderIds?: string[] },
-): boolean {
+): string | null {
   const ignore = new Set(opts.ignoreOrderIds ?? []);
   const counted = orders.filter((o) => !ignore.has(o.id) && (opts.countOpenOrders || o.status === "PAID"));
-  return companyHoldsCode(counted, now);
+  if (!companyHoldsCode(counted, now)) return null;
+  if (counted.some((o) => o.status === "PAID")) return "Your company has already used that code.";
+  const newest = Math.max(...counted.filter((o) => o.status === "CREATED").map((o) => o.createdAt.getTime()));
+  const msLeft = newest + ORDER_REUSE_MINUTES * 60 * 1000 - now.getTime();
+  const minutes = Math.max(1, Math.ceil(msLeft / (60 * 1000)));
+  return `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${minutes} minutes.`;
 }
 
 /** One line for the platform list, e.g. "25% off, at most ₹2,000 · 1 Dec 2026–31 Dec 2026 · once per company". */

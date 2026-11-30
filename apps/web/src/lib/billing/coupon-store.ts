@@ -1,7 +1,14 @@
 import "server-only";
 
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
-import { companyUsedCode, couponRefusal, normaliseCouponCode, type CouponRecord } from "./coupons";
+import {
+  companyCodeRefusal,
+  couponRefusal,
+  normaliseCouponCode,
+  type CouponRecord,
+  type CouponTerms,
+} from "./coupons";
+import { priceChangedMessage } from "./pricing";
 
 type Tx = Prisma.TransactionClient;
 
@@ -11,8 +18,8 @@ export type UsableCoupon = { ok: true; coupon: CouponRecord & { id: string } } |
  * Can this company use this code now? Reads the coupon and how often it has
  * been used, then applies the rules in coupons.ts (couponRefusal).
  *
- * `opts` says which of the company's own orders count as it having used
- * the code (companyUsedCode): by default only paid ones — what Apply asks.
+ * `opts` says which of the company's own orders stand in the way
+ * (companyCodeRefusal): by default only paid ones — what Apply asks.
  * Checkout asks again under the company's lock with `countOpenOrders` and
  * the order it is about to reuse in `ignoreOrderIds`.
  */
@@ -49,6 +56,38 @@ export async function findUsableCoupon(
     validUntil: row.validUntil,
     maxUses: row.maxUses,
   };
-  const refusal = couponRefusal(coupon, { now, paidUses, usedByCompany: companyUsedCode(ours, now, opts) });
+  // The coupon's own rules first (switched off, dates, fully used), then
+  // the company's orders with it.
+  const refusal =
+    couponRefusal(coupon, { now, paidUses, usedByCompany: false }) ?? companyCodeRefusal(ours, now, opts);
   return refusal ? { ok: false, error: refusal } : { ok: true, coupon };
+}
+
+/**
+ * Checkout's second look at the code, run by openCheckoutOrderTx once it
+ * holds the company's lock (checkout.ts): the company's open orders with
+ * the code count now, except the ones in `ignoreOrderIds` (the order this
+ * same purchase would reuse). The price is worked out again with the terms
+ * just read, and refused only if it is now more than the customer saw.
+ * Returns the words to show, or null when the code can be used.
+ */
+export async function recheckCouponUnderLock(
+  tx: Tx,
+  input: {
+    code: string;
+    tenantId: string;
+    now: Date;
+    ignoreOrderIds: string[];
+    quotedTotalPaise: number;
+    /** The order total with these coupon terms. */
+    totalWith: (terms: CouponTerms) => number;
+  },
+): Promise<string | null> {
+  const again = await findUsableCoupon(tx, input.code, input.tenantId, input.now, {
+    countOpenOrders: true,
+    ignoreOrderIds: input.ignoreOrderIds,
+  });
+  if (!again.ok) return again.error;
+  const total = input.totalWith(again.coupon);
+  return total > input.quotedTotalPaise ? priceChangedMessage(total) : null;
 }

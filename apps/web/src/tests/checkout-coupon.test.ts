@@ -7,6 +7,8 @@
 import { describe, expect, it } from "vitest";
 import type { Prisma } from "@/generated/prisma/client";
 import { openCheckoutOrderTx } from "@/lib/billing/checkout";
+import { recheckCouponUnderLock } from "@/lib/billing/coupon-store";
+import type { CouponTerms } from "@/lib/billing/coupons";
 import { quote } from "@/lib/billing/pricing";
 
 const NOW = new Date("2026-12-05T06:00:00.000Z");
@@ -49,15 +51,15 @@ function fakeTx(existing: Array<Record<string, unknown>> = []) {
   return { tx, log, created, audits, createOrder };
 }
 
-function input(stillUsable: (ignore: string[]) => Promise<string | null>) {
+function input(stillUsable: (ignore: string[]) => Promise<string | null>, quoted = q) {
   return {
     tenant: { id: "t1", name: "Demo Co", slug: "demo" },
     plan: { id: "p1", key: "core", name: "Core" },
-    quote: q,
+    quote: quoted,
     buyer: BUYER,
     createdById: "u1",
     now: NOW,
-    coupon: { id: "c1", code: "DIWALI25", stillUsable },
+    coupon: { id: "c1", code: "DIWALI25", stillUsable } as { id: string; code: string; stillUsable: typeof stillUsable } | null,
   };
 }
 
@@ -151,5 +153,124 @@ describe("opening an order with a coupon", () => {
     );
     expect(result).toEqual({ kind: "created", orderId: "order_new" });
     expect(seen).toEqual([[]]);
+  });
+
+  it("a coupon that takes nothing off is still recorded on the payment", async () => {
+    // 1% of ₹50 rounds down to ₹0.
+    const tiny = { ...PLAN, priceMonthly: 50 };
+    const zero = quote({
+      plan: tiny,
+      cycle: "MONTHLY",
+      employees: 1,
+      sellerState: "Rajasthan",
+      buyerState: "Rajasthan",
+      coupon: { ...COUPON, percent: 1 },
+    });
+    expect(zero.discountPaise).toBe(0);
+    const f = fakeTx();
+    const result = await openCheckoutOrderTx(f.tx, input(async () => null, zero), f.createOrder);
+    expect(result.kind).toBe("created");
+    expect(f.created[0]).toMatchObject({ couponId: "c1", couponCode: "DIWALI25", discountPaise: 0, grossPaise: zero.grossPaise });
+  });
+});
+
+describe("opening an order without a coupon", () => {
+  it("writes the row as before coupons: no coupon, no discount, no gross", async () => {
+    const plain = quote({ plan: PLAN, cycle: "MONTHLY", employees: 30, sellerState: "Rajasthan", buyerState: "Rajasthan" });
+    const f = fakeTx();
+    const result = await openCheckoutOrderTx(f.tx, { ...input(async () => null, plain), coupon: null }, f.createOrder);
+    expect(result.kind).toBe("created");
+    expect(f.created[0]).toMatchObject({ couponId: null, couponCode: null, discountPaise: 0, grossPaise: null });
+    expect(f.audits[0].after).toMatchObject({ couponCode: null, discountPaise: 0 });
+  });
+});
+
+describe("checking the coupon again under the checkout lock", () => {
+  const ROW = {
+    id: "c1",
+    code: "DIWALI25",
+    kind: "PERCENT" as const,
+    percent: 25,
+    amountRupees: null,
+    capRupees: null,
+    active: true,
+    validFrom: new Date("2026-12-01T00:00:00Z"),
+    validUntil: null,
+    maxUses: null,
+  };
+  const STARTED = (n: number) =>
+    `Your company started a payment with that code a few minutes ago. Complete it, or try again in ${n} minutes.`;
+
+  function couponTx(opts: { row?: typeof ROW | null; paidUses?: number; ours?: Array<{ id: string; status: string; createdAt: Date }> }) {
+    const wheres: unknown[] = [];
+    const tx = {
+      coupon: { findUnique: async () => (opts.row === undefined ? ROW : opts.row) },
+      billingPayment: {
+        count: async ({ where }: { where: unknown }) => {
+          wheres.push(where);
+          return opts.paidUses ?? 0;
+        },
+        findMany: async ({ where }: { where: unknown }) => {
+          wheres.push(where);
+          return opts.ours ?? [];
+        },
+      },
+    } as unknown as Prisma.TransactionClient;
+    return { tx, wheres };
+  }
+  const totals: CouponTerms[] = [];
+  const recheck = (tx: Prisma.TransactionClient, over: Partial<Parameters<typeof recheckCouponUnderLock>[1]> = {}) =>
+    recheckCouponUnderLock(tx, {
+      code: "DIWALI25",
+      tenantId: "t1",
+      now: NOW,
+      ignoreOrderIds: [],
+      quotedTotalPaise: q.totalPaise,
+      totalWith: (terms) => {
+        totals.push(terms);
+        return q.totalPaise;
+      },
+      ...over,
+    });
+  const openOrder = { id: "row-open", status: "CREATED", createdAt: new Date(NOW.getTime() - 5 * 60 * 1000) };
+
+  it("passes a usable code, re-pricing with the terms just read", async () => {
+    totals.length = 0;
+    const { tx, wheres } = couponTx({});
+    expect(await recheck(tx)).toBeNull();
+    expect(totals[0]).toMatchObject({ code: "DIWALI25", kind: "PERCENT", percent: 25 });
+    expect(wheres).toEqual([{ couponId: "c1", status: "PAID" }, { tenantId: "t1", couponId: "c1" }]);
+  });
+
+  it("counts the company's other open order with the code", async () => {
+    const { tx } = couponTx({ ours: [openOrder] });
+    expect(await recheck(tx)).toBe(STARTED(25));
+  });
+
+  it("doesn't count the order this same purchase reuses", async () => {
+    const { tx } = couponTx({ ours: [openOrder] });
+    expect(await recheck(tx, { ignoreOrderIds: ["row-open"] })).toBeNull();
+  });
+
+  it("a paid use still reads 'already used'", async () => {
+    const { tx } = couponTx({ ours: [openOrder, { id: "row-paid", status: "PAID", createdAt: new Date("2026-06-01T00:00:00Z") }] });
+    expect(await recheck(tx, { ignoreOrderIds: ["row-open"] })).toBe("Your company has already used that code.");
+  });
+
+  it("refuses a code switched off since Apply", async () => {
+    const { tx } = couponTx({ row: { ...ROW, active: false } });
+    expect(await recheck(tx)).toBe("That code isn't valid.");
+  });
+
+  it("refuses when the terms now give a higher total than the customer saw", async () => {
+    const { tx } = couponTx({});
+    expect(await recheck(tx, { totalWith: () => q.totalPaise + 100 })).toBe(
+      `The price has changed to ₹${((q.totalPaise + 100) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}. Check it and press Pay again.`,
+    );
+  });
+
+  it("doesn't refuse when the terms now give a lower total", async () => {
+    const { tx } = couponTx({});
+    expect(await recheck(tx, { totalWith: () => q.totalPaise - 100 })).toBeNull();
   });
 });

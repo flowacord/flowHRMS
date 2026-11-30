@@ -33,7 +33,7 @@ export type OpenOrderResult =
  * and a code switched off since Apply is refused (`kind: "refused"`, no
  * order, no row). `stillUsable` gets the id of the order this purchase
  * would reuse, so pressing Pay again for the same purchase isn't counted
- * as a second use (coupons.ts, companyUsedCode).
+ * as a second use (coupon-store.ts, recheckCouponUnderLock).
  */
 export async function openCheckoutOrderTx(
   tx: Tx,
@@ -118,7 +118,8 @@ export async function openCheckoutOrderTx(
       couponId: coupon?.id ?? null,
       couponCode: coupon?.code ?? null,
       discountPaise: q.discountPaise,
-      grossPaise: q.grossPaise,
+      // Only with a coupon: rows without one are written as before coupons.
+      grossPaise: coupon ? q.grossPaise : null,
       razorpayOrderId: order.id,
       buyer: buyer as unknown as object,
       createdById: input.createdById,

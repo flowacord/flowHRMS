@@ -6,11 +6,11 @@ import { requireSession } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
 import { settlePayment } from "./activate";
 import { openCheckoutOrderTx } from "./checkout";
-import { findUsableCoupon } from "./coupon-store";
+import { findUsableCoupon, recheckCouponUnderLock } from "./coupon-store";
 import type { CouponTerms } from "./coupons";
 import type { Buyer } from "./invoice";
 import { buyerSchema, canManageBilling, type BuyerInput } from "./policy";
-import { formatPaise, MAX_ORDER_PAISE, quote, type Cycle } from "./pricing";
+import { MAX_ORDER_PAISE, priceChangedMessage, quote, type Cycle } from "./pricing";
 import { createOrder, RazorpayError, razorpayKeys } from "./razorpay";
 import { sellerGaps } from "./seller";
 import { checkoutSignatureValid } from "./signature";
@@ -45,8 +45,9 @@ const startSchema = z.object({
 
 export type CheckCouponResult = { ok: true; coupon: CouponTerms } | { ok: false; error: string };
 
-// Apply is rate-limited per company (in memory, per server process), so
-// it can't be used to guess codes. Same pattern as lib/signup/contact-check.ts.
+// Looking up a code is rate-limited per company (in memory, per server
+// process), so codes can't be guessed: Apply and Pay-with-a-code share one
+// count. Same pattern as lib/signup/contact-check.ts.
 const COUPON_WINDOW_MS = 10 * 60 * 1000;
 const MAX_COUPON_CHECKS = 10;
 const couponChecks = new Map<string, number[]>();
@@ -69,14 +70,14 @@ function couponCheckAllowed(key: string): boolean {
  * terms go back to the browser, to show the discount. Paying checks the
  * code again on the server (startCheckoutAction); this is the courtesy.
  */
+const TOO_MANY_COUPON_TRIES = "Too many tries. Wait a few minutes and try again.";
+
 export async function checkCouponAction(input: { code: string }): Promise<CheckCouponResult> {
   const session = await requireSession({ allowPaused: true });
   if (!canManageBilling(session)) {
     return { ok: false, error: "Only the company's owner or an admin can pay." };
   }
-  if (!couponCheckAllowed(session.tenant.id)) {
-    return { ok: false, error: "Too many tries. Wait a few minutes and try again." };
-  }
+  if (!couponCheckAllowed(session.tenant.id)) return { ok: false, error: TOO_MANY_COUPON_TRIES };
   const code = typeof input?.code === "string" ? input.code.slice(0, 60) : "";
   // Only paid orders count here: an order opened and not paid never blocks Apply.
   const found = await findUsableCoupon(getDb(), code, session.tenant.id, new Date(), { countOpenOrders: false });
@@ -87,9 +88,6 @@ export async function checkCouponAction(input: { code: string }): Promise<CheckC
     coupon: { code: c.code, kind: c.kind, percent: c.percent, amountRupees: c.amountRupees, capRupees: c.capRupees },
   };
 }
-
-const priceChanged = (totalPaise: number) =>
-  `The price has changed to ${formatPaise(totalPaise)}. Check it and press Pay again.`;
 
 export async function startCheckoutAction(input: {
   planKey: string;
@@ -128,6 +126,9 @@ export async function startCheckoutAction(input: {
   const now = new Date();
   const tenantId = session.tenant.id;
   const couponCode = choice.data.couponCode?.trim() || null;
+  // Pay with a code counts against the same limit as Apply, so Pay can't
+  // be used to guess codes either.
+  if (couponCode && !couponCheckAllowed(tenantId)) return { ok: false, error: TOO_MANY_COUPON_TRIES };
   // A first look at the code, for its terms; it is checked again, under
   // the company's checkout lock, before any order is made (checkout.ts).
   const applied = couponCode ? await findUsableCoupon(db, couponCode, tenantId, now, { countOpenOrders: false }) : null;
@@ -144,7 +145,7 @@ export async function startCheckoutAction(input: {
   }
   // Never charge more than the customer saw (employees added, a plan's
   // price changed, a coupon's terms changed since the page was loaded).
-  if (q.totalPaise > choice.data.quotedTotalPaise) return { ok: false, error: priceChanged(q.totalPaise) };
+  if (q.totalPaise > choice.data.quotedTotalPaise) return { ok: false, error: priceChangedMessage(q.totalPaise) };
 
   const buyer: Buyer = {
     name: b.name,
@@ -187,18 +188,15 @@ export async function startCheckoutAction(input: {
               id: coupon.id,
               code: coupon.code,
               // Run by openCheckoutOrderTx after it holds the company's lock.
-              // Open orders with the code count now, except the one this
-              // same purchase would reuse.
-              stillUsable: async (ignoreOrderIds) => {
-                const again = await findUsableCoupon(tx, coupon.code, tenantId, now, {
-                  countOpenOrders: true,
+              stillUsable: (ignoreOrderIds) =>
+                recheckCouponUnderLock(tx, {
+                  code: coupon.code,
+                  tenantId,
+                  now,
                   ignoreOrderIds,
-                });
-                if (!again.ok) return again.error;
-                // Terms edited since the first look: the price above is stale.
-                const fresh = priceFor(again.coupon);
-                return fresh.totalPaise === q.totalPaise ? null : priceChanged(fresh.totalPaise);
-              },
+                  quotedTotalPaise: choice.data.quotedTotalPaise,
+                  totalWith: (terms) => priceFor(terms).totalPaise,
+                }),
             },
           },
           createOrder,
