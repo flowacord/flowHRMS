@@ -23,7 +23,7 @@ export interface InvoiceLine {
   sac: string;
   quantity: number;
   /** What one of `quantity` is: "plan" (the base price), "employee". */
-  unit: "plan" | "employee";
+  unit: "plan" | "employee" | "discount";
   rateRupees: number;
   amountPaise: number;
 }
@@ -44,6 +44,10 @@ export interface InvoiceDoc {
   igstPaise: number;
   totalPaise: number;
   amountInWords: string;
+  /** Only on an invoice that carried a coupon. `subtotalPaise` is then gross less the discount. */
+  couponCode?: string;
+  discountPaise?: number;
+  grossPaise?: number;
   period: { start: string; end: string };
   payment: { gateway: "Razorpay"; paymentId: string; orderId: string; method: string | null };
 }
@@ -67,6 +71,9 @@ export function buildInvoice(input: {
   sgstPaise: number;
   igstPaise: number;
   totalPaise: number;
+  couponCode?: string | null;
+  discountPaise?: number;
+  grossPaise?: number;
   periodStart: Date;
   periodEnd: Date;
   paymentId: string;
@@ -94,6 +101,18 @@ export function buildInvoice(input: {
       amountPaise: input.extraEmployees * input.extraRateRupees * 100,
     });
   }
+  const discountPaise = input.discountPaise ?? 0;
+  const hasDiscount = discountPaise > 0;
+  if (hasDiscount) {
+    lines.push({
+      description: `Discount — coupon ${input.couponCode ?? ""}`.trimEnd(),
+      sac: input.seller.sac,
+      quantity: 1,
+      unit: "discount",
+      rateRupees: -discountPaise / 100,
+      amountPaise: -discountPaise,
+    });
+  }
   return {
     number: input.number,
     issuedAt: input.issuedAt.toISOString(),
@@ -108,6 +127,13 @@ export function buildInvoice(input: {
     igstPaise: input.igstPaise,
     totalPaise: input.totalPaise,
     amountInWords: rupeesInWords(input.totalPaise),
+    ...(hasDiscount
+      ? {
+          couponCode: input.couponCode ?? undefined,
+          discountPaise,
+          grossPaise: input.grossPaise,
+        }
+      : {}),
     period: { start: input.periodStart.toISOString(), end: input.periodEnd.toISOString() },
     payment: { gateway: "Razorpay", paymentId: input.paymentId, orderId: input.orderId, method: input.method },
   };

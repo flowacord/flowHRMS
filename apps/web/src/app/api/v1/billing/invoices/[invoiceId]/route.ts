@@ -78,7 +78,7 @@ export async function GET(
             <td><strong>${escapeHtml(line.description)}</strong></td>
             <td>${escapeHtml(line.sac)}</td>
             <td>${escapeHtml(line.quantity)}</td>
-            <td>₹${escapeHtml(rupees(line.amountPaise))}</td>
+            <td>${line.amountPaise < 0 ? "−" : ""}₹${escapeHtml(rupees(Math.abs(line.amountPaise)))}</td>
           </tr>`
       )
       .join("");

@@ -145,6 +145,11 @@ export function formatPaise(paise: number): string {
   })}`;
 }
 
+/** Like formatPaise, but a negative amount reads "−₹4,360", not "₹-4,360". */
+export function formatSignedPaise(paise: number): string {
+  return paise < 0 ? `−${formatPaise(-paise)}` : formatPaise(paise);
+}
+
 // ------------------------------------------------------------- the period
 
 /** Calendar months later, clamped to the month's last day (31 Jan + 1 → 28/29 Feb). */

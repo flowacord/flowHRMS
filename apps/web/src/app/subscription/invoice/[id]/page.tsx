@@ -6,7 +6,7 @@ import { requireSession } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
 import type { InvoiceDoc } from "@/lib/billing/invoice";
 import { canManageBilling } from "@/lib/billing/policy";
-import { GST_STATE_CODES, formatPaise } from "@/lib/billing/pricing";
+import { GST_STATE_CODES, formatPaise, formatSignedPaise } from "@/lib/billing/pricing";
 import { FlowHRMSLockup } from "@/components/brand/FlowHRMSWordmark";
 import { PrintButton } from "./PrintButton";
 
@@ -144,16 +144,24 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
                   <td className="py-3 pr-3 text-right">
                     <span className="font-mono">{line.quantity}</span>
                     <span className="block text-[12px] text-[#5A5A5A]">
-                      {line.unit === "plan" ? "plan" : line.quantity === 1 ? "employee" : "employees"}
+                      {line.unit === "plan"
+                        ? "plan"
+                        : line.unit === "discount"
+                          ? "discount"
+                          : line.quantity === 1
+                            ? "employee"
+                            : "employees"}
                     </span>
                   </td>
                   <td className="py-3 pr-3 text-right">
-                    <span className="font-mono">{formatPaise(line.rateRupees * 100)}</span>
-                    <span className="block text-[12px] text-[#5A5A5A]">
-                      {line.unit === "plan" ? `per ${periodWord}` : `per employee per ${periodWord}`}
-                    </span>
+                    <span className="font-mono">{formatSignedPaise(Math.round(line.rateRupees * 100))}</span>
+                    {line.unit !== "discount" && (
+                      <span className="block text-[12px] text-[#5A5A5A]">
+                        {line.unit === "plan" ? `per ${periodWord}` : `per employee per ${periodWord}`}
+                      </span>
+                    )}
                   </td>
-                  <td className="py-3 text-right font-mono">{formatPaise(line.amountPaise)}</td>
+                  <td className="py-3 text-right font-mono">{formatSignedPaise(line.amountPaise)}</td>
                 </tr>
               ))}
             </tbody>

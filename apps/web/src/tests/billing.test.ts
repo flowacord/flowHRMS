@@ -9,6 +9,7 @@ import {
   monthsFree,
   financialYear,
   formatPaise,
+  formatSignedPaise,
   invoiceNumber,
   isGstin,
   isPaused,
@@ -17,6 +18,7 @@ import {
   rupeesInWords,
   stateForGstin,
 } from "@/lib/billing/pricing";
+import { buildInvoice } from "@/lib/billing/invoice";
 import { checkoutSignatureValid, webhookSignatureValid } from "@/lib/billing/signature";
 import { normaliseSeller, sellerGaps } from "@/lib/billing/seller";
 import { STATES_AND_UTS } from "@/lib/signup/catalog";
@@ -366,5 +368,90 @@ describe("plan modules", () => {
   it("never turns a core module off", () => {
     const changes = applyPlanModules(all(["NOTIFICATIONS"]), []);
     expect(changes.find((c) => c.key === "NOTIFICATIONS")).toBeUndefined();
+  });
+});
+
+describe("formatSignedPaise", () => {
+  it("puts the minus sign before the rupee sign", () => {
+    expect(formatSignedPaise(-436000)).toBe("−₹4,360");
+    expect(formatSignedPaise(-12550)).toBe("−₹125.50");
+  });
+  it("reads like formatPaise for zero and positive amounts", () => {
+    expect(formatSignedPaise(436000)).toBe(formatPaise(436000));
+    expect(formatSignedPaise(0)).toBe("₹0");
+  });
+});
+
+describe("invoice with a coupon", () => {
+  const seller = { sac: "998314" } as unknown as Parameters<typeof buildInvoice>[0]["seller"];
+  const buyer = {
+    name: "Acme", gstin: "", address: "1 Road", city: "Pune", state: "Maharashtra", pincode: "411001", email: "a@b.in",
+  };
+  const base = {
+    number: "FH/26-27/0001",
+    issuedAt: new Date("2026-11-30T00:00:00Z"),
+    seller,
+    buyer,
+    planName: "Pro",
+    cycle: "ANNUAL" as const,
+    months: 12,
+    baseRupees: 29990,
+    includedEmployees: 50,
+    extraEmployees: 10,
+    extraRateRupees: 590,
+    cgstPaise: 0,
+    sgstPaise: 0,
+    igstPaise: 0,
+    periodStart: new Date("2026-11-30T00:00:00Z"),
+    periodEnd: new Date("2027-11-30T00:00:00Z"),
+    paymentId: "pay_1",
+    orderId: "order_1",
+    method: "upi",
+  };
+  const gross = 29990 * 100 + 10 * 590 * 100;
+  const discount = 436000;
+  const withCoupon = () =>
+    buildInvoice({
+      ...base,
+      couponCode: "WELCOME10",
+      discountPaise: discount,
+      grossPaise: gross,
+      subtotalPaise: gross - discount,
+      totalPaise: Math.round((gross - discount) * 1.18),
+    });
+
+  it("ends the lines with a negative discount line naming the coupon", () => {
+    const doc = withCoupon();
+    const last = doc.lines[doc.lines.length - 1];
+    expect(last.description).toBe("Discount — coupon WELCOME10");
+    expect(last.sac).toBe("998314");
+    expect(last.quantity).toBe(1);
+    expect(last.unit).toBe("discount");
+    expect(last.rateRupees).toBe(-4360);
+    expect(last.amountPaise).toBe(-discount);
+  });
+
+  it("makes the line amounts add up to the taxable value", () => {
+    const doc = withCoupon();
+    expect(doc.lines.reduce((n, l) => n + l.amountPaise, 0)).toBe(doc.subtotalPaise);
+    expect(doc.grossPaise).toBe(gross);
+    expect(doc.discountPaise).toBe(discount);
+    expect(doc.couponCode).toBe("WELCOME10");
+  });
+
+  it("writes the total in words", () => {
+    const doc = withCoupon();
+    expect(doc.amountInWords).toBe(rupeesInWords(doc.totalPaise));
+  });
+
+  it("is exactly the old invoice when there is no discount", () => {
+    const doc = buildInvoice({ ...base, subtotalPaise: gross, totalPaise: gross });
+    expect(doc.lines).toHaveLength(2);
+    expect(doc.lines.some((l) => l.unit === "discount")).toBe(false);
+    expect("couponCode" in doc).toBe(false);
+    expect("discountPaise" in doc).toBe(false);
+    expect("grossPaise" in doc).toBe(false);
+    const zero = buildInvoice({ ...base, couponCode: null, discountPaise: 0, subtotalPaise: gross, totalPaise: gross });
+    expect(zero).toEqual(doc);
   });
 });
