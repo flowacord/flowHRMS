@@ -12,6 +12,7 @@ try {
   process.env.HOSTNAME = "127.0.0.1";
 
   const releaseDir =
+    process.env.FLOWHRMS_RELEASE_DIR ||
     "/home/ssm-user/flowhrms-releases/current/apps/web";
 
   const serverPath = path.join(releaseDir, "server.js");
