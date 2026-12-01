@@ -27,6 +27,45 @@ jobs:
     if: github.ref == 'refs/heads/main'
 
     steps:
+    
+      - name: Diagnose GitHub OIDC claims
+        shell: bash
+        run: |
+          node <<'NODE'
+          const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+            + "&audience=sts.amazonaws.com";
+
+          fetch(url, {
+            headers: {
+              Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`
+            }
+          }).then(async response => {
+            if (!response.ok) {
+              throw new Error(`OIDC token request failed: ${response.status}`);
+            }
+
+            const { value } = await response.json();
+            const payload = JSON.parse(
+              Buffer.from(value.split(".")[1], "base64url").toString()
+            );
+
+            console.log(JSON.stringify({
+              issuer: payload.iss,
+              audience: payload.aud,
+              subject: payload.sub,
+              repository: payload.repository,
+              ref: payload.ref,
+              event: payload.event_name
+            }, null, 2));
+          }).catch(error => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          NODE
+        env:
+          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
