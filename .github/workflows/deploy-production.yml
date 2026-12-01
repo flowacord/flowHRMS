@@ -1,0 +1,110 @@
+
+name: FLOWHRMS Production Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Select confirm to deploy this commit to production"
+        required: true
+        type: choice
+        options:
+          - confirm
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: flowhrms-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to AWS EC2
+    runs-on: ubuntu-latest
+
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::987165191319:role/GitHubActions-FLOWHRMS-Deploy
+          aws-region: ap-south-1
+
+      - name: Verify AWS identity
+        run: |
+          aws sts get-caller-identity
+
+      - name: Trigger EC2 deployment through SSM
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "i-07cfb2d2193f363f6" \
+            --document-name "FLOWHRMS-Deploy" \
+            --document-version '$DEFAULT' \
+            --parameters "CommitSha=${GITHUB_SHA}" \
+            --comment "FLOWHRMS deployment from GitHub commit ${GITHUB_SHA}" \
+            --max-concurrency "1" \
+            --max-errors "0" \
+            --timeout-seconds 3600 \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM command started: $COMMAND_ID"
+
+      - name: Wait for deployment result
+        shell: bash
+        env:
+          COMMAND_ID: ${{ steps.deploy.outputs.command_id }}
+        run: |
+          set -euo pipefail
+
+          INSTANCE_ID="i-07cfb2d2193f363f6"
+          DEADLINE=$((SECONDS + 3700))
+
+          while (( SECONDS < DEADLINE )); do
+            STATUS=$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --query "Status" \
+              --output text 2>/dev/null || echo "Pending")
+
+            echo "Deployment status: $STATUS"
+
+            case "$STATUS" in
+              Success)
+                echo "FLOWHRMS deployment completed successfully."
+
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$INSTANCE_ID" \
+                  --query "StandardOutputContent" \
+                  --output text
+                exit 0
+                ;;
+
+              Failed|TimedOut|Cancelled|DeliveryTimedOut|ExecutionTimedOut)
+                echo "Deployment failed with status: $STATUS"
+
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$INSTANCE_ID" \
+                  --output json || true
+
+                exit 1
+                ;;
+
+              *)
+                sleep 15
+                ;;
+            esac
+          done
+
+          echo "Timed out waiting for the deployment result."
+          exit 1
