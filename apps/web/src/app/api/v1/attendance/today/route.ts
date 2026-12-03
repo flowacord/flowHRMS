@@ -112,6 +112,9 @@ export async function GET(req: NextRequest) {
       (await featureOn(session, "any_branch_check_in"));
     const companyHasLocations =
       Boolean(branch) || (await db.branch.count({ where: { tenantId, isActive: true } })) > 0;
+    // The company's location check (the `geofence` feature): switched off,
+    // check-ins aren't judged by location and none go for approval for it.
+    const locationRequired = await featureOn(session, "geofence");
     const cleanBranchName = workLocationLabel({
       homeName: branch?.name ?? null,
       roaming: Boolean(roams),
@@ -374,8 +377,10 @@ export async function GET(req: NextRequest) {
         accuracyM: record?.checkInAccuracyM ?? null,
         totalWorkedMinutes,
         punches: punchesList,
+        /** Whether check-ins are judged by location at all. */
+        locationRequired,
         /** The company has locations but none is theirs (check-ins go for approval). */
-        branchMissing: !branch && !roams && companyHasLocations,
+        branchMissing: locationRequired && !branch && !roams && companyHasLocations,
         branch: {
           id: branch?.id,
           name: cleanBranchName,

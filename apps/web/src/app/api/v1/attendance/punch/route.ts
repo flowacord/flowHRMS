@@ -104,8 +104,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // The company's location check (the `geofence` feature), resolved as
+    // the web does (lib/attendance/service.ts). Switched off, location is
+    // not judged, so a weak or old GPS reading is no reason to refuse.
+    const locationRequired = await featureOn(session, "geofence");
+
     // 2. Maximum Location Age Guard: 30 seconds initial policy
-    if (typeof timestamp === "number" && timestamp > 0) {
+    if (locationRequired && typeof timestamp === "number" && timestamp > 0) {
       const nowMs = Date.now();
       const ageMs = Math.abs(nowMs - timestamp);
       if (ageMs > 30000) {
@@ -133,7 +138,7 @@ export async function POST(req: NextRequest) {
     const membershipId = effectiveMembership.id;
 
     // 3. High-Confidence Accuracy Threshold Guard (> 100m rejected immediately; > 50m prompts to retry near window/Wi-Fi)
-    if (typeof accuracy === "number" && accuracy > 100) {
+    if (locationRequired && typeof accuracy === "number" && accuracy > 100) {
       return NextResponse.json(
         {
           ok: false,
@@ -178,6 +183,7 @@ export async function POST(req: NextRequest) {
     // judge them against another location. In a company with locations the
     // check-in goes to the manager for approval, saying why, as on the web.
     const areaMissing =
+      locationRequired &&
       !home &&
       !roams &&
       (await db.branch.count({
@@ -185,6 +191,7 @@ export async function POST(req: NextRequest) {
       })) > 0;
     const { radiusM: companyRadiusM } = await loadAttendancePolicyMeta(tenantId);
     const judged = judgeCheckInLocation({
+      locationRequired,
       home,
       others,
       roams,
@@ -202,9 +209,13 @@ export async function POST(req: NextRequest) {
     const radiusM = judged.radiusM;
     const distanceM = judged.distanceM != null ? Math.round(judged.distanceM) : null;
     const locationOutcome = judged.outcome;
-    // Kept in the reply for older app builds; nothing reads it today.
+    // As on the web: only outside or unconfirmed goes for approval. With
+    // the location check off (or no location to judge against) the outcome
+    // is NOT_REQUIRED and the check-in simply counts.
+    const needsReview = locationOutcome === "OUTSIDE" || locationOutcome === "UNCONFIRMED";
+    // Kept in the reply for older app builds (NOT_REQUIRED shows as fine).
     const classification: "INSIDE" | "UNCERTAIN" | "OUTSIDE" =
-      locationOutcome === "INSIDE" ? "INSIDE" : locationOutcome === "OUTSIDE" ? "OUTSIDE" : "UNCERTAIN";
+      locationOutcome === "OUTSIDE" ? "OUTSIDE" : needsReview ? "UNCERTAIN" : "INSIDE";
 
     // Resolve shift & lateness
     let shift = effectiveMembership.shift;
@@ -377,8 +388,6 @@ export async function POST(req: NextRequest) {
       }
 
       if (!record) {
-        // Determine review status based on 3-outcome model
-        const needsReview = classification !== "INSIDE";
         const initialStatus = needsReview ? "PENDING" : "NONE";
         const reasonText = areaMissing
           ? `${NO_WORK_LOCATION}.${note ? ` ${note}` : ""}`
@@ -510,6 +519,8 @@ export async function POST(req: NextRequest) {
       let matchMsg = "";
       if (areaMissing) {
         matchMsg = `${NO_WORK_LOCATION}, so this goes to your manager for approval.`;
+      } else if (locationOutcome === "NOT_REQUIRED") {
+        matchMsg = ""; // nothing was judged, so nothing to say (as on the web)
       } else if (classification === "INSIDE") {
         matchMsg = distanceM != null
           ? `Verified inside: ${distanceM}m from ${branchLabel} (inside its ${radiusM}m area).`
@@ -522,7 +533,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         ok: true,
-        message: `Checked In at ${timeFormatted}. ${matchMsg}${autoClosedNote}`,
+        message: `Checked In at ${timeFormatted}.${matchMsg ? ` ${matchMsg}` : ""}${autoClosedNote}`,
         punch: {
           action: "check-in",
           timestamp: now.toISOString(),
@@ -531,6 +542,7 @@ export async function POST(req: NextRequest) {
           longitude,
           distanceM,
           accuracyM: accuracy,
+          outcome: locationOutcome,
           classification,
           branch: branchLabel,
           geofenceMatched: classification === "INSIDE",

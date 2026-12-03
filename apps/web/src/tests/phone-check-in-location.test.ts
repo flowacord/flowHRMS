@@ -9,7 +9,11 @@
  * - staff who work across locations are matched to a location whose own
  *   radius contains them before a nearer one that doesn't. The phone used
  *   to pick the nearest by distance and could then call them outside;
- * - each radius is the location's own, else the company default.
+ * - each radius is the location's own, else the company default;
+ * - with the company's location check switched off, or no location to
+ *   judge against, nothing is judged (NOT_REQUIRED, no approval), as on
+ *   the web. The phone used to judge regardless, and in a company without
+ *   locations sent a check-in with location off for approval.
  */
 import { describe, expect, it } from "vitest";
 import { judgeCheckInLocation, NO_WORK_LOCATION } from "@/lib/attendance/policy";
@@ -31,7 +35,7 @@ const loc = (id: string, northM: number, radiusM: number | null) => ({
 });
 
 const shop = loc("Shop", 0, 100);
-const base = { home: shop, others: [], roams: false, companyRadiusM: 300, areaMissing: false };
+const base = { locationRequired: true, home: shop, others: [], roams: false, companyRadiusM: 300, areaMissing: false };
 
 describe("judgeCheckInLocation", () => {
   it("is inside when the distance is within the radius, whatever the accuracy", () => {
@@ -79,11 +83,39 @@ describe("judgeCheckInLocation", () => {
     expect(r).toMatchObject({ outcome: "UNCONFIRMED", label: NO_WORK_LOCATION, branchId: null });
   });
 
-  it("keeps the phone's behaviour for a company with no locations", () => {
-    expect(judgeCheckInLocation({ ...base, home: null, coords: north(0) }).outcome).toBe("INSIDE");
-    expect(judgeCheckInLocation({ ...base, home: null, coords: null })).toMatchObject({
-      outcome: "UNCONFIRMED",
-      label: "Location is off",
+  it("judges nothing in a company with no locations, as the web records it", () => {
+    for (const coords of [north(0), null]) {
+      expect(judgeCheckInLocation({ ...base, home: null, coords })).toMatchObject({
+        outcome: "NOT_REQUIRED",
+        distanceM: null,
+        branchId: null,
+        label: "",
+      });
+    }
+  });
+
+  describe("with the company's location check switched off", () => {
+    const off = { ...base, locationRequired: false };
+
+    it("judges nothing, wherever they are, recorded against their home location", () => {
+      for (const coords of [north(0), north(5000), north(10, 250), null]) {
+        expect(judgeCheckInLocation({ ...off, coords })).toMatchObject({
+          outcome: "NOT_REQUIRED",
+          distanceM: null,
+          branchId: "Shop",
+          label: "",
+        });
+      }
+    });
+
+    it("doesn't send a missing work location for approval", () => {
+      const r = judgeCheckInLocation({ ...off, home: null, areaMissing: true, coords: north(0) });
+      expect(r).toMatchObject({ outcome: "NOT_REQUIRED", branchId: null });
+    });
+
+    it("doesn't judge roaming staff either", () => {
+      const r = judgeCheckInLocation({ ...off, home: null, others: [loc("Kiosk", 5000, 50)], roams: true, coords: north(0) });
+      expect(r).toMatchObject({ outcome: "NOT_REQUIRED", branchId: null });
     });
   });
 });
