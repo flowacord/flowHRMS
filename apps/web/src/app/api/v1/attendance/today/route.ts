@@ -5,8 +5,9 @@ import { evaluateAccess } from "@/lib/authz/flags";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
-import { isAutoCheckedOut, workDateInTimezone, workLocationLabel } from "@/lib/attendance/policy";
+import { effectiveRadiusM, isAutoCheckedOut, workDateInTimezone, workLocationLabel } from "@/lib/attendance/policy";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
+import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 
 export const dynamic = "force-dynamic";
 
@@ -381,7 +382,8 @@ export async function GET(req: NextRequest) {
           address: branch?.address || null,
           lat: branch?.lat ?? null,
           lng: branch?.lng ?? null,
-          radiusM: branch?.radiusM ?? null,
+          // The radius check-ins are judged by: its own, else the company default.
+          radiusM: branch ? effectiveRadiusM(branch.radiusM, (await loadAttendancePolicyMeta(tenantId)).radiusM) : null,
         },
         shift: {
           id: shift?.id,

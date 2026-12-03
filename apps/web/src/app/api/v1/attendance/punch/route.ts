@@ -9,6 +9,7 @@ import { dateKey, offDayOn, personWeeklyOff } from "@/lib/attendance/calendar";
 import {
   formatClockTime as zonedClockTime,
   formatLongDate,
+  effectiveRadiusM,
   isAutoCheckedOut,
   isVisitStale,
   lateMinutes as minutesLate,
@@ -18,6 +19,7 @@ import {
   workDateInTimezone,
 } from "@/lib/attendance/policy";
 import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
+import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 
 export const dynamic = "force-dynamic";
 
@@ -210,6 +212,10 @@ export async function POST(req: NextRequest) {
         where: { tenantId, isActive: true, lat: { not: null }, lng: { not: null } },
       })) > 0;
     const branchLabel = branch?.name ?? (areaMissing ? "Work location not set" : "HQ");
+    // A location without its own radius uses the company's default (Attendance
+    // & pay rules), as on the web. This used to be a fixed 300 m on the phone.
+    const { radiusM: companyRadiusM } = await loadAttendancePolicyMeta(tenantId);
+    const radiusM = effectiveRadiusM(branch?.radiusM, companyRadiusM);
 
     // 4. Mathematical Three-Outcome Geofence Classification Model
     // Let d = measured distance, a = reported horizontal accuracy, R = allowed radius
@@ -230,7 +236,6 @@ export async function POST(req: NextRequest) {
       branch?.lng != null
     ) {
       distanceM = getDistanceInMeters(latitude, longitude, branch.lat, branch.lng);
-      const radiusM = branch.radiusM || 300;
       const accuracyM = typeof accuracy === "number" ? Math.max(0, accuracy) : 15;
 
       if (distanceM + accuracyM <= radiusM) {
@@ -429,7 +434,7 @@ export async function POST(req: NextRequest) {
           : note
           ? note
           : classification === "UNCERTAIN"
-            ? `Boundary uncertainty: Position (${distanceM}m) with ±${Math.round(accuracy || 0)}m GPS accuracy overlaps ${branch?.radiusM || 300}m geofence perimeter.`
+            ? `Boundary uncertainty: Position (${distanceM}m) with ±${Math.round(accuracy || 0)}m GPS accuracy overlaps ${radiusM}m geofence perimeter.`
             : classification === "OUTSIDE"
               ? `Outside permitted perimeter (${distanceM}m from ${branch?.name || "branch"}).`
               : null;
@@ -556,7 +561,7 @@ export async function POST(req: NextRequest) {
         matchMsg = `${NO_WORK_LOCATION}, so this goes to your manager for approval.`;
       } else if (classification === "INSIDE") {
         matchMsg = distanceM != null
-          ? `Verified inside: ${distanceM}m with ±${Math.round(accuracy || 0)}m precision (inside ${branch?.radiusM || 300}m geofence).`
+          ? `Verified inside: ${distanceM}m with ±${Math.round(accuracy || 0)}m precision (inside ${radiusM}m geofence).`
           : "Location verified with GPS stamp.";
       } else if (classification === "UNCERTAIN") {
         matchMsg = `Uncertain geofence margin: ${distanceM}m (±${Math.round(accuracy || 0)}m). Boundary overlap flagged for supervisor review.`;
