@@ -9,8 +9,8 @@ import { dateKey, offDayOn, personWeeklyOff } from "@/lib/attendance/calendar";
 import {
   formatClockTime as zonedClockTime,
   formatLongDate,
-  effectiveRadiusM,
   isAutoCheckedOut,
+  judgeCheckInLocation,
   isVisitStale,
   lateMinutes as minutesLate,
   MAX_OPEN_VISIT_HOURS,
@@ -27,21 +27,6 @@ export const dynamic = "force-dynamic";
 async function featureOn(session: AppSession, feature: string): Promise<boolean> {
   const entitlements = await loadEntitlements(session.tenant.id, session.user.id);
   return evaluateAccess({ session, entitlements, module: "ATTENDANCE", feature }).allowed;
-}
-
-function getDistanceInMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371e3; // Earth radius in metres
-  const phi1 = (lat1 * Math.PI) / 180;
-  const phi2 = (lat2 * Math.PI) / 180;
-  const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
-  const deltaLambda = ((lon2 - lon1) * Math.PI) / 180;
-
-  const a =
-    Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
-    Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-  return Math.round(R * c);
 }
 
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
@@ -175,85 +160,51 @@ export async function POST(req: NextRequest) {
       membershipId,
     });
 
-    // Resolve branch: If user has canCheckInAtAnyBranch, allow nearest active branch
-    let branch = effectiveMembership.branch;
+    // Which location applies and whether they are inside it: the web's own
+    // rules (judgeCheckInLocation in lib/attendance/policy.ts), so phone and
+    // web can't disagree. The phone used to add a "boundary uncertainty"
+    // band (distance ± accuracy) and match roaming staff to the nearest
+    // location even when another one's radius contained them.
+    const home = effectiveMembership.branch ?? null;
     // The per-person roaming setting only counts when the company has the
     // feature on (lib/attendance/service.ts).
-    const roams =
-      effectiveMembership.canCheckInAtAnyBranch && (await featureOn(session, "any_branch_check_in"));
-    if (roams && typeof latitude === "number" && typeof longitude === "number") {
-      const allBranches = await db.branch.findMany({
-        where: { tenantId, isActive: true },
-      });
-      if (allBranches.length > 0) {
-        let nearestBranch = allBranches[0];
-        let minDistance = Infinity;
-        for (const b of allBranches) {
-          if (b.lat != null && b.lng != null) {
-            const d = getDistanceInMeters(latitude, longitude, b.lat, b.lng);
-            if (d < minDistance) {
-              minDistance = d;
-              nearestBranch = b;
-            }
-          }
-        }
-        branch = nearestBranch;
-      }
-    }
-
+    const roams = Boolean(
+      effectiveMembership.canCheckInAtAnyBranch && (await featureOn(session, "any_branch_check_in")),
+    );
+    const others = roams
+      ? await db.branch.findMany({ where: { tenantId, isActive: true }, orderBy: { name: "asc" } })
+      : [];
     // No home location (and not someone who works across locations): never
-    // judge them against another location, which used to be whichever the
-    // database returned first. In a company with locations the check-in
-    // goes to the manager for approval, saying why, as on the web.
+    // judge them against another location. In a company with locations the
+    // check-in goes to the manager for approval, saying why, as on the web.
     const areaMissing =
-      !branch &&
+      !home &&
       !roams &&
       (await db.branch.count({
         where: { tenantId, isActive: true, lat: { not: null }, lng: { not: null } },
       })) > 0;
-    const branchLabel = branch?.name ?? (areaMissing ? "Work location not set" : "HQ");
-    // A location without its own radius uses the company's default (Attendance
-    // & pay rules), as on the web. This used to be a fixed 300 m on the phone.
     const { radiusM: companyRadiusM } = await loadAttendancePolicyMeta(tenantId);
-    const radiusM = effectiveRadiusM(branch?.radiusM, companyRadiusM);
-
-    // 4. Mathematical Three-Outcome Geofence Classification Model
-    // Let d = measured distance, a = reported horizontal accuracy, R = allowed radius
-    // 1. Inside:    d + a <= R        (Uncertainty circle completely fits inside geofence)
-    // 2. Uncertain: d - a <= R < d + a (Uncertainty circle overlaps the geofence perimeter)
-    // 3. Outside:   d - a > R         (Even the nearest inner edge lies outside geofence)
-    let distanceM: number | null = null;
-    let locationOutcome: "INSIDE" | "OUTSIDE" | "UNCONFIRMED" = "UNCONFIRMED";
-    let classification: "INSIDE" | "UNCERTAIN" | "OUTSIDE" = "UNCERTAIN";
-
-    if (areaMissing) {
-      classification = "UNCERTAIN";
-      locationOutcome = "UNCONFIRMED";
-    } else if (
-      typeof latitude === "number" &&
-      typeof longitude === "number" &&
-      branch?.lat != null &&
-      branch?.lng != null
-    ) {
-      distanceM = getDistanceInMeters(latitude, longitude, branch.lat, branch.lng);
-      const accuracyM = typeof accuracy === "number" ? Math.max(0, accuracy) : 15;
-
-      if (distanceM + accuracyM <= radiusM) {
-        classification = "INSIDE";
-        locationOutcome = "INSIDE";
-      } else if (distanceM - accuracyM <= radiusM) {
-        classification = "UNCERTAIN";
-        // Conservative model: uncertainty circle crosses the boundary.
-        // Needs supervisor review rather than an unverified automatic punch.
-        locationOutcome = "UNCONFIRMED";
-      } else {
-        classification = "OUTSIDE";
-        locationOutcome = "OUTSIDE";
-      }
-    } else if (typeof latitude === "number" && typeof longitude === "number") {
-      classification = "INSIDE";
-      locationOutcome = "INSIDE";
-    }
+    const judged = judgeCheckInLocation({
+      home,
+      others,
+      roams,
+      companyRadiusM,
+      coords:
+        typeof latitude === "number" && typeof longitude === "number"
+          ? { lat: latitude, lng: longitude, accuracyM: typeof accuracy === "number" ? Math.max(0, accuracy) : null }
+          : null,
+      areaMissing,
+    });
+    const branch = judged.branchId
+      ? (home?.id === judged.branchId ? home : others.find((b) => b.id === judged.branchId)) ?? null
+      : null;
+    const branchLabel = branch?.name ?? (areaMissing ? "Work location not set" : "HQ");
+    const radiusM = judged.radiusM;
+    const distanceM = judged.distanceM != null ? Math.round(judged.distanceM) : null;
+    const locationOutcome = judged.outcome;
+    // Kept in the reply for older app builds; nothing reads it today.
+    const classification: "INSIDE" | "UNCERTAIN" | "OUTSIDE" =
+      locationOutcome === "INSIDE" ? "INSIDE" : locationOutcome === "OUTSIDE" ? "OUTSIDE" : "UNCERTAIN";
 
     // Resolve shift & lateness
     let shift = effectiveMembership.shift;
@@ -434,7 +385,7 @@ export async function POST(req: NextRequest) {
           : note
           ? note
           : classification === "UNCERTAIN"
-            ? `Boundary uncertainty: Position (${distanceM}m) with ±${Math.round(accuracy || 0)}m GPS accuracy overlaps ${radiusM}m geofence perimeter.`
+            ? `${judged.label}.`
             : classification === "OUTSIDE"
               ? `Outside permitted perimeter (${distanceM}m from ${branch?.name || "branch"}).`
               : null;
@@ -561,10 +512,10 @@ export async function POST(req: NextRequest) {
         matchMsg = `${NO_WORK_LOCATION}, so this goes to your manager for approval.`;
       } else if (classification === "INSIDE") {
         matchMsg = distanceM != null
-          ? `Verified inside: ${distanceM}m with ±${Math.round(accuracy || 0)}m precision (inside ${radiusM}m geofence).`
+          ? `Verified inside: ${distanceM}m from ${branchLabel} (inside its ${radiusM}m area).`
           : "Location verified with GPS stamp.";
       } else if (classification === "UNCERTAIN") {
-        matchMsg = `Uncertain geofence margin: ${distanceM}m (±${Math.round(accuracy || 0)}m). Boundary overlap flagged for supervisor review.`;
+        matchMsg = `${judged.label}. Flagged for review.`;
       } else {
         matchMsg = `Outside geofence: ${distanceM}m from ${branch?.name ?? "branch"}. Flagged for review.`;
       }

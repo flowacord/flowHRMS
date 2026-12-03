@@ -382,6 +382,80 @@ export function assessArea(input: {
   };
 }
 
+/** A location as stored: its own radius may be unset. */
+export interface StoredBranch {
+  id: string;
+  name: string;
+  lat: number | null;
+  lng: number | null;
+  radiusM: number | null;
+}
+
+/**
+ * The phone's check-in location judgement (/api/v1/attendance/punch), made
+ * of the web's own pieces so the two can't disagree: the permitted areas
+ * (candidateBranches), each with its effective radius, then assessArea.
+ * Inside/outside is by distance, GPS worse than MAX_ACCURACY_M can't be
+ * confirmed, and roaming staff match a location whose radius contains
+ * them before a nearer one that doesn't.
+ *
+ * One phone-only rule is kept: with no location to judge against (a
+ * company without locations) a position counts as INSIDE and no position
+ * as UNCONFIRMED, as the phone always did.
+ */
+export function judgeCheckInLocation(input: {
+  home: StoredBranch | null;
+  /** The company's other active locations; used only for roaming staff. */
+  others: readonly StoredBranch[];
+  /** May check in at any location (person setting AND company feature). */
+  roams: boolean;
+  companyRadiusM: number;
+  coords: Coordinates | null;
+  /** The company has locations but none is this person's. */
+  areaMissing: boolean;
+}): {
+  outcome: "INSIDE" | "OUTSIDE" | "UNCONFIRMED";
+  distanceM: number | null;
+  /** The location judged against, else their home one (as the web records). */
+  branchId: string | null;
+  radiusM: number | null;
+  label: string;
+} {
+  const toPolicy = (b: StoredBranch): BranchPolicy => ({
+    id: b.id,
+    name: b.name,
+    lat: b.lat,
+    lng: b.lng,
+    radiusM: effectiveRadiusM(b.radiusM, input.companyRadiusM),
+  });
+  const homeBranch = input.home ? toPolicy(input.home) : null;
+  const area = assessArea({
+    locationRequired: true,
+    branches: candidateBranches({
+      homeBranch,
+      activeBranches: input.roams ? input.others.map(toPolicy) : [],
+      canCheckInAtAnyBranch: input.roams,
+      anyBranchFeatureOn: input.roams,
+    }),
+    coords: input.coords,
+    areaMissing: input.areaMissing,
+  });
+  const judged = area.branch ?? homeBranch;
+
+  if (area.outcome === "NOT_REQUIRED") {
+    return input.coords
+      ? { outcome: "INSIDE", distanceM: null, branchId: judged?.id ?? null, radiusM: judged?.radiusM ?? null, label: "" }
+      : { outcome: "UNCONFIRMED", distanceM: null, branchId: judged?.id ?? null, radiusM: judged?.radiusM ?? null, label: "Location is off" };
+  }
+  return {
+    outcome: area.outcome,
+    distanceM: area.distanceM,
+    branchId: judged?.id ?? null,
+    radiusM: judged?.radiusM ?? null,
+    label: area.label,
+  };
+}
+
 /**
  * Minutes late against the shift start, applying the inclusive grace rule.
  * `nowMinutes` is minutes-from-midnight in the tenant's timezone.
