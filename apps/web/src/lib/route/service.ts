@@ -302,7 +302,7 @@ async function dayInputs(tenantId: string, recordId: string) {
         at: { gte: new Date(first.getTime() - 5 * 60_000), ...(lastOut ? { lte: lastOut } : {}) },
       },
       orderBy: { at: "asc" },
-      select: { at: true, kind: true },
+      select: { at: true, kind: true, detail: true },
     }),
     db.fieldVisit.findMany({
       where: { tenantId, trip: { recordId } },

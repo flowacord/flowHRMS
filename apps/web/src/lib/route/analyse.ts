@@ -43,6 +43,8 @@ export interface RouteStepIn {
 export interface RouteSignalIn {
   at: Date;
   kind: RouteSignalKind;
+  /** The phone's word on why, e.g. STOPPED "no_consent". */
+  detail?: string | null;
 }
 
 /** A company location or saved place, to put a name to a stop. */
@@ -69,6 +71,7 @@ export type GapReason =
   | "battery_saver"
   | "stopped"
   | "not_agreed"
+  | "switched_off"
   | "no_signal"
   | "weak_gps";
 
@@ -109,6 +112,12 @@ export interface DayRoute {
 
 /** A point's expected spacing is a minute; ten without one is a gap. */
 export const GAP_AFTER_S = 10 * 60;
+/**
+ * Phones send little or nothing while nobody moves. A silence up to this
+ * long, with the phone saying "still" on both sides at the same spot and
+ * giving no reason, is the stop going on, not a missing route.
+ */
+export const STILL_SILENCE_MAX_S = 30 * 60;
 /** Worse than this, a fix proves the phone was alive but not where. */
 export const POOR_ACCURACY_M = 150;
 /**
@@ -196,6 +205,9 @@ export const GAP_TEXT: Record<GapReason, string> = {
   battery_saver: "Battery saver stopped the phone sending",
   stopped: "Route sharing was stopped on the phone",
   not_agreed: "Hasn't agreed to share their route",
+  // The phone was recording and stopped because route sharing was turned
+  // off (the person's own "Stop sharing my route", or the consent ended).
+  switched_off: "Switched off route sharing on their phone",
   no_signal: "Nothing received from the phone",
   weak_gps: "The phone had no GPS fix, only rough positions",
 };
@@ -205,6 +217,7 @@ function gapReason(signals: RouteSignalIn[], from: Date, to: Date): GapReason {
   const lead = 2 * 60_000;
   const inside = signals.filter((s) => s.at.getTime() >= from.getTime() - lead && s.at.getTime() <= to.getTime());
   const has = (...kinds: RouteSignalKind[]) => inside.some((s) => kinds.includes(s.kind));
+  if (inside.some((s) => s.kind === "STOPPED" && s.detail === "no_consent")) return "switched_off";
   if (has("CONSENT_MISSING")) return "not_agreed";
   if (has("PERMISSION_DENIED", "BACKGROUND_DENIED")) return "permission";
   if (has("LOCATION_OFF")) return "location_off";
@@ -379,12 +392,14 @@ function smooth(points: Clean[]): Clean[] {
       const ia = qd / det;
       const ib = -qb / det;
       const id = qa / det;
-      const pa = a + dt * b;
-      const pb = b + dt * d;
-      const c00 = pa * ia + pb * ib;
-      const c01 = pa * ib + pb * id;
-      const c10 = b * ia + d * ib;
-      const c11 = b * ib + d * id;
+      // P(k) F' = [a + dt b, b; b + dt d, d]. (It was F P, transposed: fine
+      // over a few fixes seconds apart, wildly off across long quiet stretches.)
+      const m00 = a + dt * b;
+      const m10 = b + dt * d;
+      const c00 = m00 * ia + b * ib;
+      const c01 = m00 * ib + b * id;
+      const c10 = m10 * ia + d * ib;
+      const c11 = m10 * ib + d * id;
       const e0 = next[0] - predicted[k + 1][0];
       const e1 = next[1] - predicted[k + 1][1];
       next = [filtered[k][0] + c00 * e0 + c01 * e1, filtered[k][1] + c10 * e0 + c11 * e1];
@@ -394,7 +409,11 @@ function smooth(points: Clean[]): Clean[] {
   };
   const xs = axis(points.map((p) => (p.lng - o.lng) * kx));
   const ys = axis(points.map((p) => (p.lat - o.lat) * ky));
-  return points.map((p, k) => ({ ...p, lat: o.lat + ys[k] / ky, lng: o.lng + xs[k] / kx }));
+  return points.map((p, k) => {
+    const placed = { ...p, lat: o.lat + ys[k] / ky, lng: o.lng + xs[k] / kx };
+    // Smoothing only nudges a fix within its own error; never further.
+    return metresBetween(p, placed) <= 2 * Math.max(3, uncertainty(p)) + STILL_SLACK_M ? placed : p;
+  });
 }
 
 /**
@@ -512,16 +531,30 @@ export function analyseDay(input: {
       }
     });
   };
+  // Sat still and the phone went quiet: same spot, "still" both sides, no
+  // reason given, not across a check-out. The stop simply carries on.
+  const satStill = (a: Clean | null, b: Clean) =>
+    a !== null &&
+    a.placed &&
+    b.placed &&
+    a.activity === "still" &&
+    b.activity === "still" &&
+    secondsBetween(a.at, b.at) <= STILL_SILENCE_MAX_S &&
+    metresBetween(a, b) <= uncertainty(a) + uncertainty(b) + STILL_SLACK_M &&
+    gapReason(signals, a.at, b.at) === "no_signal" &&
+    !breaks.some((br) => br.from.getTime() < b.at.getTime() && br.to.getTime() > a.at.getTime());
   let cursor = start;
+  let prev: Clean | null = null;
   let run: Clean[] = [];
   for (const c of clean) {
-    if (secondsBetween(cursor, c.at) > GAP_AFTER_S) {
+    if (secondsBetween(cursor, c.at) > GAP_AFTER_S && !satStill(prev, c)) {
       segments.push(...segmentRun(run, known, motion));
       run = [];
       gap(cursor, c.at, false);
     }
     run.push(c);
     cursor = c.at;
+    prev = c;
   }
   segments.push(...segmentRun(run, known, motion));
   const tailOngoing = input.checkOutAt === null;
@@ -764,6 +797,11 @@ function deadReckon(a: Clean, b: Clean, motion: Motion): Clean[] | null {
   const length = total * motion.strideM;
   // Fewer steps than the distance needs: they rode or drove part of it.
   if (length < 0.7 * straight) return null;
+  // Far more steps than the distance needs: walking about inside one place
+  // (an office floor, a shop), not going anywhere. The steps can't say
+  // where, so they add nothing. (Drawn, they made a 1.3 km "walk" out of a
+  // morning at a desk.)
+  if (length > 3 * straight + 100) return null;
 
   // The walked shape, with each bucket's heading (the last known one when
   // the phone gave none for a bucket).
@@ -792,7 +830,9 @@ function deadReckon(a: Clean, b: Clean, motion: Motion): Clean[] | null {
   const turned = shape.map((p) => ({ ...p, x: p.x * cos + p.y * sin, y: -p.x * sin + p.y * cos }));
   const end = turned[turned.length - 1];
   const misfit = { x: target.x - end.x, y: target.y - end.y };
-  if (Math.hypot(misfit.x, misfit.y) > Math.max(30, 0.5 * along)) return null;
+  // The walked shape must end near the second fix by itself: a big
+  // leftover means the steps describe some other walk.
+  if (Math.hypot(misfit.x, misfit.y) > Math.max(30, 0.5 * straight)) return null;
 
   return turned.map((p) => {
     const share = p.along / along;
