@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { AppSession } from "@/lib/auth/types";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import { evaluateAccess } from "@/lib/authz/flags";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
-import { isAutoCheckedOut, workDateInTimezone } from "@/lib/attendance/policy";
+import { isAutoCheckedOut, workDateInTimezone, workLocationLabel } from "@/lib/attendance/policy";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 
 export const dynamic = "force-dynamic";
@@ -54,6 +57,12 @@ function formatDateStr(date: Date, timeZone: string): string {
 
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 
+/** An attendance feature switch, evaluated as the web does (as in ../punch). */
+async function featureOn(session: AppSession, feature: string): Promise<boolean> {
+  const entitlements = await loadEntitlements(session.tenant.id, session.user.id);
+  return evaluateAccess({ session, entitlements, module: "ATTENDANCE", feature }).allowed;
+}
+
 /**
  * Mobile Attendance Today (GET /api/v1/attendance/today)
  * Fetches real attendance data, today's punches, branch geofence, shift timings,
@@ -92,17 +101,21 @@ export async function GET(req: NextRequest) {
 
     // Otherwise read only: a GET never creates or renames branches or
     // shifts. What is missing is reported with the defaults below.
-    let branch = membership.branch;
-    if (!branch) {
-      branch = await db.branch.findFirst({
-        where: { tenantId, isActive: true },
-      });
-    }
-
-    const cleanBranchName = (branch?.name || "")
-      .replace(/\(placeholder\)/gi, "")
-      .replace(/placeholder/gi, "")
-      .trim();
+    // Only their own location is named. Someone without one is told so:
+    // this used to show whichever location the database returned first,
+    // as if it were theirs (and their check-ins were judged against it).
+    const branch = membership.branch;
+    const roams =
+      !branch &&
+      membership.canCheckInAtAnyBranch &&
+      (await featureOn(session, "any_branch_check_in"));
+    const companyHasLocations =
+      Boolean(branch) || (await db.branch.count({ where: { tenantId, isActive: true } })) > 0;
+    const cleanBranchName = workLocationLabel({
+      homeName: branch?.name ?? null,
+      roaming: Boolean(roams),
+      companyHasLocations,
+    });
 
     // Ensure or fetch shift
     let shift = membership.shift;
@@ -310,10 +323,12 @@ export async function GET(req: NextRequest) {
           memberAttendanceStatus = "not_recorded";
         }
 
-        const memberBranchName = (m.branch?.name || cleanBranchName)
-          .replace(/\(placeholder\)/gi, "")
-          .replace(/placeholder/gi, "")
-          .trim();
+        // Their own location, never the viewer's.
+        const memberBranchName = m.branch
+          ? m.branch.name.replace(/\(placeholder\)/gi, "").replace(/placeholder/gi, "").trim()
+          : m.canCheckInAtAnyBranch
+            ? "Any location"
+            : "Not set";
 
         return {
           id: m.id,
@@ -358,6 +373,8 @@ export async function GET(req: NextRequest) {
         accuracyM: record?.checkInAccuracyM ?? null,
         totalWorkedMinutes,
         punches: punchesList,
+        /** The company has locations but none is theirs (check-ins go for approval). */
+        branchMissing: !branch && !roams && companyHasLocations,
         branch: {
           id: branch?.id,
           name: cleanBranchName,

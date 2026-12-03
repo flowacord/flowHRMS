@@ -303,6 +303,30 @@ export function nearestBranch(
   return measured[0];
 }
 
+/**
+ * The reason recorded when a company has locations but this person has
+ * none: a setup gap the manager approves, never a silent pass, and never
+ * judged against some other location.
+ */
+export const NO_WORK_LOCATION = "Your work location isn't set";
+
+/**
+ * The location named on the phone's attendance screen. Never another
+ * location passed off as theirs (it used to show whichever came first).
+ */
+export function workLocationLabel(input: {
+  homeName: string | null;
+  /** They may check in at any location (the feature is on for the company). */
+  roaming: boolean;
+  companyHasLocations: boolean;
+}): string {
+  const home = (input.homeName ?? "").replace(/\(placeholder\)/gi, "").replace(/placeholder/gi, "").trim();
+  if (home) return home;
+  if (input.roaming && input.companyHasLocations) return "Any of your locations";
+  if (input.companyHasLocations) return "Work location not set";
+  return "Main Branch";
+}
+
 export interface AreaAssessment extends LocationAssessment {
   /** The location the outcome refers to. Null when no area applies. */
   branch: BranchPolicy | null;
@@ -316,10 +340,16 @@ export function assessArea(input: {
   locationRequired: boolean;
   branches: readonly BranchPolicy[];
   coords: Coordinates | null;
+  /** The company has locations but none is this person's. */
+  areaMissing?: boolean;
 }): AreaAssessment {
   const { locationRequired, branches, coords } = input;
 
   const withCoords = branches.filter((b) => b.lat != null && b.lng != null);
+
+  if (locationRequired && input.areaMissing && withCoords.length === 0) {
+    return { outcome: "UNCONFIRMED", distanceM: null, label: NO_WORK_LOCATION, branch: null };
+  }
 
   // No usable area, or the policy does not require one.
   if (!locationRequired || withCoords.length === 0) {
@@ -394,7 +424,7 @@ export function checkInConsequence(input: {
 
   if (location.outcome === "UNCONFIRMED") {
     return {
-      sentence: "Your location could not be confirmed.",
+      sentence: location.label === NO_WORK_LOCATION ? `${NO_WORK_LOCATION}.` : "Your location could not be confirmed.",
       detail:
         "You can still check in. It will be sent to your manager for approval with your reason.",
       requiresReason: true,
@@ -502,6 +532,7 @@ export function computeCheckInState(
     locationRequired: context.locationRequired,
     branches: context.branches,
     coords,
+    areaMissing: context.branchMissing,
   });
 
   // Coming in on a weekly off or a holiday is never "late" — there was no
