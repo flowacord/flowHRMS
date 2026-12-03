@@ -23,49 +23,11 @@ jobs:
   deploy:
     name: Deploy to AWS EC2
     runs-on: ubuntu-latest
+    timeout-minutes: 75
 
     if: github.ref == 'refs/heads/main'
 
     steps:
-    
-      - name: Diagnose GitHub OIDC claims
-        shell: bash
-        run: |
-          node <<'NODE'
-          const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL
-            + "&audience=sts.amazonaws.com";
-
-          fetch(url, {
-            headers: {
-              Authorization: `Bearer ${process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`
-            }
-          }).then(async response => {
-            if (!response.ok) {
-              throw new Error(`OIDC token request failed: ${response.status}`);
-            }
-
-            const { value } = await response.json();
-            const payload = JSON.parse(
-              Buffer.from(value.split(".")[1], "base64url").toString()
-            );
-
-            console.log(JSON.stringify({
-              issuer: payload.iss,
-              audience: payload.aud,
-              subject: payload.sub,
-              repository: payload.repository,
-              ref: payload.ref,
-              event: payload.event_name
-            }, null, 2));
-          }).catch(error => {
-            console.error(error);
-            process.exitCode = 1;
-          });
-          NODE
-        env:
-          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
-
       - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -73,7 +35,9 @@ jobs:
           aws-region: ap-south-1
 
       - name: Verify AWS identity
+        shell: bash
         run: |
+          set -euo pipefail
           aws sts get-caller-identity
 
       - name: Trigger EC2 deployment through SSM
@@ -90,12 +54,19 @@ jobs:
             --comment "FLOWHRMS deployment from GitHub commit ${GITHUB_SHA}" \
             --max-concurrency "1" \
             --max-errors "0" \
-            --timeout-seconds 3600 \
+            --timeout-seconds 600 \
             --query "Command.CommandId" \
             --output text)
 
+          if [[ -z "$COMMAND_ID" || "$COMMAND_ID" == "None" ]]; then
+            echo "ERROR: AWS did not return an SSM command ID."
+            exit 1
+          fi
+
           echo "command_id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+
           echo "SSM command started: $COMMAND_ID"
+          echo "Commit being deployed: ${GITHUB_SHA}"
 
       - name: Wait for deployment result
         shell: bash
@@ -105,45 +76,85 @@ jobs:
           set -euo pipefail
 
           INSTANCE_ID="i-07cfb2d2193f363f6"
-          DEADLINE=$((SECONDS + 3700))
+          DEADLINE=$((SECONDS + 4300))
+          ERROR_FILE=$(mktemp)
+
+          trap 'rm -f "$ERROR_FILE"' EXIT
 
           while (( SECONDS < DEADLINE )); do
-            STATUS=$(aws ssm get-command-invocation \
+
+            if RESPONSE=$(aws ssm get-command-invocation \
               --command-id "$COMMAND_ID" \
               --instance-id "$INSTANCE_ID" \
-              --query "Status" \
-              --output text 2>/dev/null || echo "Pending")
+              --output json 2>"$ERROR_FILE"); then
 
-            echo "Deployment status: $STATUS"
+              STATUS=$(echo "$RESPONSE" | jq -r '.Status // "Unknown"')
+              DETAILS=$(echo "$RESPONSE" | jq -r '.StatusDetails // "Unknown"')
+              RESPONSE_CODE=$(echo "$RESPONSE" | jq -r '.ResponseCode // "Unknown"')
 
-            case "$STATUS" in
-              Success)
-                echo "FLOWHRMS deployment completed successfully."
+              echo "Deployment status: $STATUS"
+              echo "Status details: $DETAILS"
 
-                aws ssm get-command-invocation \
-                  --command-id "$COMMAND_ID" \
-                  --instance-id "$INSTANCE_ID" \
-                  --query "StandardOutputContent" \
-                  --output text
-                exit 0
-                ;;
+              case "$STATUS" in
 
-              Failed|TimedOut|Cancelled|DeliveryTimedOut|ExecutionTimedOut)
-                echo "Deployment failed with status: $STATUS"
+                Success)
+                  echo "SSM response code: $RESPONSE_CODE"
 
-                aws ssm get-command-invocation \
-                  --command-id "$COMMAND_ID" \
-                  --instance-id "$INSTANCE_ID" \
-                  --output json || true
+                  echo "========== DEPLOYMENT OUTPUT =========="
+                  echo "$RESPONSE" | jq -r '.StandardOutputContent // ""'
 
+                  echo "========== DEPLOYMENT ERROR OUTPUT =========="
+                  echo "$RESPONSE" | jq -r '.StandardErrorContent // ""'
+
+                  if [[ "$RESPONSE_CODE" != "0" ]]; then
+                    echo "ERROR: SSM reported Success but the response code was not zero."
+                    exit 1
+                  fi
+
+                  echo "SUCCESS: FLOWHRMS deployment completed."
+                  exit 0
+                  ;;
+
+                Failed|TimedOut|Cancelled|DeliveryTimedOut|ExecutionTimedOut)
+                  echo "ERROR: Deployment ended with status: $STATUS"
+                  echo "Status details: $DETAILS"
+                  echo "SSM response code: $RESPONSE_CODE"
+
+                  echo "========== DEPLOYMENT OUTPUT =========="
+                  echo "$RESPONSE" | jq -r '.StandardOutputContent // ""'
+
+                  echo "========== DEPLOYMENT ERROR OUTPUT =========="
+                  echo "$RESPONSE" | jq -r '.StandardErrorContent // ""'
+
+                  exit 1
+                  ;;
+
+                Pending|InProgress|Delayed|Cancelling)
+                  ;;
+
+                *)
+                  echo "ERROR: Unexpected SSM status: $STATUS"
+                  echo "$RESPONSE" | jq .
+                  exit 1
+                  ;;
+
+              esac
+
+            else
+
+              if grep -q "InvocationDoesNotExist" "$ERROR_FILE"; then
+                echo "SSM invocation not available yet. Retrying..."
+              else
+                echo "ERROR: AWS failed to retrieve the SSM invocation."
+                cat "$ERROR_FILE"
                 exit 1
-                ;;
+              fi
 
-              *)
-                sleep 15
-                ;;
-            esac
+            fi
+
+            sleep 15
+
           done
 
-          echo "Timed out waiting for the deployment result."
+          echo "ERROR: Timed out waiting for SSM deployment completion."
           exit 1
