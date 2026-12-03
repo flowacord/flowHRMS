@@ -37,6 +37,7 @@ import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition } from '@/lib/location';
 import { useRouteTracking } from '@/lib/route-context';
 import { RouteStatusPill } from '@/components/route/RouteStatusPill';
+import { FieldVisitsHomeCard } from '@/components/field-visits/FieldVisitsHomeCard';
 
 /**
  * Revamped Role-Resolved Home Screen (Screen 4A & 4B)
@@ -382,6 +383,9 @@ export default function RoleResolvedDashboardScreen() {
               </View>
             </View>
 
+            {/* Field visits: admins who record trips tap Going out here too */}
+            <FieldVisitsHomeCard refreshKey={`${isCheckedIn}-${refreshing}`} />
+
             {/* 1. Quick Pulse Cards */}
             <View style={styles.pulseRow}>
               <View
@@ -659,9 +663,10 @@ export default function RoleResolvedDashboardScreen() {
               checkInTime={myCheckInTime || 'Not Clocked In'}
               onCheckOut={handleCheckOut}
               onCheckIn={handleCheckIn}
-              onLogFieldVisit={() => router.push('/field-visits' as never)}
             />
             <RouteStatusPill />
+            {/* Field visits: Going out / Reached, for people who record them */}
+            <FieldVisitsHomeCard refreshKey={`${isCheckedIn}-${refreshing}`} />
 
             {/* 2. Employee Essential Quick Actions (4-item breathable grid) */}
             <View>

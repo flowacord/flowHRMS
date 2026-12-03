@@ -174,7 +174,8 @@ export function CheckInHeroCard({
         </TouchableOpacity>
       )}
 
-      {/* Action Buttons: Check Out & Log Field Visit */}
+      {/* Action Buttons: Check Out & Log Field Visit (only where a handler is given) */}
+      {(isCheckedIn || onLogFieldVisit) && (
       <View style={styles.actionsGrid}>
         {isCheckedIn && (
           <TouchableOpacity
@@ -201,6 +202,7 @@ export function CheckInHeroCard({
           </TouchableOpacity>
         )}
 
+        {onLogFieldVisit && (
         <TouchableOpacity
           style={[
             styles.actionButton,
@@ -216,7 +218,9 @@ export function CheckInHeroCard({
             Log Field Visit
           </Text>
         </TouchableOpacity>
+        )}
       </View>
+      )}
     </View>
   );
 }
