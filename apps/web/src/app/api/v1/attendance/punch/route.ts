@@ -14,6 +14,7 @@ import {
   lateMinutes as minutesLate,
   MAX_OPEN_VISIT_HOURS,
   minutesInTimezone,
+  NO_WORK_LOCATION,
   workDateInTimezone,
 } from "@/lib/attendance/policy";
 import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
@@ -176,12 +177,9 @@ export async function POST(req: NextRequest) {
     let branch = effectiveMembership.branch;
     // The per-person roaming setting only counts when the company has the
     // feature on (lib/attendance/service.ts).
-    if (
-      effectiveMembership.canCheckInAtAnyBranch &&
-      typeof latitude === "number" &&
-      typeof longitude === "number" &&
-      (await featureOn(session, "any_branch_check_in"))
-    ) {
+    const roams =
+      effectiveMembership.canCheckInAtAnyBranch && (await featureOn(session, "any_branch_check_in"));
+    if (roams && typeof latitude === "number" && typeof longitude === "number") {
       const allBranches = await db.branch.findMany({
         where: { tenantId, isActive: true },
       });
@@ -201,11 +199,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (!branch) {
-      branch = await db.branch.findFirst({
-        where: { tenantId, isActive: true },
-      });
-    }
+    // No home location (and not someone who works across locations): never
+    // judge them against another location, which used to be whichever the
+    // database returned first. In a company with locations the check-in
+    // goes to the manager for approval, saying why, as on the web.
+    const areaMissing =
+      !branch &&
+      !roams &&
+      (await db.branch.count({
+        where: { tenantId, isActive: true, lat: { not: null }, lng: { not: null } },
+      })) > 0;
+    const branchLabel = branch?.name ?? (areaMissing ? "Work location not set" : "HQ");
 
     // 4. Mathematical Three-Outcome Geofence Classification Model
     // Let d = measured distance, a = reported horizontal accuracy, R = allowed radius
@@ -216,7 +220,10 @@ export async function POST(req: NextRequest) {
     let locationOutcome: "INSIDE" | "OUTSIDE" | "UNCONFIRMED" = "UNCONFIRMED";
     let classification: "INSIDE" | "UNCERTAIN" | "OUTSIDE" = "UNCERTAIN";
 
-    if (
+    if (areaMissing) {
+      classification = "UNCERTAIN";
+      locationOutcome = "UNCONFIRMED";
+    } else if (
       typeof latitude === "number" &&
       typeof longitude === "number" &&
       branch?.lat != null &&
@@ -391,7 +398,7 @@ export async function POST(req: NextRequest) {
           formattedTime: formatClockTime(record.checkOutAt),
           latitude: record.checkOutLat,
           longitude: record.checkOutLng,
-          branch: branch?.name ?? "HQ",
+          branch: branchLabel,
         },
       });
     }
@@ -407,7 +414,7 @@ export async function POST(req: NextRequest) {
             formattedTime: formatClockTime(record.checkInAt),
             latitude: record.checkInLat,
             longitude: record.checkInLng,
-            branch: branch?.name ?? "HQ",
+            branch: branchLabel,
             geofenceMatched: record.checkInOutcome === "INSIDE",
           },
         });
@@ -417,7 +424,9 @@ export async function POST(req: NextRequest) {
         // Determine review status based on 3-outcome model
         const needsReview = classification !== "INSIDE";
         const initialStatus = needsReview ? "PENDING" : "NONE";
-        const reasonText = note
+        const reasonText = areaMissing
+          ? `${NO_WORK_LOCATION}.${note ? ` ${note}` : ""}`
+          : note
           ? note
           : classification === "UNCERTAIN"
             ? `Boundary uncertainty: Position (${distanceM}m) with ±${Math.round(accuracy || 0)}m GPS accuracy overlaps ${branch?.radiusM || 300}m geofence perimeter.`
@@ -543,7 +552,9 @@ export async function POST(req: NextRequest) {
       }
 
       let matchMsg = "";
-      if (classification === "INSIDE") {
+      if (areaMissing) {
+        matchMsg = `${NO_WORK_LOCATION}, so this goes to your manager for approval.`;
+      } else if (classification === "INSIDE") {
         matchMsg = distanceM != null
           ? `Verified inside: ${distanceM}m with ±${Math.round(accuracy || 0)}m precision (inside ${branch?.radiusM || 300}m geofence).`
           : "Location verified with GPS stamp.";
@@ -565,7 +576,7 @@ export async function POST(req: NextRequest) {
           distanceM,
           accuracyM: accuracy,
           classification,
-          branch: branch?.name ?? "HQ",
+          branch: branchLabel,
           geofenceMatched: classification === "INSIDE",
         },
       });
@@ -635,7 +646,7 @@ export async function POST(req: NextRequest) {
           latitude,
           longitude,
           workedHours,
-          branch: branch?.name ?? "HQ",
+          branch: branchLabel,
         },
       });
     }
