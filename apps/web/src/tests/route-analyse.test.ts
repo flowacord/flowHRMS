@@ -505,3 +505,114 @@ describe("dead reckoning through a short stretch without GPS", () => {
     expect(d.path).toEqual([]);
   });
 });
+
+describe("sitting still while the phone sends nothing", () => {
+  // Phones send little or nothing while nobody moves: ten to fifteen quiet
+  // minutes at a desk are part of the stop, not a missing route.
+  const still = { activity: "still" as const };
+  const run = (points: RoutePointIn[], signals: Parameters<typeof analyseDay>[0]["signals"] = []) =>
+    analyseDay({ points, signals, checkInAt: at("09:00"), checkOutAt: at("10:00"), now: at("12:00") });
+
+  it("keeps the stop going through a quiet stretch at the same spot", () => {
+    const d = run([...minutes("09:00", "09:20", () => 0, still), ...minutes("09:34", "10:00", () => 3, still)]);
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop"]);
+    expect(d.flags).toEqual([]);
+    expect(d.totals.gapSeconds).toBe(0);
+    expect(d.totals.stoppedSeconds).toBe(60 * 60);
+  });
+
+  it("keeps a whole still morning in place through many quiet stretches", () => {
+    // Fixes seconds apart, then twelve quiet minutes, six times over, at one
+    // desk. Smoothing across that once threw the fixes thousands of km off.
+    const gaps = [60, 1, 5, 57, 20, 1, 63];
+    const wobble = [0, 8, -6, 12, -3, 5, -9];
+    const accuracy = [5, 25, 4, 50, 14, 3, 28];
+    const quietDay: RoutePointIn[] = [];
+    let t = at("09:00").getTime();
+    for (let block = 0, k = 0; block < 6; block++) {
+      for (let i = 0; i < 12; i++, k++) {
+        t += gaps[i % 7] * 1000;
+        quietDay.push({ ...point("00:00", wobble[k % 7], { ...still, accuracyM: accuracy[(k + 1) % 7] }), at: new Date(t) });
+      }
+      t += (12 * 60 + block * 40) * 1000;
+    }
+    const d = analyseDay({ points: quietDay, signals: [], checkInAt: at("09:00"), checkOutAt: quietDay[quietDay.length - 1].at, now: at("14:00") });
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop"]);
+    expect(d.totals.metres).toBe(0);
+    expect(d.flags).toEqual([]);
+  });
+
+  it("still flags it when they were somewhere else afterwards", () => {
+    const d = run([...minutes("09:00", "09:20", () => 0, still), ...minutes("09:34", "10:00", () => 2_000, still)]);
+    expect(d.segments.map((s) => s.kind)).toContain("gap");
+    expect(d.flags.map((f) => f.kind)).toEqual(["gap"]);
+  });
+
+  it("still flags it when the phone didn't say still on both sides", () => {
+    const d = run([...minutes("09:00", "09:20", () => 0, still), ...minutes("09:34", "10:00", () => 0)]);
+    expect(d.flags.map((f) => f.kind)).toEqual(["gap"]);
+  });
+
+  it("still flags a silence longer than half an hour", () => {
+    const d = analyseDay({
+      points: [...minutes("09:00", "09:20", () => 0, still), ...minutes("09:52", "10:30", () => 0, still)],
+      signals: [],
+      checkInAt: at("09:00"),
+      checkOutAt: at("10:30"),
+      now: at("12:00"),
+    });
+    expect(d.flags.map((f) => f.kind)).toEqual(["gap"]);
+  });
+
+  it("still flags it, with the reason, when the phone said why it went quiet", () => {
+    const d = run([...minutes("09:00", "09:20", () => 0, still), ...minutes("09:34", "10:00", () => 0, still)], [
+      { at: at("09:21"), kind: "LOCATION_OFF" },
+    ]);
+    expect(d.segments.find((s) => s.kind === "gap")).toMatchObject({ reason: "location_off" });
+  });
+});
+
+describe("steps taken inside one place", () => {
+  it("never turns walking about an office floor into a long walk", () => {
+    // Two good fixes at the same desk seven minutes apart, and 840 steps in
+    // between: up and down the floor. The steps can't say where they went.
+    const points = [...minutes("09:00", "09:10", () => 0), ...minutes("09:17", "09:30", () => 0)];
+    const steps = Array.from({ length: 210 }, (_, k) => ({
+      at: new Date(at("09:10").getTime() + 1_000 + k * 2_000),
+      steps: 4,
+      headingDeg: k < 105 ? 0 : 135,
+    }));
+    const d = analyseDay({ points, steps, signals: [], checkInAt: at("09:00"), checkOutAt: at("09:30"), now: at("10:00") });
+    expect(d.totals.metres).toBeLessThan(50);
+    expect(d.segments.map((s) => s.kind)).toEqual(["stop"]);
+  });
+});
+
+describe("route sharing switched off during the day", () => {
+  it("says the person switched it off, not that they never agreed", () => {
+    const d = analyseDay({
+      points: minutes("09:00", "13:19", () => 0),
+      signals: [
+        { at: at("13:19"), kind: "STOPPED", detail: "no_consent" },
+        { at: at("13:20"), kind: "CONSENT_MISSING" },
+      ],
+      checkInAt: at("09:00"),
+      checkOutAt: at("18:00"),
+      now: at("19:00"),
+    });
+    const gap = d.segments.find((s) => s.kind === "gap");
+    expect(gap).toMatchObject({ reason: "switched_off" });
+    expect(d.flags.at(-1)!.text).toBe("No route for 4 h 41 min — switched off route sharing on their phone");
+  });
+
+  it("still says not agreed when it was never on", () => {
+    const d = analyseDay({
+      points: [],
+      signals: [{ at: at("09:01"), kind: "CONSENT_MISSING" }],
+      checkInAt: at("09:00"),
+      checkOutAt: at("18:00"),
+      now: at("19:00"),
+    });
+    expect(d.flags[0].text).toBe("Route not shared — hasn't agreed to share their route");
+  });
+});
