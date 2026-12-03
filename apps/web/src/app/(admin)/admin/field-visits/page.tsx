@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ChevronRight } from "lucide-react";
 import { checkAccess } from "@/lib/authz/guard";
+import { routeTrackingOn } from "@/lib/route/switch";
 import { devFixtureOffline } from "@/lib/auth/fixture";
 import { formatClockTime } from "@/lib/attendance/policy";
 import { Card } from "@/components/ui/Card";
@@ -73,7 +74,7 @@ export default async function FieldVisitsTodayPage({
         )}
       </div>
 
-      <FieldVisitsTabs current="today" places={scope.everyone} routes={policy.routeTracking || scope.everyone} />
+      <FieldVisitsTabs current="today" places={scope.everyone} routes={scope.everyone || (await routeTrackingOn(session))} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Metric label="Out now" value={String(outNow)} />

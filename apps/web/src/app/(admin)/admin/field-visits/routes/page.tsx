@@ -11,12 +11,12 @@ import { ParamSelect } from "@/components/filters/ParamSelect";
 import { FieldVisitsTabs } from "@/components/field-visits/FieldVisitsTabs";
 import { LiveRefresh } from "@/components/route/LiveRefresh";
 import { TeamRoutesView, type TeamRouteItem } from "@/components/route/TeamRoutesView";
-import { TrackedPeople } from "@/components/route/TrackedPeople";
 import { cn } from "@/lib/cn";
 import { loadTeamContext, scopeDepartments } from "@/lib/field-visits/team";
 import { dateKeyIn } from "@/lib/field-visits/state";
 import { formatKm, LIVE_STATUS_TEXT } from "@/lib/route/analyse";
 import { loadTeamRoutes, type TeamRouteRow } from "@/lib/route/service";
+import { routeTrackingOn } from "@/lib/route/switch";
 
 export const metadata: Metadata = { title: "Routes · Field visits" };
 
@@ -69,7 +69,7 @@ export default async function FieldRoutesPage({
     </div>
   );
 
-  if (!policy.routeTracking) {
+  if (!(await routeTrackingOn(session))) {
     return (
       <div className="flex flex-col gap-5">
         {header}
@@ -77,11 +77,11 @@ export default async function FieldRoutesPage({
         <Card flush>
           <EmptyState
             title="Route tracking is off."
-            body="Turn it on in the field visit rules to see the whole working day of the people you choose — from check-in to check-out, with their agreement."
+            body="It follows your company's location check. Turn on Permitted-area check under Attendance in Module Management, and everyone except the owner is tracked from check-in to check-out."
             action={
               seesEveryone ? (
-                <Link href="/admin/settings/field-visits" className="text-label text-brand-primary underline-offset-2 hover:underline">
-                  Open field visit rules
+                <Link href="/admin/modules" className="text-label text-brand-primary underline-offset-2 hover:underline">
+                  Open Module Management
                 </Link>
               ) : undefined
             }
@@ -91,7 +91,7 @@ export default async function FieldRoutesPage({
     );
   }
 
-  const { rows, team } = await loadTeamRoutes(session, scope, policy, date, dept);
+  const { rows } = await loadTeamRoutes(session, scope, policy, date, dept);
   const time = (d: Date) => formatClockTime(d, tz);
 
   const live = rows.filter((r) => r.status === "moving" || r.status === "stopped").length;
@@ -145,7 +145,6 @@ export default async function FieldRoutesPage({
               selected={dept}
             />
           )}
-          {seesEveryone && <TrackedPeople people={team} />}
         </div>
       </div>
 
@@ -160,11 +159,7 @@ export default async function FieldRoutesPage({
         <Card flush>
           <EmptyState
             title="Nobody's route is recorded yet."
-            body={
-              seesEveryone
-                ? "Choose people in Who's tracked. Their route appears here from their next check-in, once they agree on their phone."
-                : "Ask an admin to switch route tracking on for your team."
-            }
+            body="Everyone except the owner is tracked from check-in to check-out. Their route appears here once they check in on the FlowHRMS app."
           />
         </Card>
       ) : (

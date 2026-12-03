@@ -5,6 +5,7 @@ import { dateKeyIn } from "@/lib/field-visits/state";
 import { formatKm } from "@/lib/route/analyse";
 import { liveStatusText } from "@/lib/route/serialize";
 import { loadTeamRoutes } from "@/lib/route/service";
+import { routeTrackingOn } from "@/lib/route/switch";
 
 export const dynamic = "force-dynamic";
 
@@ -33,14 +34,19 @@ export async function GET(req: NextRequest) {
     const departments = await scopeDepartments(session, context.scope);
     const departmentId = dept && UUID.test(dept) && departments.some((d) => d.id === dept) ? dept : null;
 
-    const { rows, team } = await loadTeamRoutes(session, context.scope, context.policy, date, departmentId);
+    const [{ rows, team }, companyOn] = await Promise.all([
+      loadTeamRoutes(session, context.scope, context.policy, date, departmentId),
+      routeTrackingOn(session),
+    ]);
     return NextResponse.json({
       ok: true,
       data: {
         date,
         today,
-        companyOn: context.policy.routeTracking,
-        canChooseTracked: session.permissions.has("fieldvisits.view") && context.policy.routeTracking,
+        companyOn,
+        // No per-person choice any more (lib/route/switch.ts); older app
+        // builds hide "Who's tracked" when this is false.
+        canChooseTracked: false,
         departments,
         people: rows.map((r) => ({
           membershipId: r.member.membershipId,

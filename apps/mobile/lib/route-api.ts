@@ -100,15 +100,6 @@ export const routeApi = {
       : { ok: false as const, error: res.error ?? "Couldn't load the team's routes." };
   },
 
-  async setTracked(membershipId: string, enabled: boolean) {
-    const res = await apiClient<{ ok: boolean; message?: string; error?: string }>('/route/tracked', {
-      method: 'PATCH',
-      body: JSON.stringify({ membershipId, enabled }),
-    });
-    return res.data?.ok
-      ? { ok: true as const, message: res.data.message ?? 'Saved.' }
-      : { ok: false as const, error: res.error ?? res.data?.error ?? "Couldn't save." };
-  },
 };
 
 /** "11:42 am" in IST, whatever the phone's own time zone (lib/time.ts). */

@@ -84,7 +84,9 @@ vi.mock("@/lib/consent/record", () => {
 import { GET, POST } from "@/app/api/v1/consent/route";
 import { GET as signUpNotices } from "@/app/api/v1/auth/sign-up/notices/route";
 import { APP_NOTICE_KEYS, appNotice } from "@/lib/consent/app-notice";
-import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
+import { CURRENT_DOCUMENTS, canonicalBody } from "@/lib/consent/documents";
+import { askedPurposes } from "@/lib/consent/asked";
+import { sha256 } from "@/lib/consent/chain";
 import { ownerConsentChoicesFromBody } from "@/lib/consent/owner";
 import { parseAppNotices, shownFrom } from "@flowhrms/validation";
 
@@ -98,8 +100,9 @@ const req = (method: "GET" | "POST", body?: unknown) =>
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
+// The boxes as asked (lib/consent/asked.ts): the route box is required.
 const requiredOf = (key: keyof typeof CURRENT_DOCUMENTS) =>
-  CURRENT_DOCUMENTS[key].purposes.filter((p) => p.required).map((p) => p.key);
+  askedPurposes(CURRENT_DOCUMENTS[key]).filter((p) => p.required).map((p) => p.key);
 
 beforeEach(() => {
   state.isOwner = false;
@@ -176,6 +179,21 @@ describe("POST /api/v1/consent", () => {
     const res = await POST(req("POST", { choices: { employee: [] }, shown: SHOWN_EMPLOYEE }));
     expect(res.status).toBe(400);
     expect(state.recorded).toHaveLength(0);
+  });
+
+  it("refuses an employee who leaves the route box unticked, though the published text calls it optional", async () => {
+    state.standing = { employee: "outdated" };
+    const publishedRequired = CURRENT_DOCUMENTS.employee.purposes.filter((p) => p.required).map((p) => p.key);
+    expect(publishedRequired).not.toContain("work_route");
+    const res = await POST(req("POST", { choices: { employee: publishedRequired }, shown: SHOWN_EMPLOYEE }));
+    expect(res.status).toBe(400);
+    expect(state.recorded).toHaveLength(0);
+  });
+
+  it("serves the route box as required, with the published text's own hash", () => {
+    const notice = appNotice("employee");
+    expect(notice.purposes.find((p) => p.key === "work_route")?.required).toBe(true);
+    expect(notice.sha256).toBe(sha256(canonicalBody(CURRENT_DOCUMENTS.employee)));
   });
 
   it("an employee can't record the owner's notices", async () => {

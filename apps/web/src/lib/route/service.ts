@@ -9,8 +9,8 @@ import { isVisitStale } from "@/lib/attendance/policy";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 import { effectiveRadiusM } from "@/lib/attendance/policy";
-import { fieldVisitsReady } from "@/lib/field-visits/service";
-import { mayRecordVisits, type FieldVisitsPolicy } from "@/lib/field-visits/policy";
+import { routeTrackingOn, trackedRole } from "./switch";
+import type { FieldVisitsPolicy } from "@/lib/field-visits/policy";
 import { loadTeam, type TeamMember, type TeamScope } from "@/lib/field-visits/team";
 import { dateKeyIn } from "@/lib/field-visits/state";
 import {
@@ -88,14 +88,13 @@ export async function routeStanding(session: AppSession, now = new Date()): Prom
   } catch (err) {
     console.error("[route] auto check-out could not be settled", err);
   }
-  const [ready, member, consented, day] = await Promise.all([
-    fieldVisitsReady(session),
-    getDb().tenantMembership.findUnique({ where: { id: membershipId }, select: { routeTracking: true } }),
+  const [companyOn, consented, day] = await Promise.all([
+    routeTrackingOn(session),
     workRouteConsented(session),
     openPunch(tenantId, membershipId, now),
   ]);
-  const companyOn = Boolean(ready?.policy.routeTracking);
-  const enrolled = companyOn && Boolean(member?.routeTracking) && session.membership.roleKey !== "OWNER";
+  // Everyone but owners, whenever the company has it on (switch.ts).
+  const enrolled = companyOn && trackedRole(session.membership.roleKey);
   const stopReason: StopReason | null = !companyOn
     ? "company_off"
     : !enrolled
@@ -430,11 +429,11 @@ export async function loadDayRoute(
   const input = await dayInputs(tenantId, record.id);
   if (!input) return null;
 
-  const [member, ready] = await Promise.all([
-    getDb().tenantMembership.findUnique({ where: { id: membershipId }, select: { routeTracking: true } }),
-    fieldVisitsReady(session),
+  const [member, companyOn] = await Promise.all([
+    getDb().tenantMembership.findUnique({ where: { id: membershipId }, select: { role: { select: { key: true } } } }),
+    routeTrackingOn(session),
   ]);
-  const enrolledNow = Boolean(ready?.policy.routeTracking && member?.routeTracking);
+  const enrolledNow = companyOn && Boolean(member && trackedRole(member.role.key));
   const hadData = input.points.length > 0 || input.signals.length > 0 || Boolean(record.routeDay);
 
   let route: DayRoute;
@@ -505,12 +504,14 @@ export async function loadTeamRoutes(
   now = new Date(),
 ): Promise<{ rows: TeamRouteRow[]; team: Array<TeamMember & { enrolled: boolean }> }> {
   const tenantId = session.tenant.id;
-  const team = await loadTeam(session, scope, policy, departmentId);
+  // Everyone but owners is tracked, whoever the rules let record visits:
+  // loadTeam already leaves owners out, so it is asked as if all record.
+  const team = await loadTeam(session, scope, { ...policy, recorders: { mode: "ALL", departmentIds: [] } }, departmentId);
   if (team.length === 0) return { rows: [], team: [] };
   const ids = team.map((m) => m.membershipId);
   const workDate = new Date(`${dateKey}T00:00:00.000Z`);
-  const [members, records] = await Promise.all([
-    getDb().tenantMembership.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, routeTracking: true } }),
+  const [companyOn, records] = await Promise.all([
+    routeTrackingOn(session),
     getDb().attendanceRecord.findMany({
       where: { tenantId, workDate, membershipId: { in: ids } },
       select: {
@@ -522,7 +523,7 @@ export async function loadTeamRoutes(
       },
     }),
   ]);
-  const enrolledIds = new Set(policy.routeTracking ? members.filter((m) => m.routeTracking).map((m) => m.id) : []);
+  const enrolledIds = new Set(companyOn ? ids : []);
   const today = dateKeyIn(now, session.tenant.timezone) === dateKey;
 
   const rows = team
@@ -559,45 +560,4 @@ export async function loadTeamRoutes(
     );
 
   return { rows, team: team.map((m) => ({ ...m, enrolled: enrolledIds.has(m.membershipId) })) };
-}
-
-/**
- * Switch route tracking on or off for one person. Only people who see
- * everyone's field visits may; owners are never tracked.
- */
-export async function setRouteTracking(
-  session: AppSession,
-  membershipId: string,
-  enabled: boolean,
-  policy: FieldVisitsPolicy,
-): Promise<{ ok: true; name: string } | { ok: false; error: string }> {
-  if (!session.permissions.has("fieldvisits.view")) {
-    return { ok: false, error: "Only people who see everyone's field visits can choose who is tracked." };
-  }
-  const db = getDb();
-  const member = await db.tenantMembership.findFirst({
-    where: { id: membershipId, tenantId: session.tenant.id, status: "ACTIVE" },
-    select: { id: true, routeTracking: true, departmentId: true, role: { select: { key: true } }, user: { select: { displayName: true } } },
-  });
-  if (!member) return { ok: false, error: "That person isn't in your company." };
-  if (enabled && !mayRecordVisits({ roleKey: member.role.key, departmentId: member.departmentId }, policy)) {
-    return { ok: false, error: `${member.user.displayName} doesn't record field visits, so their route can't be tracked.` };
-  }
-  if (member.routeTracking !== enabled) {
-    await db.$transaction(async (tx) => {
-      await tx.tenantMembership.update({ where: { id: member.id }, data: { routeTracking: enabled } });
-      await recordAuditEvent(
-        session,
-        {
-          action: "route.tracking_switched",
-          entityType: "tenant_membership",
-          entityId: member.id,
-          before: { routeTracking: member.routeTracking },
-          after: { routeTracking: enabled },
-        },
-        tx,
-      );
-    });
-  }
-  return { ok: true, name: member.user.displayName };
 }

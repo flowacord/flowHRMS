@@ -5,6 +5,7 @@ import { ExternalLink } from "lucide-react";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { DocumentView } from "./DocumentView";
 import type { ConsentDocument } from "@/lib/consent/documents";
+import { askedPurposes } from "@/lib/consent/asked";
 
 /**
  * One notice and its consent boxes.
@@ -50,7 +51,7 @@ export function ConsentChecklist({
         </Link>
         <fieldset className="mt-3">
           <legend className="sr-only">Your consent for: {doc.title}</legend>
-          {doc.purposes.map((purpose) => (
+          {askedPurposes(doc).map((purpose) => (
             <Checkbox
               key={purpose.key}
               label={purpose.label}
@@ -72,5 +73,5 @@ export function ConsentChecklist({
 
 /** Every required purpose ticked? */
 export function allRequiredGranted(doc: ConsentDocument, granted: string[]): boolean {
-  return doc.purposes.every((p) => !p.required || granted.includes(p.key));
+  return askedPurposes(doc).every((p) => !p.required || granted.includes(p.key));
 }

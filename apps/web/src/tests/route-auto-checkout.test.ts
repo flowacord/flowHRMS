@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   open: true,
   settleCalls: [] as Array<{ tenantId: string; membershipId?: string; timezone: string }>,
   settleThrows: false,
+  /** Field visits and the location check on in Module Management. */
+  companyOn: true,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -27,8 +29,10 @@ vi.mock("@/lib/attendance/auto-checkout", () => ({
     return [];
   }),
 }));
-vi.mock("@/lib/field-visits/service", () => ({
-  fieldVisitsReady: vi.fn(async () => ({ policy: { routeTracking: true } })),
+vi.mock("@/lib/field-visits/service", () => ({ fieldVisitsReady: vi.fn() }));
+vi.mock("@/lib/route/switch", () => ({
+  routeTrackingOn: vi.fn(async () => state.companyOn),
+  trackedRole: (roleKey: string) => roleKey !== "OWNER",
 }));
 vi.mock("@/lib/consent/record", () => ({
   consentStandings: vi.fn(async () => [
@@ -37,7 +41,8 @@ vi.mock("@/lib/consent/record", () => ({
 }));
 vi.mock("@/lib/db", () => ({
   getDb: () => ({
-    tenantMembership: { findUnique: vi.fn(async () => ({ routeTracking: true })) },
+    // Not read for enrolment any more: everyone but owners (switch.ts).
+    tenantMembership: { findUnique: vi.fn(async () => ({ routeTracking: false })) },
     attendancePunch: {
       findFirst: vi.fn(async () =>
         state.open ? { recordId: "rec-1", checkInAt: new Date("2026-11-05T03:30:00Z") } : null,
@@ -59,6 +64,34 @@ beforeEach(() => {
   state.open = true;
   state.settleCalls = [];
   state.settleThrows = false;
+  state.companyOn = true;
+});
+
+describe("who is tracked (owner, 3 Dec 2026)", () => {
+  const at = new Date("2026-11-05T06:00:00Z");
+  it("an employee is tracked whenever the company has it on, with no per-person switch", async () => {
+    state.settleThrows = true; // keep the day open
+    const standing = await routeStanding(session, at);
+    expect(standing.companyOn).toBe(true);
+    expect(standing.enrolled).toBe(true);
+    expect(standing.stopReason).toBeNull();
+  });
+
+  it("an owner is never tracked", async () => {
+    state.settleThrows = true;
+    const owner = { ...(session as object), membership: { id: "member-1", roleKey: "OWNER" } } as never;
+    const standing = await routeStanding(owner, at);
+    expect(standing.enrolled).toBe(false);
+    expect(standing.stopReason).toBe("not_enrolled");
+  });
+
+  it("nobody is tracked when Field visits or the location check is off", async () => {
+    state.settleThrows = true;
+    state.companyOn = false;
+    const standing = await routeStanding(session, at);
+    expect(standing.enrolled).toBe(false);
+    expect(standing.stopReason).toBe("company_off");
+  });
 });
 
 describe("routeStanding and automatic check-out", () => {

@@ -5,7 +5,6 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -13,11 +12,9 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import MapView, { Marker, PROVIDER_GOOGLE } from 'react-native-maps';
-import { BatteryLow, ChevronRight, MapPinOff, TriangleAlert, UserRoundCog } from 'lucide-react-native';
+import { BatteryLow, ChevronRight, MapPinOff, TriangleAlert } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
-import { useToast } from '@/components/ui/Toast';
-import { Sheet } from '@/components/ui/Sheet';
 import { StatusChip } from '@/components/ui/StatusChip';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { DayPicker, RouteHeader } from '@/components/route/RouteHeader';
@@ -47,7 +44,6 @@ function initials(name: string) {
 export default function TeamRoutesScreen() {
   const t = getTheme(useColorScheme());
   const router = useRouter();
-  const toast = useToast();
   const map = useRef<MapView>(null);
   const [date, setDate] = useState<string | undefined>(undefined);
   const [data, setData] = useState<TeamRoutes | null>(null);
@@ -55,8 +51,6 @@ export default function TeamRoutesScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [focus, setFocus] = useState<string | null>(null);
-  const [chooser, setChooser] = useState(false);
-  const [saving, setSaving] = useState<string | null>(null);
 
   const load = useCallback(
     async (quiet = false) => {
@@ -114,16 +108,6 @@ export default function TeamRoutesScreen() {
     map.current?.animateCamera({ center: { latitude: p.last.lat, longitude: p.last.lng }, zoom: 15 }, { duration: 400 });
   }
 
-  async function flip(id: string, enabled: boolean) {
-    setSaving(id);
-    const res = await routeApi.setTracked(id, enabled);
-    setSaving(null);
-    if (res.ok) {
-      toast.success(res.message);
-      load(true);
-    } else toast.error(res.error);
-  }
-
   const markerColor = (s: LiveStatus) =>
     ({
       moving: t.colors.status.success.fg,
@@ -139,17 +123,6 @@ export default function TeamRoutesScreen() {
       <RouteHeader
         eyebrow="Field visits"
         title="Team routes"
-        action={
-          data?.canChooseTracked ? (
-            <TouchableOpacity
-              onPress={() => setChooser(true)}
-              style={[styles.iconBtn, { backgroundColor: t.colors.brandPrimarySubtle }]}
-              accessibilityLabel="Choose who is tracked"
-            >
-              <UserRoundCog size={18} color={t.colors.brandPrimary} />
-            </TouchableOpacity>
-          ) : undefined
-        }
       />
       {loading && !data ? (
         <View style={styles.center}>
@@ -163,7 +136,7 @@ export default function TeamRoutesScreen() {
           {error && !data ? (
             <EmptyState title="Couldn't load your team's routes." body={error} />
           ) : data && !data.companyOn ? (
-            <EmptyState title="Route tracking is off." body="An admin can turn it on in Settings → Field visits on the website." />
+            <EmptyState title="Route tracking is off." body="It follows the company’s location check: an admin turns on Permitted-area check under Attendance in Module Management on the website." />
           ) : data ? (
             <>
               <DayPicker date={data.date} today={data.today} onChange={setDate} />
@@ -222,7 +195,7 @@ export default function TeamRoutesScreen() {
               {data.people.length === 0 ? (
                 <EmptyState
                   title="Nobody's route is recorded yet."
-                  body={data.canChooseTracked ? 'Tap the person icon above to choose who is tracked.' : 'Ask an admin to switch route tracking on for your team.'}
+                  body="Everyone except the owner is tracked from check-in to check-out. Their route appears here once they check in."
                 />
               ) : (
                 <View style={[styles.list, { backgroundColor: t.colors.surfaceDefault, borderColor: t.colors.borderSubtle }]}>
@@ -283,33 +256,6 @@ export default function TeamRoutesScreen() {
         </ScrollView>
       )}
 
-      <Sheet open={chooser} onClose={() => setChooser(false)} title="Who's tracked">
-        <Text style={[styles.sheetIntro, { color: t.colors.textSecondary }]}>
-          Their route is recorded from check-in to check-out, once they agree on their phone.
-        </Text>
-        <ScrollView style={{ maxHeight: 420 }}>
-          {(data?.team ?? []).map((m) => (
-            <View key={m.membershipId} style={[styles.switchRow, { borderBottomColor: t.colors.borderSubtle }]}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.name, { color: t.colors.textPrimary }]}>{m.name}</Text>
-                {m.designation ? <Text style={[styles.small, { color: t.colors.textSecondary }]}>{m.designation}</Text> : null}
-              </View>
-              {saving === m.membershipId ? (
-                <ActivityIndicator color={t.colors.brandPrimary} />
-              ) : (
-                <Switch
-                  value={m.enrolled}
-                  disabled={saving !== null}
-                  onValueChange={(v) => flip(m.membershipId, v)}
-                  trackColor={{ true: t.colors.brandPrimary, false: t.colors.borderStrong }}
-                  thumbColor="#FFFFFF"
-                  accessibilityLabel={`Track ${m.name}'s route`}
-                />
-              )}
-            </View>
-          ))}
-        </ScrollView>
-      </Sheet>
     </SafeAreaView>
   );
 }
@@ -338,7 +284,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, paddingBottom: 48, gap: 14 },
-  iconBtn: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   counts: { flexDirection: 'row', gap: 8 },
   count: { flex: 1, borderRadius: 12, borderWidth: 1, paddingVertical: 10, paddingHorizontal: 12 },
   countValue: { fontSize: 22, fontWeight: '700', fontVariant: ['tabular-nums'] },
@@ -362,6 +307,4 @@ const styles = StyleSheet.create({
   km: { fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
   batt: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   note: { fontSize: 12, lineHeight: 17, paddingHorizontal: 4 },
-  sheetIntro: { fontSize: 14, lineHeight: 20, marginBottom: 8 },
-  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
 });

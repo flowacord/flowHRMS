@@ -17,6 +17,16 @@ export async function setWorkRouteConsent(
 ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
   if (session.source !== "supabase") return { ok: false, error: "Sign in again to continue." };
   if (session.membership.roleKey === "OWNER") return { ok: false, error: "Owners' routes are never recorded." };
+  // The route box is a required part of the employee notice now
+  // (lib/consent/asked.ts): it can't be switched off on its own. Older app
+  // builds still show "Stop sharing my route"; they get this answer.
+  if (!granted) {
+    return {
+      ok: false,
+      error:
+        "Route sharing is part of your employee notice and can't be switched off on its own. Your route is recorded only from check-in to check-out. For questions, ask your employer's admin or HR.",
+    };
+  }
   const [standing] = await consentStandings(session.user.id, ["employee"]);
   if (standing?.status.state !== "current" || !standing.status.choices.some((c) => c.key === "work_route")) {
     return { ok: false, error: "Accept the current notice first." };

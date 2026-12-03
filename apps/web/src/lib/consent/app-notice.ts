@@ -1,6 +1,7 @@
 import type { AppNotice as SharedAppNotice } from "@flowhrms/validation";
 import { CONTROLLER, CURRENT_DOCUMENTS, canonicalBody, type DocumentKey } from "./documents";
 import { sha256 } from "./chain";
+import { askedPurposes } from "./asked";
 
 /**
  * A consent notice as the mobile app shows it: the full text, the boxes, and
@@ -33,7 +34,8 @@ export function appNotice(key: DocumentKey): AppNotice {
     sha256: sha256(canonicalBody(doc)),
     summary: doc.summary,
     sections: doc.sections,
-    purposes: doc.purposes.map((p) => ({ key: p.key, label: p.label, required: p.required })),
+    // As asked (asked.ts); the sha256 above is of the published text, unchanged.
+    purposes: askedPurposes(doc).map((p) => ({ key: p.key, label: p.label, required: p.required })),
     url: `${CONTROLLER.site}/privacy/notice/${doc.key}`,
   };
 }

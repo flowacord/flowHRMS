@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import type { AppSession } from "@/lib/auth/types";
 import { CURRENT_DOCUMENTS, canonicalBody, type DocumentKey } from "./documents";
+import { ALWAYS_REQUIRED } from "./asked";
 import {
   consentStatus,
   GENESIS_HASH,
@@ -217,6 +218,7 @@ export async function consentStandings(
       status: consentStatus(
         records.filter((r) => r.noticeKey === key),
         currentVersion,
+        ALWAYS_REQUIRED[key] ?? [],
       ),
     };
   });
