@@ -32,6 +32,7 @@ import {
   UserCheck,
   Trash2,
   MapPinned,
+  Footprints,
   Route,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
@@ -40,6 +41,7 @@ import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth-context';
 import { useRouteTracking } from '@/lib/route-context';
+import { useFieldHome } from '@/lib/use-field-home';
 
 interface NavigationHubProps {
   userName?: string;
@@ -81,6 +83,8 @@ export function NavigationHub({
   const router = useRouter();
   const { user } = useAuth();
   const { canViewTeam, enrolled } = useRouteTracking();
+  // Only for people who record field visits (admins included; never owners).
+  const { home: fieldHome } = useFieldHome();
   const activePhotoUrl = photoUrl || user?.photoUrl;
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -398,6 +402,9 @@ export function NavigationHub({
 
   // Route tracking (ROUTE-TRACKING.md §6): shown only to people it applies to.
   const routeItems: MenuItem[] = [
+    ...(fieldHome
+      ? [{ title: 'Field visits', subtitle: 'Going out, places reached and your day’s trips', icon: Footprints, route: '/field-visits' }]
+      : []),
     ...(canViewTeam
       ? [{ title: 'Team routes', subtitle: 'Where your field team is, and each day’s route', icon: MapPinned, route: '/team-routes' }]
       : []),

@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Building2, Footprints, MapPin, MessageSquareText, Route, Send } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
@@ -67,6 +67,10 @@ export default function FieldVisitsScreen() {
   const [update, setUpdate] = useState('');
   const [sending, setSending] = useState(false);
   const [now, setNow] = useState(Date.now());
+  // Opened from the home card's "Reached a place": the place sheet opens
+  // once the day has loaded (choosing the place is still the person's).
+  const { reached: openWithReached } = useLocalSearchParams<{ reached?: string }>();
+  const reachedOpened = useRef(false);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -183,6 +187,13 @@ export default function FieldVisitsScreen() {
       toast.error("Couldn't save your choice", res.error);
     }
   }
+
+  useEffect(() => {
+    if (openWithReached !== '1' || reachedOpened.current || !home) return;
+    reachedOpened.current = true;
+    if (home.phase === 'AT_OFFICE' || home.phase === 'OUT') openReached();
+    // openReached reads only `home`, which this effect waits for.
+  }, [home, openWithReached]);
 
   const word = home?.word.singular ?? 'place';
   const approval = home?.trip ? APPROVAL[home.trip.approval] : undefined;
