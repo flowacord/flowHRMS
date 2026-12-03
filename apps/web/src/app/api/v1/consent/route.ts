@@ -4,6 +4,7 @@ import type { AppSession } from "@/lib/auth/types";
 import { recordAuditEvent } from "@/lib/audit";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
 import { choicesFor, requiredNoticeKeys } from "@/lib/consent/chain";
+import { askedPurposes } from "@/lib/consent/asked";
 import { appNotice } from "@/lib/consent/app-notice";
 import { CONSENT_CODES, shownNoticesSchema } from "@flowhrms/validation";
 import {
@@ -81,7 +82,7 @@ async function standingFor(session: AppSession, roleName: string) {
         title: doc.title,
         version: doc.version,
         summary: doc.summary,
-        purposes: doc.purposes.map((p) => ({ key: p.key, label: p.label, required: p.required })),
+        purposes: askedPurposes(doc).map((p) => ({ key: p.key, label: p.label, required: p.required })),
       };
     }),
   };

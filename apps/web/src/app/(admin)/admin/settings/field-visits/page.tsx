@@ -5,7 +5,7 @@ import { checkAccess } from "@/lib/authz/guard";
 import { devFixtureOffline } from "@/lib/auth/fixture";
 import { getDb } from "@/lib/db";
 import { Alert } from "@/components/ui/Alert";
-import { loadFieldVisitsPolicy } from "@/lib/field-visits/access";
+import { DEFAULT_RULES_VERSION, loadFieldVisitsPolicy } from "@/lib/field-visits/access";
 import { DEFAULT_FIELD_VISITS_POLICY } from "@/lib/field-visits/policy";
 import { FieldVisitsEditor } from "./FieldVisitsEditor";
 
@@ -46,21 +46,21 @@ export default async function FieldVisitRulesPage() {
         </Link>
       </div>
 
-      {published ? (
+      {published && published.version > DEFAULT_RULES_VERSION ? (
         <Alert variant="info" title={`Version ${published.version} is live.`}>
           Publishing again creates version {published.version + 1}. Trips already made keep the
           rules they started under.
         </Alert>
       ) : (
-        <Alert variant="warning" title="Not published yet — nobody can record visits.">
-          These are suggested settings. Change what does not fit your company and publish.
-          Location is saved only when someone taps, never in between.
+        <Alert variant="info" title="The default rules are in use.">
+          Visits are recorded with these settings from the moment Field visits is on. Change what
+          doesn&apos;t fit your company and publish to make them your own.
         </Alert>
       )}
 
       <FieldVisitsEditor
         initial={published?.policy ?? DEFAULT_FIELD_VISITS_POLICY}
-        published={Boolean(published)}
+        published={Boolean(published && published.version > DEFAULT_RULES_VERSION)}
         departments={departments}
       />
     </div>

@@ -70,7 +70,6 @@ export function FieldVisitsEditor({
   const [far, setFar] = useState(String(initial.farFlagMeters));
   const [approval, setApproval] = useState(initial.goingOutApproval);
   const [updates, setUpdates] = useState(initial.managerUpdates);
-  const [route, setRoute] = useState(initial.routeTracking);
   const [mode, setMode] = useState<RecorderMode>(initial.recorders.mode);
   const [chosen, setChosen] = useState<string[]>(initial.recorders.departmentIds);
   const [vehicles, setVehicles] = useState<VehicleDraft[]>(
@@ -117,7 +116,8 @@ export function FieldVisitsEditor({
         farFlagMeters: farN,
         goingOutApproval: approval,
         managerUpdates: updates,
-        routeTracking: route,
+        // Not a rule any more: it follows Module Management (lib/route/switch.ts).
+        routeTracking: initial.routeTracking,
         recorders: { mode, departmentIds: mode === "DEPARTMENTS" ? chosen : [] },
         vehicles: vehicles
           .filter((v) => v.name.trim())
@@ -366,16 +366,12 @@ export function FieldVisitsEditor({
       </Card>
 
       <Card>
-        <CardHeader
-          title="Route tracking"
-          meta="The whole working day on a map, for the people you choose"
-        />
-        <Checkbox
-          label="Record the route of people we switch on"
-          helper="From check-in to check-out only — never before or after. Each person must agree on their phone, and sees the same route you do. Choose who in Field visits → Routes. Points are kept for 60 days; day summaries longer."
-          checked={route}
-          onChange={(event) => setRoute(event.target.checked)}
-        />
+        <CardHeader title="Route tracking" meta="The whole working day on a map" />
+        <p className="text-secondary text-text-secondary">
+          On whenever Field visits and the location check (Attendance → Permitted-area check) are on in
+          Module Management. Everyone except the owner is tracked from check-in to check-out only — never
+          before or after. Points are kept for 60 days; day summaries longer.
+        </p>
       </Card>
 
       <div className="flex flex-col gap-2 md:flex-row md:items-center">
@@ -389,9 +385,7 @@ export function FieldVisitsEditor({
           {published ? "Publish new version" : "Publish"}
         </Button>
         <p className="text-caption text-text-secondary">
-          {route
-            ? "Taps save a location; route tracking adds the route between check-in and check-out, for the people you switch on."
-            : "Location is saved only when someone taps — never in between."}
+          Taps save a location; route tracking adds the route between check-in and check-out.
         </p>
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ConsentDocument, DocumentKey, Purpose } from "./documents";
+import { askedPurposes } from "./asked";
 
 /**
  * Consent proof logic — pure, so the rules that decide whether someone has
@@ -155,11 +156,13 @@ export function choicesFor(
   grantedKeys: readonly string[],
 ): { ok: true; choices: PurposeChoice[] } | { ok: false; missing: Purpose[] } {
   const granted = new Set(grantedKeys);
-  const missing = doc.purposes.filter((p) => p.required && !granted.has(p.key));
+  // As asked, not as published: some optional boxes are required (asked.ts).
+  const purposes = askedPurposes(doc);
+  const missing = purposes.filter((p) => p.required && !granted.has(p.key));
   if (missing.length > 0) return { ok: false, missing };
   return {
     ok: true,
-    choices: doc.purposes.map((p) => ({
+    choices: purposes.map((p) => ({
       key: p.key,
       label: p.label,
       required: p.required,
@@ -187,6 +190,11 @@ export type ConsentStatus =
  * The status of one notice for one person, from their records for that key
  * (any order). The latest record wins: GRANTED or UPDATED at the current
  * version is valid; WITHDRAWN, or an older version, is not.
+ *
+ * `mustHave` lists boxes that must be ticked for the agreement to count
+ * (asked.ts ALWAYS_REQUIRED). An agreement at the current version without
+ * one of them is treated like an outdated one, so the person is asked again
+ * and ticks it — once; nobody who already ticked it is asked.
  */
 export function consentStatus(
   records: ReadonlyArray<{
@@ -197,6 +205,7 @@ export function consentStatus(
     purposes: unknown;
   }>,
   currentVersion: number,
+  mustHave: readonly string[] = [],
 ): ConsentStatus {
   if (records.length === 0) return { state: "missing" };
   const latest = [...records].sort((a, b) => b.seq - a.seq)[0];
@@ -204,11 +213,15 @@ export function consentStatus(
   if (latest.noticeVersion !== currentVersion) {
     return { state: "outdated", version: latest.noticeVersion };
   }
+  const choices = purposeChoices(latest.purposes);
+  if (mustHave.some((key) => !choices.some((c) => c.key === key && c.granted))) {
+    return { state: "outdated", version: latest.noticeVersion };
+  }
   return {
     state: "current",
     grantedAt: latest.createdAt,
     version: latest.noticeVersion,
-    choices: purposeChoices(latest.purposes),
+    choices,
   };
 }
 

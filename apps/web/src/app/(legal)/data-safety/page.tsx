@@ -89,17 +89,13 @@ export default function DataSafetyPage() {
       <LegalSection id="monitoring" title="Route tracking and monitoring">
         <p>
           {ANDROID_APP.name} is an employee management app that your employer provides. Where your
-          company switches route tracking on for you and you agree in the app, it is also an employee
+          company uses field visits, as agreed in your employee notice, it is also an employee
           monitoring tool: it records your location from check-in to check-out, including while the
           app is closed, so you and your manager can see the day&rsquo;s route.
         </p>
         <List>
           <li>It never records before check-in, after check-out or on days off.</li>
           <li>A notification shows on your phone the whole time it records.</li>
-          <li>
-            You can stop it at any time in the app: My route or Privacy &amp; consent &rarr; Stop
-            sharing my route. Saying no never stops you checking in.
-          </li>
         </List>
         <p>
           Because of this feature, {ANDROID_APP.name} is declared to Google Play as an employee
@@ -117,7 +113,7 @@ export default function DataSafetyPage() {
             ["Personal info", "Your name, email address and mobile number; your FlowHRMS account ID, sent with each request; for people a manager adds from the app, their name, email, mobile, department and designation; company name, address and GSTIN (owners and admins); the details on an ID document you choose to upload, such as an ID number, date of birth or address", "Account, sign-in, employment record", "Yes"],
             ["Precise location", "Latitude, longitude and accuracy when you check in or out, and whether a fake-location app was in use; where your company uses field visits, the same when you tap Going out, Reached, End visit or Back at office, if you allow it; a branch's position, when an admin sets it from their phone", "Record attendance, confirm the place of work, and record work trips", "Yes, to check in from the app; optional at field-visit taps"],
             ["Approximate location", "If you let FlowHRMS use only your approximate location: the position your phone sends when you check in or out (FlowHRMS refuses it and doesn't keep it), and at field-visit taps if you allow location there (kept with the visit). Route tracking never records it", "As for precise location", "Optional — only if you choose approximate location"],
-            ["Precise location — route", "Your position every few seconds (about once a minute while you are still) from check-in to check-out, only where your company switches route tracking on for you and you agree", "Show your working day's route and distance to you and your manager", "Optional"],
+            ["Precise location — route", "Your position every few seconds (about once a minute while you are still) from check-in to check-out, only where your company uses field visits, as agreed in your employee notice", "Show your working day's route and distance to you and your manager", "Yes, where your company uses field visits"],
             ["Fitness info — physical activity", "Steps the phone counts, which way it faces, and whether you are still, walking, cycling or in a vehicle — during route tracking only, if you allow it", "Follow your route where GPS can't reach, and tell walking from driving", "Optional"],
             ["Health info", "That a leave request is for sick leave, and the reason you write for it", "Your leave record", "Optional — only if you ask for sick leave"],
             ["Photos", "Profile photo; photos you take or pick as proof of a task; the photo you take when you reach a place on a field visit", "Profile, ID card, proof of work, record of a visit", "Optional, unless your company asks for a photo at each visit"],
@@ -150,7 +146,7 @@ export default function DataSafetyPage() {
           minWidth={480}
           rows={[
             ["Location — while using the app", "When you check in or out (and on the Attendance screen, to show your position first); at field-visit taps if your company uses field visits; when an admin sets a branch from their current position."],
-            ["Location — all the time", "Only for route tracking, where your company switches it on for you and you agree: from check-in to check-out, with a notification showing the whole time."],
+            ["Location — all the time", "Only for route tracking, where your company uses field visits: from check-in to check-out, with a notification showing the whole time."],
             ["Physical activity", "Only during route tracking, if you allow it: steps and whether you are walking or in a vehicle. Refusing it changes nothing else."],
             ["Camera", "Only when you choose to take a photo — proof of a task, or a photo at a field visit."],
             ["Photos and files", "Only the items you pick with Android's picker, to upload them."],

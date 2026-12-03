@@ -124,7 +124,7 @@ export default function RouteConsentScreen() {
       body: 'Your location is never sold, never shared for advertising and never used for ads. It goes only to your company, through FlowHRMS. Flowacord, which runs FlowHRMS, processes it only to provide the service.',
     },
     { icon: Trash2, title: 'How long', body: `Route points are deleted after ${retentionDays} days. The day’s summary — distance, stops, times — stays with your attendance.` },
-    { icon: ShieldCheck, title: 'Your choice', body: 'Saying no never stops you checking in. Your manager will see that your route isn’t shared. Change it any time in Privacy & consent.' },
+    { icon: ShieldCheck, title: 'Working hours only', body: 'Your company records the route of everyone except its owner, as set out in the employee notice you agreed to — from check-in to check-out, never in your own time.' },
   ];
 
   const needText: Record<PermissionState, { title: string; body: string; button: string }> = {

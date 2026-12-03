@@ -72,7 +72,7 @@ export default function PrivacyPolicyPage() {
       <FactGrid
         facts={[
           { title: "No biometrics", body: "FlowHRMS does not collect fingerprints, face scans or any other biometric data." },
-          { title: "Location on your terms", body: "Location is saved when you check in or out. A route is recorded only if your company switches it on for you and you agree — and only from check-in to check-out." },
+          { title: "Location in working hours only", body: "Location is saved when you check in or out. Where your company uses field visits, your route is recorded only from check-in to check-out — never in your own time." },
           { title: "No ads, no selling", body: "We do not sell personal data or use it for advertising. The app has no advertising or analytics SDKs." },
           { title: "Your employer decides", body: "For work records, your employer controls the data; Flowacord runs the system for them." },
         ]}
@@ -221,13 +221,13 @@ export default function PrivacyPolicyPage() {
 
       <LegalSection id="location" title="9. Location">
         <List>
-          <li>The Android app asks for location <strong className="text-text-primary">while you are using it</strong>. It asks for location <strong className="text-text-primary">all the time</strong> only if your company has switched route tracking on for you, after showing you what is recorded and asking you to agree.</li>
+          <li>The Android app asks for location <strong className="text-text-primary">while you are using it</strong>. It asks for location <strong className="text-text-primary">all the time</strong> only where your company uses field visits, after showing you what is recorded.</li>
           <li>When you open the Attendance screen, the app reads your location to show it before you check in. It is sent to FlowHRMS only when you tap Check in or Check out.</li>
           <li>When you check in or out with your location, FlowHRMS saves the latitude, longitude and accuracy at that moment, and the distance from your workplace. It does not track you between check-in and check-out unless route tracking applies to you (below).</li>
           <li>An admin who checks someone in or out from their own phone sends the admin&rsquo;s location with that entry. An admin setting up a workplace can use their current location to fill in its coordinates.</li>
           <li>Where a company uses field visits, location is also saved at each visit tap — and you can refuse it; visits are then recorded without location.</li>
           <li>
-            <strong className="text-text-primary">Route tracking.</strong> Where your company switches it on for you and you agree, the app records
+            <strong className="text-text-primary">Route tracking.</strong> Where your company uses field visits, as agreed in your employee notice, the app records
             your location every few seconds from check-in to check-out (about once a minute while you are still) — even
             when the app is closed — with your battery level and whether a fake-location app was used. If you also allow
             &ldquo;Physical activity&rdquo;, it records the steps your phone counts, which way it faces, and whether you are
@@ -237,10 +237,7 @@ export default function PrivacyPolicyPage() {
             manager does. Your route is seen only by you, your reporting manager, the head of your department, your
             company&rsquo;s owner and admins, and anyone else your company allows to see everyone&rsquo;s field visits; it
             is never sold, shared for advertising or used for ads. Route points are deleted after 60 days; the
-            day&rsquo;s summary stays with your attendance. You can stop sharing your route at any time in the app
-            (My route, or Privacy &amp; consent) without affecting check-in. If you
-            refuse, you still check in as usual and your manager sees that your route isn&rsquo;t shared. You can change your
-            choice any time in Account → Privacy &amp; consent.
+            day&rsquo;s summary stays with your attendance.
           </li>
         </List>
         <p>

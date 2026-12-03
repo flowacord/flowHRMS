@@ -17,7 +17,6 @@ import {
   withdrawAllConsentAction,
 } from "@/lib/consent/actions";
 import { SELF_SERVICE_REQUEST_TYPES } from "@/lib/consent/requests";
-import { setWorkRouteConsentAction } from "@/lib/route/actions";
 
 /**
  * The interactive parts of Privacy & consent. Withdrawing is one button and
@@ -41,7 +40,6 @@ export function PrivacyControls({
   const [pending, startTransition] = useTransition();
   const [updates, setUpdates] = useState(productUpdates);
   const [visits, setVisits] = useState(visitLocation ?? false);
-  const [route, setRoute] = useState(workRoute ?? false);
   const [type, setType] = useState<string>(SELF_SERVICE_REQUEST_TYPES[0].value);
   const [details, setDetails] = useState("");
   const [requestError, setRequestError] = useState<string | null>(null);
@@ -80,7 +78,7 @@ export function PrivacyControls({
 
       {!isOwner && (visitLocation !== null || workRoute !== null) && (
         <Card>
-          <CardHeader title="Optional choices" />
+          <CardHeader title={visitLocation !== null ? "Your location" : "Your route"} />
           <div className="flex flex-col gap-3">
             {visitLocation !== null && (
               <Checkbox
@@ -105,26 +103,12 @@ export function PrivacyControls({
               />
             )}
             {workRoute !== null && (
-              <Checkbox
-                label="Share my route from check-in to check-out, if my company switches route tracking on for me"
-                helper="Never before check-in or after check-out, and your phone shows a notification while it's recorded. You see your own route exactly as your manager does. Without it you still check in as usual; your manager sees that your route isn't shared."
-                checked={route}
-                disabled={pending}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setRoute(next);
-                  startTransition(async () => {
-                    const result = await setWorkRouteConsentAction({ granted: next });
-                    if (result.ok) {
-                      show({ variant: "success", message: result.message });
-                      router.refresh();
-                    } else {
-                      setRoute(!next);
-                      show({ variant: "error", message: result.error });
-                    }
-                  });
-                }}
-              />
+              // Part of the employee notice, asked as required (lib/consent/asked.ts):
+              // there is no separate switch to turn it off.
+              <p className="text-secondary text-text-secondary">
+                Where your company uses field visits, your route is recorded from check-in to check-out — never
+                before or after — as agreed in your employee notice. You see your own route exactly as your manager does.
+              </p>
             )}
           </div>
         </Card>

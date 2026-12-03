@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { checkAccess } from "@/lib/authz/guard";
+import { routeTrackingOn } from "@/lib/route/switch";
 import { devFixtureOffline } from "@/lib/auth/fixture";
 import { formatDuration } from "@/lib/attendance/policy";
 import { Card } from "@/components/ui/Card";
@@ -81,7 +82,7 @@ export default async function FieldVisitsReportPage({
         </div>
       </div>
 
-      <FieldVisitsTabs current="report" places={scope.everyone} routes={policy.routeTracking || scope.everyone} />
+      <FieldVisitsTabs current="report" places={scope.everyone} routes={scope.everyone || (await routeTrackingOn(session))} />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-secondary text-text-secondary">

@@ -11,6 +11,7 @@ import {
   type HashedConsentFields,
 } from "@/lib/consent/chain";
 import { CURRENT_DOCUMENTS, canonicalBody, type DocumentKey } from "@/lib/consent/documents";
+import { ALWAYS_REQUIRED, askedPurposes } from "@/lib/consent/asked";
 import { DATA_REQUEST_DAYS, dataRequestDueDate, daysUntilDue } from "@/lib/consent/requests";
 
 function fields(overrides: Partial<HashedConsentFields> = {}): HashedConsentFields {
@@ -144,6 +145,57 @@ describe("consent status", () => {
     expect(consentStatus([granted, withdrawn], 1).state).toBe("withdrawn");
     const again = { ...granted, seq: 3, createdAt: at("03") };
     expect(consentStatus([withdrawn, again, granted], 1).state).toBe("current");
+  });
+});
+
+describe("the route box is required at sign-in (owner, 3 Dec 2026)", () => {
+  const employee = CURRENT_DOCUMENTS.employee;
+  const at = (s: string) => new Date(`2026-12-${s}T10:00:00.000Z`);
+  const choice = (key: string, granted: boolean) => ({ key, label: key, required: false, granted });
+  const record = (routeGranted: boolean | null, seq = 1) => ({
+    noticeVersion: employee.version,
+    action: "GRANTED" as const,
+    createdAt: at("01"),
+    seq,
+    purposes: [
+      choice("work_records", true),
+      choice("checkin_location", true),
+      ...(routeGranted === null ? [] : [choice("work_route", routeGranted)]),
+    ],
+  });
+
+  it("the published text still calls it optional; it is asked as required", () => {
+    expect(employee.purposes.find((p) => p.key === "work_route")?.required).toBe(false);
+    expect(askedPurposes(employee).find((p) => p.key === "work_route")?.required).toBe(true);
+    expect(ALWAYS_REQUIRED.employee).toEqual(["work_route"]);
+  });
+
+  it("refuses the employee notice without the route box, and records it as required when ticked", () => {
+    const published = employee.purposes.filter((p) => p.required).map((p) => p.key);
+    const without = choicesFor(employee, published);
+    expect(without.ok).toBe(false);
+    if (!without.ok) expect(without.missing.map((p) => p.key)).toEqual(["work_route"]);
+    const withIt = choicesFor(employee, [...published, "work_route"]);
+    expect(withIt.ok).toBe(true);
+    if (withIt.ok) expect(withIt.choices.find((c) => c.key === "work_route")).toMatchObject({ granted: true, required: true });
+  });
+
+  it("someone who already ticked it is not asked again", () => {
+    expect(consentStatus([record(true)], employee.version, ["work_route"]).state).toBe("current");
+  });
+
+  it("someone who left it unticked, or switched it off, is asked again", () => {
+    expect(consentStatus([record(false)], employee.version, ["work_route"])).toEqual({
+      state: "outdated",
+      version: employee.version,
+    });
+    expect(consentStatus([record(null)], employee.version, ["work_route"]).state).toBe("outdated");
+    // Ticking it on the next sign-in makes them current.
+    expect(consentStatus([record(false, 1), record(true, 2)], employee.version, ["work_route"]).state).toBe("current");
+  });
+
+  it("other notices are unaffected", () => {
+    expect(askedPurposes(CURRENT_DOCUMENTS.account_holder)).toEqual(CURRENT_DOCUMENTS.account_holder.purposes);
   });
 });
 
