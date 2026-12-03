@@ -399,11 +399,14 @@ export interface StoredBranch {
  * confirmed, and roaming staff match a location whose radius contains
  * them before a nearer one that doesn't.
  *
- * One phone-only rule is kept: with no location to judge against (a
- * company without locations) a position counts as INSIDE and no position
- * as UNCONFIRMED, as the phone always did.
+ * With the company's location check switched off (`locationRequired`
+ * false, the `geofence` feature), or no location to judge against, the
+ * outcome is NOT_REQUIRED and nothing goes for approval, exactly as on the
+ * web.
  */
 export function judgeCheckInLocation(input: {
+  /** The company's location check (the `geofence` feature), as the web resolves it. */
+  locationRequired: boolean;
   home: StoredBranch | null;
   /** The company's other active locations; used only for roaming staff. */
   others: readonly StoredBranch[];
@@ -414,7 +417,7 @@ export function judgeCheckInLocation(input: {
   /** The company has locations but none is this person's. */
   areaMissing: boolean;
 }): {
-  outcome: "INSIDE" | "OUTSIDE" | "UNCONFIRMED";
+  outcome: LocationOutcome;
   distanceM: number | null;
   /** The location judged against, else their home one (as the web records). */
   branchId: string | null;
@@ -430,7 +433,7 @@ export function judgeCheckInLocation(input: {
   });
   const homeBranch = input.home ? toPolicy(input.home) : null;
   const area = assessArea({
-    locationRequired: true,
+    locationRequired: input.locationRequired,
     branches: candidateBranches({
       homeBranch,
       activeBranches: input.roams ? input.others.map(toPolicy) : [],
@@ -441,12 +444,6 @@ export function judgeCheckInLocation(input: {
     areaMissing: input.areaMissing,
   });
   const judged = area.branch ?? homeBranch;
-
-  if (area.outcome === "NOT_REQUIRED") {
-    return input.coords
-      ? { outcome: "INSIDE", distanceM: null, branchId: judged?.id ?? null, radiusM: judged?.radiusM ?? null, label: "" }
-      : { outcome: "UNCONFIRMED", distanceM: null, branchId: judged?.id ?? null, radiusM: judged?.radiusM ?? null, label: "Location is off" };
-  }
   return {
     outcome: area.outcome,
     distanceM: area.distanceM,
