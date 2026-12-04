@@ -3,6 +3,7 @@ import { StyleSheet, View, Text, TouchableOpacity, Linking, Image } from 'react-
 import { Phone, Mail, MapPin, MoreVertical, ChevronRight } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
+import { hoursMinutes } from '@/lib/time';
 
 export interface EmployeeData {
   id: string;
@@ -29,12 +30,6 @@ export interface EmployeeData {
   outsideAreaMinutes?: number | null;
   /** Overtime requests waiting for a decision. */
   overtimePending?: number;
-}
-
-/** 65 -> "1:05". */
-function hoursMinutes(totalMinutes: number): string {
-  const safe = Math.max(0, Math.round(totalMinutes));
-  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
 }
 
 interface EmployeeCardProps {

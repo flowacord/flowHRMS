@@ -595,13 +595,14 @@ export async function syncRouteTracking(): Promise<RouteState> {
     return running ? { kind: 'recording', since: null } : { kind: 'off' };
   }
   // After the automatic check-out (no open day) the server may still ask
-  // for the route until a time (`watch`). That only keeps a recording
-  // that is already running going: nothing is started and nothing is
-  // asked for after hours. The server's "stop" ends it as before. The
-  // company switching it off, or consent withdrawn, always stops it.
-  const watchOnly =
-    !status.dayOpen && status.watch != null && (status.record || status.stopReason === 'checked_out');
-  if (!status.record && !watchOnly) {
+  // for the route until a time (`watch`; it then answers record: true).
+  // That only keeps a recording that is already running going: nothing is
+  // started, nothing is asked for and nothing is shown after hours — the
+  // state stays 'off', which only the screens read (the recording and its
+  // uploads run in the background task). The server's "stop" ends it as
+  // before.
+  const watchOnly = status.record && !status.dayOpen && status.watch != null;
+  if (!status.record) {
     if (running) {
       await reportSignal('STOPPED', status.stopReason, 0);
       await flushRoute(true);
@@ -638,6 +639,7 @@ export async function syncRouteTracking(): Promise<RouteState> {
   else if (!startedThisProcess) await startRecording(null);
   else startMotion();
   await flushRoute(true);
+  if (watchOnly) return { kind: 'off' };
   return { kind: 'recording', since: status.checkInAt };
 }
 
@@ -682,9 +684,11 @@ export async function turnOnRouteSharing(): Promise<RouteState> {
     q.motionAsked = true;
   });
   await requestMotionPermission();
-  if (status?.record && !(await isRecording())) await startRecording('STARTED');
+  // Only with a day open: the after-hours watch never starts a recording.
+  const recordNow = Boolean(status?.record && status.dayOpen);
+  if (recordNow && !(await isRecording())) await startRecording('STARTED');
   await flushRoute(true);
-  return status?.record ? { kind: 'recording', since: status.checkInAt } : { kind: 'off' };
+  return recordNow && status ? { kind: 'recording', since: status.checkInAt } : { kind: 'off' };
 }
 
 /**

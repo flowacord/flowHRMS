@@ -36,6 +36,7 @@ import { PlanBanner } from '@/components/ui/PlanBanner';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition } from '@/lib/location';
 import { useRouteTracking } from '@/lib/route-context';
+import { confirmStartOvertime, overtimeCard } from '@/lib/overtime';
 import { RouteStatusPill } from '@/components/route/RouteStatusPill';
 import { FieldVisitsHomeCard } from '@/components/field-visits/FieldVisitsHomeCard';
 
@@ -176,7 +177,22 @@ export default function RoleResolvedDashboardScreen() {
     );
   };
 
-  const handleCheckIn = async () => {
+  // Overtime, as on the Attendance tab and the web (lib/overtime.ts): after
+  // the company's automatic check-out a check-in starts overtime, so the
+  // card says "Start overtime" and asks first; the server decides at the tap.
+  const overtimeState = overtimeCard(todayAttendance);
+
+  const handleCheckIn = () => {
+    if (overtimeState.canStart && overtimeState.from) {
+      confirmStartOvertime(overtimeState.from, () => {
+        checkIn();
+      });
+      return;
+    }
+    checkIn();
+  };
+
+  const checkIn = async () => {
     const res = await punchWithLocation('check-in');
     if (!res) return;
     if (res.ok) {
@@ -663,6 +679,8 @@ export default function RoleResolvedDashboardScreen() {
               checkInTime={myCheckInTime || 'Not Clocked In'}
               onCheckOut={handleCheckOut}
               onCheckIn={handleCheckIn}
+              overtimeCanStart={!isCheckedIn && overtimeState.canStart}
+              overtimeSinceText={isCheckedIn ? overtimeState.sinceText : null}
             />
             <RouteStatusPill />
             {/* Field visits: Going out / Reached, for people who record them */}
