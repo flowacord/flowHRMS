@@ -388,7 +388,7 @@ async function main() {
 
   // Cleanup is best-effort: it must never roll back a healthy deployment.
   try {
-    pruneOldReleases(5, true);
+    pruneOldReleases(5, false);
   } catch (error) {
     console.error("Release cleanup warning:", error.message);
   }
