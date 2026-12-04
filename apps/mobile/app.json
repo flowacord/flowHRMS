@@ -20,7 +20,7 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.flowhrms.app",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "FlowHRMS uses your location when you check in or out and when you mark a field visit, to confirm where you were. If your company tracks your route and you agree, it also records your route between check-in and check-out.",
+        "NSLocationWhenInUseUsageDescription": "FlowHRMS uses your location for attendance and field visits.",
         "NSCameraUsageDescription": "FlowHRMS uses the camera to capture task completion proof and expense receipts.",
         "NSPhotoLibraryUsageDescription": "FlowHRMS needs access to photos to upload receipts and task documentation."
       },
@@ -103,13 +103,13 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "FlowHRMS uses your location when you check in or out and when you mark a field visit, to confirm where you were. If your company tracks your route and you agree, it also records your route between check-in and check-out.",
-          "locationAlwaysAndWhenInUsePermission": "If your company tracks your route and you agree, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out. It also uses your location when you check in or out and when you mark a field visit.",
-          "locationAlwaysPermission": "If your company tracks your route and you agree, FlowHRMS records your location from check-in to check-out, even when the app is closed. Never before check-in or after check-out. It also uses your location when you check in or out and when you mark a field visit.",
+          "locationWhenInUsePermission": "FlowHRMS uses your location for attendance and field visits.",
+          "locationAlwaysAndWhenInUsePermission": "FlowHRMS uses your location during working hours for attendance and field visits.",
+          "locationAlwaysPermission": "FlowHRMS uses your location during working hours for attendance and field visits.",
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true,
           "isIosBackgroundLocationEnabled": true,
-          "motionUsagePermission": "If your company tracks your route and you agree, FlowHRMS can use motion activity between check-in and check-out to tell when you are moving or stopped, so your route is recorded accurately with less battery. Never before check-in or after check-out."
+          "motionUsagePermission": "FlowHRMS uses motion during working hours for attendance and field visits."
         }
       ],
       [
