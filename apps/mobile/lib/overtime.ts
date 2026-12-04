@@ -1,6 +1,8 @@
 import { Alert } from 'react-native';
+import type { Status } from '../components/ui/StatusChip';
+import type { OvertimeRow, OvertimeStatus, OvertimeSummaryRow } from './api-service';
 import { clock } from './route-api';
-import { hoursMinutes } from './time';
+import { hoursMinutes, todayKey } from './time';
 
 /**
  * Overtime on the phone's check-in screens (spec 2026-12-05-overtime
@@ -99,4 +101,110 @@ export function confirmStartOvertime(from: string, onStart: () => void): void {
       { text: 'Start overtime', onPress: onStart },
     ]
   );
+}
+
+/* ------------------------------------------------------------------------
+ * The Overtime screen (app/overtime.tsx): the same words and rules as the
+ * web's Attendance → Overtime page and its queue (OvertimeQueue.tsx).
+ * --------------------------------------------------------------------- */
+
+/** This month on the company's clock (IST), as YYYY-MM. */
+export function currentMonth(): string {
+  return todayKey().slice(0, 7);
+}
+
+/** A YYYY-MM month moved by whole months. */
+export function shiftMonth(month: string, by: number): string {
+  const d = new Date(`${month}-01T00:00:00.000Z`);
+  d.setUTCMonth(d.getUTCMonth() + by);
+  return d.toISOString().slice(0, 7);
+}
+
+/** "December 2026". */
+export function monthLabel(month: string): string {
+  return new Date(`${month}-01T00:00:00.000Z`).toLocaleDateString('en-GB', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/** The status chip, as on the web (overtimeStatusChip). */
+export function overtimeStatusChip(status: OvertimeStatus): Status {
+  if (status === 'APPROVED') return { key: 'approved', label: 'Approved', tone: 'success' };
+  if (status === 'REJECTED') return { key: 'rejected', label: 'Rejected', tone: 'error' };
+  return { key: 'pending-review', label: 'Pending review', tone: 'neutral' };
+}
+
+/** "7:00 pm – 9:30 pm", or "7:00 pm – Running". */
+export function overtimeTimeRange(row: { fromAt: string; toAt: string | null }): string {
+  return `${clock(row.fromAt)} – ${row.toAt ? clock(row.toAt) : 'Running'}`;
+}
+
+/** How long it lasted in whole minutes; null while it runs. */
+export function overtimeLastedMinutes(row: { fromAt: string; toAt: string | null }): number | null {
+  if (!row.toAt) return null;
+  return Math.max(0, Math.floor((Date.parse(row.toAt) - Date.parse(row.fromAt)) / 60_000));
+}
+
+/** What approving fills in: the time inside, never more than it lasted (the server's own default). */
+export function approvePrefill(row: Pick<OvertimeRow, 'fromAt' | 'toAt' | 'insideMinutes'>): number {
+  const lasted = overtimeLastedMinutes(row);
+  return lasted == null ? 0 : Math.min(row.insideMinutes ?? 0, lasted);
+}
+
+/**
+ * Why the typed minutes can't be approved, or null. Whole minutes, at most
+ * how long it lasted; the company's minimum is checked by the server,
+ * which says so in its own words.
+ */
+export function approveMinutesError(text: string, lasted: number | null): string | null {
+  if (lasted == null) return null;
+  const minutes = Number(text);
+  if (text.trim() !== '' && Number.isInteger(minutes) && minutes >= 0 && minutes <= lasted) return null;
+  return `Enter whole minutes, up to the ${lasted} it lasted.`;
+}
+
+/** "2:30", "When it ends" (approved while running) or "—". */
+export function approvedLabel(row: Pick<OvertimeRow, 'status' | 'approvedMinutes' | 'running'>): string {
+  if (row.status === 'REJECTED') return '—';
+  if (row.approvedMinutes != null) return hoursMinutes(row.approvedMinutes);
+  return row.running ? 'When it ends' : '—';
+}
+
+/** "2:30" or "—". */
+export function minutesLabel(minutes: number | null): string {
+  return minutes == null ? '—' : hoursMinutes(minutes);
+}
+
+/** "₹1,42,800": whole rupees, Indian grouping, as the payroll screens show. */
+export function rupees(value: number): string {
+  return `₹${Math.round(value).toLocaleString('en-IN')}`;
+}
+
+/**
+ * The month summary as CSV, the same file the web's "Download CSV" gives
+ * (overtimeSummaryCsv in apps/web/src/lib/overtime/screens.ts): one line
+ * per person, hours as h:mm, rupees as plain numbers. Cells are escaped,
+ * and a name that looks like a formula is kept as text.
+ */
+export function overtimeSummaryCsv(rows: readonly OvertimeSummaryRow[]): string {
+  const cell = (value: string | number) => {
+    let text = String(value);
+    if (typeof value === 'string' && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const header = ['Employee', 'Code', 'Approved hours', 'Rate per hour', 'Amount', 'Pending'];
+  return [
+    header.map(cell).join(','),
+    ...rows.map((r) =>
+      [r.name, r.employeeCode ?? '', hoursMinutes(r.approvedMinutes), r.ratePerHour, r.amount, r.pending]
+        .map(cell)
+        .join(',')
+    ),
+  ].join('\r\n');
+}
+
+export function overtimeCsvFilename(month: string): string {
+  return `overtime-${month}.csv`;
 }

@@ -151,6 +151,7 @@ function RootLayoutNav() {
               <Stack.Screen name="reports" options={{ headerShown: false }} />
               <Stack.Screen name="documents" options={{ headerShown: false }} />
               <Stack.Screen name="payslips" options={{ headerShown: false }} />
+              <Stack.Screen name="overtime" options={{ headerShown: false }} />
               <Stack.Screen name="activity-log" options={{ headerShown: false }} />
               <Stack.Screen name="departments" options={{ headerShown: false }} />
               <Stack.Screen name="designations" options={{ headerShown: false }} />

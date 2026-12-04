@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
+import { seesWholeCompany } from "@/lib/authz/scope";
 import { decideOvertime, listOvertime, monthRange, overtimeMonthSummary } from "@/lib/overtime/service";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +30,9 @@ function bad(error: string, status = 400) {
  * GET /api/v1/overtime?view=mine|team|summary&month=YYYY-MM
  * mine/team list the month's overtime; summary is the month's pay summary
  * (empty unless the caller sees the whole company). The month defaults to
- * the current one in the company's timezone.
+ * the current one in the company's timezone. `companyWide` tells the phone
+ * whether the caller runs the whole company (Owner, Super Admin, Admin,
+ * HR): it shows the Team and Summary tabs to them, as the web does.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -49,7 +52,10 @@ export async function GET(req: NextRequest) {
 
     const data =
       view === "summary" ? await overtimeMonthSummary(session, month) : await listOvertime(session, { view, month });
-    return NextResponse.json({ ok: true, data }, { headers: NO_STORE });
+    return NextResponse.json(
+      { ok: true, data, companyWide: seesWholeCompany(session.membership.roleKey) },
+      { headers: NO_STORE },
+    );
   } catch (err: unknown) {
     console.error("[API_V1_OVERTIME_GET]", err);
     return bad("Overtime could not be loaded. Try again.", 500);

@@ -68,7 +68,7 @@ describe("GET /api/v1/overtime", () => {
     h.listOvertime.mockResolvedValue([{ id: "o1" }]);
     const res = await get("?view=team&month=2026-12");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, data: [{ id: "o1" }] });
+    expect(await res.json()).toEqual({ ok: true, data: [{ id: "o1" }], companyWide: false });
     expect(h.listOvertime).toHaveBeenCalledWith(h.session, { view: "team", month: "2026-12" });
   });
 
@@ -82,8 +82,28 @@ describe("GET /api/v1/overtime", () => {
   it("gives a non-admin an empty summary", async () => {
     const res = await get("?view=summary&month=2026-12");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, data: { rows: [], totalAmount: 0 } });
+    expect(await res.json()).toEqual({ ok: true, data: { rows: [], totalAmount: 0 }, companyWide: false });
     expect(h.overtimeMonthSummary).toHaveBeenCalledWith(h.session, "2026-12");
+  });
+
+  it.each([
+    ["OWNER", true],
+    ["SUPER_ADMIN", true],
+    ["ADMIN", true],
+    ["HR", true],
+    ["MANAGER", false],
+    ["EMPLOYEE", false],
+  ])("tells the phone whether a %s sees the whole company", async (roleKey, wide) => {
+    const before = h.session.membership.roleKey;
+    h.session.membership.roleKey = roleKey;
+    try {
+      for (const view of ["mine", "team", "summary"]) {
+        const body = await (await get(`?view=${view}&month=2026-12`)).json();
+        expect(body.companyWide).toBe(wide);
+      }
+    } finally {
+      h.session.membership.roleKey = before;
+    }
   });
 });
 
