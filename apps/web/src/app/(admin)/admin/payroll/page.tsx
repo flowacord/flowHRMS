@@ -184,6 +184,7 @@ export default async function AdminPayrollPage({
           reason: l.statusReason ?? "Needs review",
         }))}
         attendanceBlocker={preview.attendanceBlocker}
+        overtimeBlocker={preview.overtimeBlocker}
       />
 
       {preview.adjustmentsOnExcludedLines.length > 0 && (

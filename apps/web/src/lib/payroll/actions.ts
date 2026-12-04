@@ -318,6 +318,12 @@ export async function approvePayrollAction(
         error: `Payroll can't be approved. ${preview.attendanceBlocker} Decide them on the Attendance page first.`,
       };
     }
+    if (preview.overtimeBlocker) {
+      return {
+        ok: false,
+        error: `Payroll can't be approved. ${preview.overtimeBlocker} Check them on the Overtime page first.`,
+      };
+    }
 
     const named = preview.lines.map((l) => ({
       name: l.name,

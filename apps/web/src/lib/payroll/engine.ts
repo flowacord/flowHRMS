@@ -18,6 +18,8 @@
  * totals are summed from the rounded lines, never rounded separately.
  */
 
+import { formatDuration } from "@/lib/attendance/policy";
+
 export type ComponentKind = "EARNING" | "DEDUCTION";
 export type ComponentCalculation = "FIXED" | "PERCENT_OF_BASE" | "PER_DAY";
 
@@ -147,6 +149,11 @@ export function calculatePayrollLine(input: {
   attendance: AttendanceSummary;
   policy: LatePolicy;
   adjustments?: Array<{ label: string; amount: number }>;
+  /**
+   * The period's approved overtime, summed (src/lib/payroll/overtime.ts).
+   * Paid as its own earning, never pro-rated: the hours were worked.
+   */
+  overtime?: { minutes: number; amount: number };
 }): PayrollLineResult {
   const { structure, attendance, policy } = input;
   const { unpaidDays, lateDeductionDays } = unpaidDaysFor(attendance, policy);
@@ -202,6 +209,19 @@ export function calculatePayrollLine(input: {
 
     if (component.kind === "EARNING") earnings.push(line);
     else deductions.push(line);
+  }
+
+  if (input.overtime && input.overtime.minutes > 0) {
+    const amount = roundRupees(input.overtime.amount);
+    earnings.push({
+      key: "overtime",
+      name: "Overtime",
+      kind: "EARNING",
+      isStatutory: false,
+      fullAmount: amount,
+      amount,
+      basis: `${formatDuration(input.overtime.minutes)} approved overtime`,
+    });
   }
 
   // Totals are summed from the ROUNDED lines so a payslip always adds up.

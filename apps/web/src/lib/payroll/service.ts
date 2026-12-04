@@ -6,6 +6,11 @@ import type { AppSession } from "@/lib/auth/types";
 import { getPolicy } from "@/lib/policies";
 import { personWeeklyOff } from "@/lib/attendance/calendar";
 import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
+import { momentInTimezone } from "@/lib/attendance/policy";
+import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
+import { readWorkPolicy } from "@/lib/overtime/policy";
+import { closedDayStatus } from "@/lib/overtime/screens";
+import { approvedOvertime, overtimeBlocker } from "./overtime";
 import {
   attendanceTreatment,
   summariseAttendance,
@@ -58,6 +63,12 @@ export interface PayrollPreview {
    * refuse until someone decides them (src/lib/payroll/summary.ts).
    */
   attendanceBlocker: string | null;
+  /**
+   * Set while overtime of the people this run calculates is waiting for a
+   * decision, or was approved while it still ran — Approve refuses until
+   * it is payable (src/lib/payroll/overtime.ts).
+   */
+  overtimeBlocker: string | null;
   grossTotal: number;
   deductionTotal: number;
   netTotal: number;
@@ -105,6 +116,8 @@ export type PreviewReader = Pick<
   | "attendanceRecord"
   | "leaveRequest"
   | "payrollRun"
+  | "overtimeRequest"
+  | "shift"
 >;
 
 /**
@@ -128,62 +141,126 @@ export async function buildPayrollPreview(
       calendarDays,
     ),
   );
-  const [latePolicy, workCalendar] = await Promise.all([
+  const [latePolicy, workCalendar, attendancePolicy] = await Promise.all([
     loadLatePolicy(tenantId),
     loadWorkCalendar(tenantId),
+    getPolicy<Record<string, unknown>>(tenantId, "attendance"),
+  ]);
+  const workPolicy = readWorkPolicy(attendancePolicy);
+  const hoursMode = workPolicy.dayCountedBy === "HOURS";
+
+  // Overtime belongs to the month it started in on the company's clock —
+  // the same tenant-local month the attendance work dates are counted in.
+  const periodStartKey = periodMonth.toISOString().slice(0, 10);
+  const periodEndKey = periodEnd.toISOString().slice(0, 10);
+  const nextPeriodKey = new Date(
+    Date.UTC(periodMonth.getUTCFullYear(), periodMonth.getUTCMonth() + 1, 1),
+  )
+    .toISOString()
+    .slice(0, 10);
+  const overtimeFrom = {
+    gte: momentInTimezone(periodStartKey, 0, session.tenant.timezone),
+    lt: momentInTimezone(nextPeriodKey, 0, session.tenant.timezone),
+  };
+
+  const [
+    members,
+    components,
+    structures,
+    attendance,
+    leave,
+    existingRun,
+    overtimeRequests,
+    lateDetails,
+    defaultShift,
+  ] = await Promise.all([
+    db.tenantMembership.findMany({
+      where: { tenantId, status: "ACTIVE" },
+      include: { user: true, shift: true },
+      orderBy: { createdAt: "asc" },
+    }),
+    db.salaryComponent.findMany({
+      where: { tenantId, isActive: true },
+      orderBy: { sortOrder: "asc" },
+    }),
+    db.salaryStructure.findMany({
+      where: { tenantId, effectiveFrom: { lte: periodEnd } },
+      include: { lines: true },
+      orderBy: { effectiveFrom: "desc" },
+    }),
+    db.attendanceRecord.findMany({
+      where: {
+        tenantId,
+        workDate: { gte: periodMonth, lte: periodEnd },
+      },
+      select: {
+        id: true,
+        membershipId: true,
+        workDate: true,
+        checkInAt: true,
+        lateMinutes: true,
+        reviewStatus: true,
+        exemptionStatus: true,
+      },
+    }),
+    db.leaveRequest.findMany({
+      where: {
+        tenantId,
+        status: "APPROVED",
+        startDate: { lte: periodEnd },
+        endDate: { gte: periodMonth },
+      },
+      select: {
+        membershipId: true,
+        startDate: true,
+        endDate: true,
+        type: true,
+        paid: true,
+        unpaidDays: true,
+      },
+    }),
+    db.payrollRun.findUnique({
+      where: { tenantId_periodMonth: { tenantId, periodMonth } },
+      include: { lines: { include: { adjustments: true } } },
+    }),
+    db.overtimeRequest.findMany({
+      where: { tenantId, fromAt: overtimeFrom, status: { not: "REJECTED" } },
+      select: {
+        membershipId: true,
+        status: true,
+        approvedMinutes: true,
+        ratePerHour: true,
+        amount: true,
+      },
+    }),
+    // HOURS mode: what a late day needs to tell whether it reached a
+    // full day (src/lib/overtime/screens.ts → closedDayStatus).
+    hoursMode
+      ? db.attendanceRecord.findMany({
+          where: {
+            tenantId,
+            workDate: { gte: periodMonth, lte: periodEnd },
+            lateMinutes: { gt: 0 },
+          },
+          select: {
+            id: true,
+            checkInAt: true,
+            checkOutAt: true,
+            policySnapshot: true,
+            punches: { select: { kind: true, checkInAt: true, checkOutAt: true } },
+          },
+        })
+      : Promise.resolve([]),
+    hoursMode
+      ? db.shift.findFirst({
+          where: { tenantId, isDefault: true },
+          select: { startMinutes: true, endMinutes: true },
+        })
+      : Promise.resolve(null),
   ]);
 
-  const [members, components, structures, attendance, leave, existingRun] =
-    await Promise.all([
-      db.tenantMembership.findMany({
-        where: { tenantId, status: "ACTIVE" },
-        include: { user: true },
-        orderBy: { createdAt: "asc" },
-      }),
-      db.salaryComponent.findMany({
-        where: { tenantId, isActive: true },
-        orderBy: { sortOrder: "asc" },
-      }),
-      db.salaryStructure.findMany({
-        where: { tenantId, effectiveFrom: { lte: periodEnd } },
-        include: { lines: true },
-        orderBy: { effectiveFrom: "desc" },
-      }),
-      db.attendanceRecord.findMany({
-        where: {
-          tenantId,
-          workDate: { gte: periodMonth, lte: periodEnd },
-        },
-        select: {
-          membershipId: true,
-          workDate: true,
-          checkInAt: true,
-          lateMinutes: true,
-          reviewStatus: true,
-          exemptionStatus: true,
-        },
-      }),
-      db.leaveRequest.findMany({
-        where: {
-          tenantId,
-          status: "APPROVED",
-          startDate: { lte: periodEnd },
-          endDate: { gte: periodMonth },
-        },
-        select: {
-          membershipId: true,
-          startDate: true,
-          endDate: true,
-          type: true,
-          paid: true,
-          unpaidDays: true,
-        },
-      }),
-      db.payrollRun.findUnique({
-        where: { tenantId_periodMonth: { tenantId, periodMonth } },
-        include: { lines: { include: { adjustments: true } } },
-      }),
-    ]);
+  const lateDetailById = new Map(lateDetails.map((r) => [r.id, r]));
+  const overtimeByMembership = approvedOvertime(overtimeRequests);
 
   const componentById = new Map(components.map((c) => [c.id, c]));
 
@@ -200,6 +277,8 @@ export async function buildPayrollPreview(
   // out (no salary structure, or no longer active) is not paid from their
   // attendance, so their undecided records do not hold the run up.
   const undecided: Array<{ name: string; reviewStatus: string }> = [];
+  // The same for overtime: only the requests of people this run pays.
+  const calculated = new Set<string>();
 
   for (const member of members) {
     const structure = structureByMembership.get(member.id);
@@ -215,7 +294,19 @@ export async function buildPayrollPreview(
       continue;
     }
 
-    const records = attendance.filter((r) => r.membershipId === member.id);
+    calculated.add(member.id);
+    const fallbackShift = member.shift ?? defaultShift ?? BUILT_IN_SHIFT;
+    const records = attendance
+      .filter((r) => r.membershipId === member.id)
+      .map((r) => {
+        const detail = hoursMode ? lateDetailById.get(r.id) : undefined;
+        return detail
+          ? {
+              ...r,
+              dayStatus: closedDayStatus({ dayCountedBy: "HOURS", record: detail, fallbackShift }),
+            }
+          : r;
+      });
     for (const record of records) {
       if (attendanceTreatment(record.reviewStatus) === "UNDECIDED") {
         undecided.push({ name: member.user.displayName, reviewStatus: record.reviewStatus });
@@ -269,6 +360,7 @@ export async function buildPayrollPreview(
       attendance: summary,
       policy: latePolicy,
       adjustments,
+      overtime: overtimeByMembership.get(member.id),
     });
 
     lines.push({
@@ -300,8 +392,6 @@ export async function buildPayrollPreview(
     }));
 
   const payable = lines.filter((l) => l.result);
-  const periodStartKey = periodMonth.toISOString().slice(0, 10);
-  const periodEndKey = periodEnd.toISOString().slice(0, 10);
   return {
     periodMonth,
     calendarDays,
@@ -315,6 +405,9 @@ export async function buildPayrollPreview(
     lines,
     unreviewedExceptions: undecided.length,
     attendanceBlocker: undecidedAttendanceBlocker(undecided),
+    overtimeBlocker: overtimeBlocker(
+      overtimeRequests.filter((r) => calculated.has(r.membershipId)),
+    ),
     adjustmentsOnExcludedLines,
     grossTotal: payable.reduce((sum, l) => sum + (l.result?.gross ?? 0), 0),
     deductionTotal: payable.reduce(
