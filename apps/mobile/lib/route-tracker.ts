@@ -576,8 +576,8 @@ export type RouteState =
 
 /**
  * Bring the phone in line with the server: record when it should, stop
- * when it shouldn't. Never asks for anything — screens decide when to show
- * the disclosure (app/route-consent.tsx). Safe to call often.
+ * when it shouldn't. Never asks for anything — check-in and the red pill ask
+ * Android for what's missing (lib/route-context.tsx). Safe to call often.
  */
 export async function syncRouteTracking(): Promise<RouteState> {
   if (Platform.OS === 'web') return { kind: 'off' };

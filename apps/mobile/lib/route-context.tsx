@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Alert, AppState, Platform } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
+import * as Location from 'expo-location';
 import * as SecureStore from 'expo-secure-store';
 import { useAuth } from './auth-context';
 import {
@@ -9,16 +10,10 @@ import {
   motionNeedsExplaining,
   stopRouteSharingAtCheckOut,
   syncRouteTracking,
+  turnOnRouteSharing,
   withdrawRouteConsent,
   type RouteState,
 } from './route-tracker';
-
-/**
- * "Not now" on the disclosure (D10): check-in doesn't open it again for
- * this long. The red pill and "Turn on route sharing" (Privacy & consent,
- * My route) still let the person turn it on at any time.
- */
-const NOT_NOW_FOR_MS = 14 * 24 * 60 * 60_000;
 
 /** Per person and company, so a shared phone never carries one person's "Not now" to another. */
 function notNowKey(userId: string, tenantId: string): string {
@@ -32,14 +27,16 @@ interface RouteContextValue {
   /** Enrolled by their company, whatever today's state. */
   enrolled: boolean;
   refresh: () => Promise<RouteState>;
-  /** After a successful check-in: start, or show the disclosure if needed. */
+  /** After a successful check-in: start, asking Android for anything missing. No in-app screen. */
   afterCheckIn: () => Promise<void>;
+  /** The red pill's "tap to fix": the same, then Settings (or the employee notice) if still missing. */
+  fix: () => Promise<void>;
   afterCheckOut: () => Promise<void>;
   /** Whether this person has agreed to share their route (from the server). */
   consented: boolean;
   /** "Stop sharing my route": withdraw the route consent and stop recording. */
   stopSharing: () => Promise<{ ok: boolean; message: string }>;
-  /** "Not now" on the disclosure: check-in won't open it again for a while (NOT_NOW_FOR_MS). */
+  /** "Not now" on the old disclosure screen (app/route-consent.tsx, no longer opened by anything). */
   notNow: () => Promise<void>;
 }
 
@@ -62,23 +59,15 @@ export function RouteTrackingProvider({ children }: { children: ReactNode }) {
   const storeKey = user?.id && user.tenant?.id ? notNowKey(user.id, user.tenant.id) : null;
 
   /**
-   * People who turned sharing on before steps were recorded: explain
-   * "Physical activity" in the app first, then let Android ask (D7). Once,
-   * whichever they choose; refusing changes nothing else.
+   * People who turned sharing on before steps were recorded: let Android ask
+   * for "Physical activity" once, with no in-app explanation first (owner,
+   * 4 Dec 2026). Refusing changes nothing else.
    */
   const explainMotion = useCallback(async () => {
     if (explainingMotion.current || AppState.currentState !== 'active') return;
     if (!(await motionNeedsExplaining())) return;
     explainingMotion.current = true;
-    Alert.alert(
-      'Follow your route where GPS is weak?',
-      'While route sharing is on — only from check-in to check-out — FlowHRMS can also count your steps, note which way the phone faces, and tell walking from driving. This fills gaps where GPS can’t reach, like indoors. It’s optional: your route is recorded either way. Android will ask you to allow “Physical activity” next.',
-      [
-        { text: 'Not now', style: 'cancel', onPress: () => askForMotion(false) },
-        { text: 'Continue', onPress: () => askForMotion(true) },
-      ],
-      { cancelable: true, onDismiss: () => askForMotion(false) },
-    );
+    await askForMotion(true);
   }, []);
 
   const refresh = useCallback(async (): Promise<RouteState> => {
@@ -116,18 +105,37 @@ export function RouteTrackingProvider({ children }: { children: ReactNode }) {
     // Only sign-in and sign-out restart this; refresh changes every render.
   }, [isAuthenticated]);
 
-  const afterCheckIn = useCallback(async () => {
-    const next = await refresh();
-    if (next.kind !== 'needs') return;
-    // After "Not now", the red pill says it instead, until NOT_NOW_FOR_MS passes.
-    if (storeKey) {
+  /**
+   * No disclosure screen (owner, 4 Dec 2026): the person agreed to route
+   * sharing in the employee notice at sign-in, so check-in never opens an
+   * in-app screen about it. A missing permission is asked for straight away
+   * with Android's own prompts, then recording starts. Agreement missing
+   * (`consent`) is left to the employee notice, which the app asks for again
+   * at the next open; nothing is recorded on the person's behalf here.
+   */
+  const startQuietly = useCallback(async (): Promise<RouteState> => {
+    const now = await refresh();
+    if (now.kind !== 'needs' || now.need === 'consent') return now;
+    if (now.need === 'services') {
       try {
-        const at = Number(await SecureStore.getItemAsync(storeKey));
-        if (at && Date.now() - at < NOT_NOW_FOR_MS) return;
+        await Location.enableNetworkProviderAsync();
       } catch {}
     }
-    router.push('/route-consent' as never);
-  }, [refresh, router, storeKey]);
+    await turnOnRouteSharing();
+    return refresh();
+  }, [refresh]);
+
+  const afterCheckIn = useCallback(async () => {
+    await startQuietly();
+  }, [startQuietly]);
+
+  /** The red pill: the same, and Settings when Android won't prompt again. */
+  const fix = useCallback(async () => {
+    const now = await startQuietly();
+    if (now.kind !== 'needs') return;
+    if (now.need === 'consent') router.push('/consent' as never);
+    else Linking.openSettings();
+  }, [startQuietly, router]);
 
   const notNow = useCallback(async () => {
     if (!storeKey) return;
@@ -153,7 +161,7 @@ export function RouteTrackingProvider({ children }: { children: ReactNode }) {
 
   return (
     <RouteContext.Provider
-      value={{ state, canViewTeam, enrolled, refresh, afterCheckIn, afterCheckOut, consented, stopSharing, notNow }}
+      value={{ state, canViewTeam, enrolled, refresh, afterCheckIn, fix, afterCheckOut, consented, stopSharing, notNow }}
     >
       {children}
     </RouteContext.Provider>
@@ -169,6 +177,7 @@ export function useRouteTracking(): RouteContextValue {
       enrolled: false,
       refresh: async () => ({ kind: 'off' }),
       afterCheckIn: async () => {},
+      fix: async () => {},
       afterCheckOut: async () => {},
       consented: false,
       stopSharing: async () => ({ ok: false, message: 'Route sharing is not available here.' }),

@@ -25,7 +25,7 @@ const NEED_TEXT = {
 export function RouteStatusPill() {
   const t = getTheme(useColorScheme());
   const router = useRouter();
-  const { state } = useRouteTracking();
+  const { state, fix } = useRouteTracking();
   if (state.kind === 'off') return null;
 
   const recording = state.kind === 'recording';
@@ -39,7 +39,7 @@ export function RouteStatusPill() {
 
   return (
     <TouchableOpacity
-      onPress={() => router.push((recording ? '/route-day' : '/route-consent') as never)}
+      onPress={() => (recording ? router.push('/route-day' as never) : fix())}
       style={[styles.pill, { backgroundColor: tone.bg, borderColor: tone.border }]}
       accessibilityRole="button"
       accessibilityLabel={`${title}. ${detail}`}

@@ -15,7 +15,8 @@ import { useRouteTracking } from '@/lib/route-context';
  * Route sharing is a required part of the employee notice (owner, 3 Dec
  * 2026), so there is no "Stop sharing" button: the server refuses it. Off
  * (an agreement from before it was required) → "Turn on route sharing": the
- * disclosure screen, then the system prompts — never straight to a prompt.
+ * employee notice (app/consent.tsx), where the route box is ticked. No
+ * separate disclosure screen (owner, 4 Dec 2026).
  */
 export function RouteSharingControl() {
   const t = getTheme(useColorScheme());
@@ -45,7 +46,7 @@ export function RouteSharingControl() {
           : 'Your company records your work route from check-in to check-out. Turn it on to continue.'}
       </Text>
       {!consented && (
-        <Button variant="outline" size="md" onPress={() => router.push('/route-consent' as never)}>
+        <Button variant="outline" size="md" onPress={() => router.push('/consent' as never)}>
           Turn on route sharing
         </Button>
       )}
