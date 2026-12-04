@@ -46,6 +46,15 @@ export interface ApprovalCardProps {
   /** Labels for the three decisions (leave uses paid/unpaid wording). */
   approveLabel?: string;
   secondaryApprove?: { label: string; decision: ApprovalDecision; paid?: boolean };
+  /**
+   * Fields the approver fills before approving (overtime minutes). The
+   * first Approve opens them; the next one decides.
+   */
+  approveFields?: ReactNode;
+  /** While the approve fields are open: why Approve can't be pressed yet. */
+  approveDisabledReason?: string;
+  /** Offer "Ask for details" (default). Off where the request has no such state. */
+  askForDetails?: boolean;
   onDecide: (input: {
     decision: ApprovalDecision;
     reason?: string;
@@ -74,6 +83,9 @@ export function ApprovalCard({
   tone = "warning",
   approveLabel = "Approve",
   secondaryApprove,
+  approveFields,
+  approveDisabledReason,
+  askForDetails = true,
   onDecide,
   auditLine,
 }: ApprovalCardProps) {
@@ -82,19 +94,28 @@ export function ApprovalCard({
   const [reason, setReason] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [settled, setSettled] = useState<string | null>(auditLine ?? null);
   const [currentStatuses, setCurrentStatuses] = useState(statuses);
 
   function decide(decision: ApprovalDecision, paid?: boolean) {
+    if (decision === "APPROVED" && approveFields && !approving) {
+      setApproving(true);
+      setRejecting(false);
+      setAsking(false);
+      return;
+    }
     if (decision === "REJECTED" && !reason.trim()) {
       setRejecting(true);
       setAsking(false);
+      setApproving(false);
       return;
     }
     // The employee reads the question word for word, so there has to be one.
     if (decision === "DETAILS_REQUESTED" && !reason.trim()) {
       setAsking(true);
       setRejecting(false);
+      setApproving(false);
       return;
     }
     startTransition(async () => {
@@ -186,6 +207,8 @@ export function ApprovalCard({
         </p>
       ) : (
         <>
+          {approving && approveFields && <div className="mt-3">{approveFields}</div>}
+
           {(rejecting || asking) && (
             <div className="mt-3">
               <TextArea
@@ -215,6 +238,8 @@ export function ApprovalCard({
               // When a secondary approval exists it carries `paid: true`,
               // so the primary is the explicit unpaid choice.
               onClick={() => decide("APPROVED", secondaryApprove ? false : undefined)}
+              disabled={approving && Boolean(approveDisabledReason)}
+              disabledReason={approving ? approveDisabledReason : undefined}
               className="md:w-auto"
             >
               {approveLabel}
@@ -247,19 +272,21 @@ export function ApprovalCard({
             >
               Reject
             </Button>
-            <Button
-              size="lg"
-              variant="outline"
-              loading={pending}
-              onClick={() => decide("DETAILS_REQUESTED")}
-              disabled={asking && !reason.trim()}
-              disabledReason={
-                asking && !reason.trim() ? "Write your question first." : undefined
-              }
-              className="md:w-auto"
-            >
-              Ask for details
-            </Button>
+            {askForDetails && (
+              <Button
+                size="lg"
+                variant="outline"
+                loading={pending}
+                onClick={() => decide("DETAILS_REQUESTED")}
+                disabled={asking && !reason.trim()}
+                disabledReason={
+                  asking && !reason.trim() ? "Write your question first." : undefined
+                }
+                className="md:w-auto"
+              >
+                Ask for details
+              </Button>
+            )}
           </div>
         </>
       )}

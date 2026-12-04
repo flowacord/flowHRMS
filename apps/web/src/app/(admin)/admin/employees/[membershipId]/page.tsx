@@ -11,6 +11,9 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { STATUS, statusLate, type Status } from "@/lib/status";
 import { formatClockTime } from "@/lib/attendance/policy";
+import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
+import { loadWorkPolicy } from "@/lib/overtime/service";
+import { closedDayStatus, dayStatusChip, outsideAreaChip } from "@/lib/overtime/screens";
 import { computeInviteStatus, invitationsHeld } from "@/lib/invites/policy";
 import { statusChangeRefusal } from "@/lib/employees/guard";
 import { otherActiveOwners } from "@/lib/employees/leaving";
@@ -123,7 +126,7 @@ export default async function EmployeeProfilePage({
   const canSetSalary = payrollAccess.decision.allowed;
 
   const workCalendar = await loadWorkCalendar(session.tenant.id);
-  const [managers, recentAttendance, payPolicy, payComponents] = await Promise.all([
+  const [managers, recentAttendance, payPolicy, payComponents, workPolicy] = await Promise.all([
     db.tenantMembership.findMany({
       where: {
         tenantId: session.tenant.id,
@@ -135,7 +138,12 @@ export default async function EmployeeProfilePage({
     }),
     db.attendanceRecord.findMany({
       where: { tenantId: session.tenant.id, membershipId: member.id },
-      include: { branch: true },
+      include: {
+        branch: true,
+        punches: { orderBy: { sequence: "asc" } },
+        // The minutes outside the area during the shift (spec §6.11).
+        routeDay: { select: { summary: true } },
+      },
       orderBy: { workDate: "desc" },
       take: 10,
     }),
@@ -148,7 +156,20 @@ export default async function EmployeeProfilePage({
           select: { key: true, kind: true, calculation: true, prorated: true },
         })
       : Promise.resolve([]),
+    loadWorkPolicy(session.tenant.id),
   ]);
+
+  // Short days (hours-counted companies) and time outside the area over
+  // the company's limit, beside each recent day's status.
+  const fallbackShift =
+    member.shift ??
+    (workPolicy.dayCountedBy === "HOURS"
+      ? await db.shift.findFirst({
+          where: { tenantId: session.tenant.id, isDefault: true },
+          select: { startMinutes: true, endMinutes: true },
+        })
+      : null) ??
+    BUILT_IN_SHIFT;
 
   const payMode = resolvePayMode(payPolicy, payComponents);
 
@@ -314,6 +335,14 @@ export default async function EmployeeProfilePage({
               else if (record.checkInAt) statuses.push(STATUS.present);
               if (record.reviewStatus === "PENDING")
                 statuses.push(STATUS.pendingReview);
+              const day = closedDayStatus({
+                dayCountedBy: workPolicy.dayCountedBy,
+                record,
+                fallbackShift,
+              });
+              if (day === "SHORT") statuses.push(dayStatusChip(day));
+              const outside = outsideAreaChip(record.routeDay?.summary, workPolicy.outsideAlertMinutes);
+              if (outside) statuses.push(outside);
               return (
                 <li
                   key={record.id}

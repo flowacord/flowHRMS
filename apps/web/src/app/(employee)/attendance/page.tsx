@@ -16,6 +16,17 @@ import {
   workDateInTimezone,
 } from "@/lib/attendance/policy";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
+import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
+import { formatRupees } from "@/lib/payroll/engine";
+import { listOvertime, loadWorkPolicy, type OvertimeView } from "@/lib/overtime/service";
+import {
+  closedDayStatus,
+  dayStatusChip,
+  monthLabel,
+  overtimeStatusChip,
+  overtimeTimeRange,
+  resolveMonth,
+} from "@/lib/overtime/screens";
 import {
   AttendanceCalendar,
   type CalendarDay,
@@ -54,6 +65,31 @@ export default async function EmployeeAttendancePage() {
         orderBy: { workDate: "desc" },
         take: 60,
       });
+
+  // This month's overtime and, where days are counted by hours, whether
+  // each finished day was full (spec 2026-12-05-overtime §6.10, §6.12).
+  const overtimeMonth = resolveMonth(undefined, new Date(), tz);
+  const [workPolicy, myOvertime] = devFixtureOffline()
+    ? [null, [] as OvertimeView[]]
+    : await Promise.all([
+        loadWorkPolicy(session.tenant.id),
+        listOvertime(session, { view: "mine", month: overtimeMonth }),
+      ]);
+  const hoursMode = workPolicy?.dayCountedBy === "HOURS";
+  const fallbackShift = hoursMode
+    ? ((
+        await getDb().tenantMembership.findFirst({
+          where: { id: session.membership.id, tenantId: session.tenant.id },
+          select: { shift: { select: { startMinutes: true, endMinutes: true } } },
+        })
+      )?.shift ??
+      (await getDb().shift.findFirst({
+        where: { tenantId: session.tenant.id, isDefault: true },
+        select: { startMinutes: true, endMinutes: true },
+      })) ??
+      BUILT_IN_SHIFT)
+    : BUILT_IN_SHIFT;
+  const showOvertime = Boolean(workPolicy?.overtimeEnabled) || myOvertime.length > 0;
 
   /** The status a day should show — text always, colour as support. */
   const statusFor = (record: (typeof records)[number]): Status => {
@@ -95,6 +131,82 @@ export default async function EmployeeAttendancePage() {
         days={calendarDays}
       />
 
+      {showOvertime && (
+        <section aria-labelledby="my-overtime">
+          <h2
+            id="my-overtime"
+            className="mb-3 font-heading text-h2 text-text-primary"
+          >
+            My overtime
+          </h2>
+          <p className="-mt-2 mb-3 text-secondary text-text-secondary">
+            {monthLabel(overtimeMonth)}
+          </p>
+          {myOvertime.length === 0 ? (
+            <Card flush>
+              <EmptyState
+                title="No overtime this month."
+                body="Overtime you start after your day ends appears here with its status."
+              />
+            </Card>
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {myOvertime.map((overtime) => (
+                <li key={overtime.id}>
+                  <Card>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-label text-text-primary">
+                        {new Intl.DateTimeFormat("en-GB", {
+                          weekday: "short",
+                          day: "numeric",
+                          month: "short",
+                          timeZone: "UTC",
+                        }).format(new Date(`${overtime.workDate}T00:00:00.000Z`))}
+                      </p>
+                      <StatusChip
+                        status={overtimeStatusChip(overtime.status)}
+                        size="sm"
+                      />
+                    </div>
+                    <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-data text-text-secondary tabular-nums">
+                      <div className="flex gap-1.5">
+                        <dt>Time</dt>
+                        <dd className="text-text-primary">
+                          {overtimeTimeRange(overtime, tz)}
+                        </dd>
+                      </div>
+                      {overtime.status === "APPROVED" && (
+                        <div className="flex gap-1.5">
+                          <dt>Approved</dt>
+                          <dd className="text-text-primary">
+                            {overtime.approvedMinutes != null
+                              ? formatDuration(overtime.approvedMinutes)
+                              : "When it ends"}
+                          </dd>
+                        </div>
+                      )}
+                      {overtime.status === "APPROVED" && overtime.amount != null && (
+                        <div className="flex gap-1.5">
+                          <dt>Amount</dt>
+                          <dd className="text-text-primary">
+                            {formatRupees(overtime.amount)}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                    {overtime.status === "REJECTED" && overtime.decisionReason && (
+                      <p className="mt-1 text-secondary text-text-secondary">
+                        Reason: {overtime.decisionReason}
+                      </p>
+                    )}
+                  </Card>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       <section aria-labelledby="history">
         <h2
           id="history"
@@ -117,6 +229,11 @@ export default async function EmployeeAttendancePage() {
               const statuses: Status[] = [statusFor(record)];
               if (record.checkInAt && !record.checkOutAt)
                 statuses.push(STATUS.notRecorded);
+              // Shown once the day is closed: not while overtime runs.
+              const day = hoursMode
+                ? closedDayStatus({ dayCountedBy: "HOURS", record, fallbackShift })
+                : null;
+              if (day) statuses.push(dayStatusChip(day));
 
               const worked = closedDayMinutes(record);
 
