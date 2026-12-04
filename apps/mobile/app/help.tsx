@@ -44,7 +44,7 @@ const FAQS: FAQItem[] = [
     category: 'Attendance & Shifts',
     question: 'How is my location used at check-in?',
     answer:
-      'FlowHRMS reads your location when you tap check-in or check-out (and shows it on the Attendance screen). The server compares it with your workplace area: a check-in outside the area is flagged for your manager to review, and a location your phone reports as simulated is refused. Your location is not tracked in the background unless your company has switched route tracking on for you and you agreed — and then only from check-in to check-out, with a notification on your phone the whole time.',
+      'FlowHRMS reads your location when you tap check-in or check-out (and shows it on the Attendance screen). The server compares it with your workplace area: a check-in outside the area is flagged for your manager to review, and a location your phone reports as simulated is refused.',
   },
   {
     id: 'att-2',
