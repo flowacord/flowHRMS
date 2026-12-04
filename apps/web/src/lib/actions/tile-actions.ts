@@ -139,6 +139,11 @@ export async function approveFromTileAction(
     };
   }
 
+  // Overtime is decided on its own page until the real action replaces this.
+  if (request.kind === "OVERTIME_REQUEST") {
+    return { ok: false, error: "Open the Overtime page to decide this." };
+  }
+
   const result =
     request.kind === "ATTENDANCE_EXCEPTION"
       ? await reviewAttendanceAction({

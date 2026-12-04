@@ -188,6 +188,7 @@ model Tenant {
   shifts            Shift[]
   attendanceRecords AttendanceRecord[]
   attendancePunches AttendancePunch[]
+  overtimeRequests  OvertimeRequest[]
   leaveRequests     LeaveRequest[]
   tasks             Task[]
   taskProofs        TaskProof[]
@@ -294,6 +295,9 @@ model TenantMembership {
   /// person (0 = Sunday … 6 = Saturday). Shop staff often take a weekday.
   hasOwnWeeklyOff Boolean       @default(false)
   weeklyOffDays   Int[]         @default([])
+  /// Overtime pay per hour for this person, in rupees. Null = use the
+  /// company's rate.
+  overtimeRatePerHour Decimal?  @db.Decimal(10, 2)
   createdAt    DateTime         @default(now())
   updatedAt    DateTime         @updatedAt
 
@@ -314,6 +318,8 @@ model TenantMembership {
 
   attendanceRecords AttendanceRecord[]
   leaveRequests     LeaveRequest[]     @relation("leaveRequester")
+  overtimeRequests  OvertimeRequest[]  @relation("overtimeSubject")
+  overtimeDecided   OvertimeRequest[]  @relation("overtimeDecider")
   tasksAssigned     Task[]             @relation("taskAssignee")
   tasksCreated      Task[]             @relation("taskCreator")
   salaryStructures  SalaryStructure[]
@@ -475,6 +481,7 @@ model AttendanceRecord {
   branch     Branch?          @relation(fields: [branchId], references: [id])
 
   punches    AttendancePunch[]
+  overtimeRequest OvertimeRequest?
   fieldTrips FieldTrip[]
   routePoints  RoutePoint[]
   routeSteps   RouteStep[]
@@ -517,6 +524,9 @@ model AttendancePunch {
   /// Required when this pair started outside the permitted area.
   checkInReason    String?
   offlineCaptured  Boolean          @default(false)
+  /// OVERTIME punches are worked after the automatic check-out and are
+  /// never counted in the day's worked hours.
+  kind             PunchKind        @default(REGULAR)
 
   /// Null while this pair is open — the person is working right now.
   checkOutAt       DateTime?
@@ -535,6 +545,7 @@ model AttendancePunch {
   tenant Tenant           @relation(fields: [tenantId], references: [id])
   record AttendanceRecord @relation(fields: [recordId], references: [id], onDelete: Cascade)
   branch Branch?          @relation(fields: [branchId], references: [id])
+  overtimeRequest OvertimeRequest?
 
   @@unique([recordId, sequence])
   @@index([tenantId, checkInAt])
@@ -635,6 +646,65 @@ model LeaveRequest {
   @@index([tenantId, status])
   @@index([tenantId, membershipId, startDate])
   @@map("leave_requests")
+}
+
+// ---------------------------------------------------------------- overtime
+
+enum PunchKind {
+  REGULAR
+  OVERTIME
+}
+
+enum OvertimeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// Work done after the automatic check-out. One per attendance record.
+model OvertimeRequest {
+  id           String @id @default(uuid()) @db.Uuid
+  tenantId     String @db.Uuid
+  membershipId String @db.Uuid
+  recordId     String @db.Uuid
+  punchId      String @db.Uuid
+
+  /// The automatic check-out time: overtime counts from here.
+  fromAt    DateTime
+  /// When the person actually started the overtime punch.
+  punchInAt DateTime
+  toAt      DateTime?
+  /// "PERSON" or "CUTOFF".
+  closedBy  String?
+
+  /// Minutes inside, outside and unknown, from route points in [fromAt, toAt].
+  insideMinutes  Int?
+  outsideMinutes Int?
+  unknownMinutes Int?
+
+  status          OvertimeStatus @default(PENDING)
+  approvedMinutes Int?
+  /// Rupees per hour, snapshotted at approval.
+  ratePerHour     Decimal?       @db.Decimal(10, 2)
+  amount          Decimal?       @db.Decimal(12, 2)
+  decidedById     String?        @db.Uuid
+  decidedAt       DateTime?
+  decisionReason  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant     Tenant            @relation(fields: [tenantId], references: [id])
+  membership TenantMembership  @relation("overtimeSubject", fields: [membershipId], references: [id])
+  decidedBy  TenantMembership? @relation("overtimeDecider", fields: [decidedById], references: [id])
+  record     AttendanceRecord  @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  punch      AttendancePunch   @relation(fields: [punchId], references: [id], onDelete: Cascade)
+
+  @@unique([recordId])
+  @@unique([punchId])
+  @@index([tenantId, status])
+  @@index([tenantId, membershipId, fromAt])
+  @@map("overtime_requests")
 }
 
 // ------------------------------------------------------------------ tasks
@@ -1381,6 +1451,7 @@ enum ActionRequestKind {
   REWARD_REDEMPTION
   EXPENSE_CLAIM
   FIELD_TRIP
+  OVERTIME_REQUEST
 }
 
 enum ActionRequestStatus {
