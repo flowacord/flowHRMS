@@ -1,0 +1,400 @@
+import { describe, expect, it } from "vitest";
+import { autoCheckOutTime, workedMinutes } from "@/lib/attendance/policy";
+import {
+  WORK_POLICY_DEFAULTS,
+  approvedMinutesRefusal,
+  classifyPresence,
+  cutoffAfter,
+  dayStatus,
+  effectiveRate,
+  overtimeAmount,
+  overtimeIntent,
+  overtimeWindow,
+  personalEnd,
+  pointInside,
+  readWorkPolicy,
+  shiftLengthMinutes,
+  watchEnded,
+  workPolicyRefusal,
+  type PresenceArea,
+  type PresencePoint,
+  type WorkPolicy,
+} from "@/lib/overtime/policy";
+
+const IST = "Asia/Kolkata";
+/** An IST wall-clock moment in October 2026. */
+const ist = (day: number, hour: number, minute = 0) =>
+  new Date(Date.UTC(2026, 9, day, hour, minute) - 330 * 60_000);
+
+const SHIFT = { startMinutes: 10 * 60, endMinutes: 19 * 60 };
+
+/** A policy with overtime fully set up. */
+const OVERTIME_ON: WorkPolicy = {
+  ...WORK_POLICY_DEFAULTS,
+  autoCheckOut: true,
+  lastCheckOutMinutes: 22 * 60,
+  overtimeEnabled: true,
+};
+
+describe("readWorkPolicy", () => {
+  it("gives the defaults for an empty value", () => {
+    expect(readWorkPolicy({})).toEqual(WORK_POLICY_DEFAULTS);
+    expect(readWorkPolicy(null)).toEqual(WORK_POLICY_DEFAULTS);
+    expect(readWorkPolicy("nonsense")).toEqual(WORK_POLICY_DEFAULTS);
+  });
+
+  it("keeps today's behaviour by default", () => {
+    expect(WORK_POLICY_DEFAULTS).toMatchObject({
+      overtimeEnabled: false,
+      dayCountedBy: "SHIFT",
+      lastCheckOutMinutes: null,
+      outsideAlertMinutes: 30,
+      overtimeMinimumMinutes: 30,
+      overtimeReminderMinutes: 30,
+      overtimeRatePerHour: 0,
+    });
+  });
+
+  it("clamps values to their limits", () => {
+    const read = readWorkPolicy({ overtimeRatePerHour: -5, overtimeMinimumMinutes: 999 });
+    expect(read.overtimeRatePerHour).toBe(0);
+    expect(read.overtimeMinimumMinutes).toBe(240);
+    expect(readWorkPolicy({ overtimeReminderMinutes: 1 }).overtimeReminderMinutes).toBe(5);
+    expect(readWorkPolicy({ outsideAlertMinutes: 9999 }).outsideAlertMinutes).toBe(480);
+    expect(readWorkPolicy({ lastCheckOutMinutes: 5000 }).lastCheckOutMinutes).toBe(1439);
+  });
+
+  it("ignores unrelated keys and invalid fields", () => {
+    const read = readWorkPolicy({
+      radiusM: 150,
+      graceMinutes: 10,
+      dayCountedBy: "WEEKS",
+      overtimeEnabled: "yes",
+      lastCheckOutMinutes: "22:00",
+      autoCheckOut: true,
+      autoCheckOutSince: "2026-10-01T00:00:00.000Z",
+    });
+    expect(read).toEqual({
+      ...WORK_POLICY_DEFAULTS,
+      autoCheckOut: true,
+      autoCheckOutSince: "2026-10-01T00:00:00.000Z",
+    });
+    expect(read).not.toHaveProperty("radiusM");
+  });
+});
+
+describe("workPolicyRefusal", () => {
+  it("needs the permitted-area check for overtime", () => {
+    expect(workPolicyRefusal(OVERTIME_ON, { geofenceOn: false })).toBe(
+      "Overtime needs the Permitted-area check switched on in Module Management.",
+    );
+  });
+
+  it("needs auto check-out for overtime", () => {
+    expect(
+      workPolicyRefusal({ ...OVERTIME_ON, autoCheckOut: false }, { geofenceOn: true }),
+    ).toBe("Overtime needs Auto check-out switched on.");
+  });
+
+  it("needs a last check-out time for overtime", () => {
+    expect(
+      workPolicyRefusal({ ...OVERTIME_ON, lastCheckOutMinutes: null }, { geofenceOn: true }),
+    ).toBe("Set a last check-out time to use overtime.");
+  });
+
+  it("needs auto check-out for a last check-out time", () => {
+    expect(
+      workPolicyRefusal(
+        { ...WORK_POLICY_DEFAULTS, lastCheckOutMinutes: 1320 },
+        { geofenceOn: false },
+      ),
+    ).toBe("The last check-out time works with Auto check-out. Switch it on first.");
+  });
+
+  it("accepts a valid policy", () => {
+    expect(workPolicyRefusal(OVERTIME_ON, { geofenceOn: true })).toBeNull();
+    expect(workPolicyRefusal(WORK_POLICY_DEFAULTS, { geofenceOn: false })).toBeNull();
+  });
+});
+
+describe("shiftLengthMinutes", () => {
+  it("measures a day shift", () => {
+    expect(shiftLengthMinutes({ startMinutes: 600, endMinutes: 1140 })).toBe(540);
+  });
+  it("wraps a night shift past midnight", () => {
+    expect(shiftLengthMinutes({ startMinutes: 1320, endMinutes: 360 })).toBe(480);
+  });
+  it("treats equal start and end as a full day", () => {
+    expect(shiftLengthMinutes({ startMinutes: 600, endMinutes: 600 })).toBe(1440);
+  });
+});
+
+describe("personalEnd", () => {
+  it("in HOURS mode, a late arrival works the full length", () => {
+    expect(
+      personalEnd({ checkInAt: ist(12, 11), shift: SHIFT, timezone: IST, dayCountedBy: "HOURS" }),
+    ).toEqual(ist(12, 20));
+  });
+  it("in HOURS mode, an early arrival still ends at the shift end", () => {
+    expect(
+      personalEnd({ checkInAt: ist(12, 9, 30), shift: SHIFT, timezone: IST, dayCountedBy: "HOURS" }),
+    ).toEqual(ist(12, 19));
+  });
+  it("in SHIFT mode, is the shift end", () => {
+    expect(
+      personalEnd({ checkInAt: ist(12, 11), shift: SHIFT, timezone: IST, dayCountedBy: "SHIFT" }),
+    ).toEqual(ist(12, 19));
+  });
+});
+
+describe("cutoffAfter", () => {
+  it("is the last check-out time the same day", () => {
+    expect(
+      cutoffAfter({ after: ist(12, 10), checkInAt: ist(12, 10), lastCheckOutMinutes: 1320, timezone: IST }),
+    ).toEqual(ist(12, 22));
+  });
+  it("is null when the next one is too far from the check-in", () => {
+    expect(
+      cutoffAfter({ after: ist(12, 23), checkInAt: ist(12, 22), lastCheckOutMinutes: 1320, timezone: IST }),
+    ).toBeNull();
+  });
+  it("is null without a last check-out time", () => {
+    expect(
+      cutoffAfter({ after: ist(12, 10), checkInAt: ist(12, 10), lastCheckOutMinutes: null, timezone: IST }),
+    ).toBeNull();
+  });
+});
+
+describe("autoCheckOutTime with personal end and cut-off", () => {
+  const base = {
+    autoCheckOut: true,
+    autoCheckOutAfterMinutes: 0,
+    autoCheckOutSince: null,
+  };
+
+  it("in HOURS mode, closes at the personal end", () => {
+    expect(
+      autoCheckOutTime({
+        checkInAt: ist(12, 11),
+        shiftEndMinutes: SHIFT.endMinutes,
+        shiftStartMinutes: SHIFT.startMinutes,
+        timezone: IST,
+        policy: { ...base, dayCountedBy: "HOURS" },
+      }),
+    ).toEqual(ist(12, 20));
+  });
+
+  it("never goes past the last check-out time", () => {
+    expect(
+      autoCheckOutTime({
+        checkInAt: ist(12, 11),
+        shiftEndMinutes: SHIFT.endMinutes,
+        shiftStartMinutes: SHIFT.startMinutes,
+        timezone: IST,
+        policy: { ...base, dayCountedBy: "HOURS", lastCheckOutMinutes: 1170 },
+      }),
+    ).toEqual(ist(12, 19, 30));
+  });
+
+  it("in HOURS mode without a shift start, uses the shift end", () => {
+    expect(
+      autoCheckOutTime({
+        checkInAt: ist(12, 11),
+        shiftEndMinutes: SHIFT.endMinutes,
+        timezone: IST,
+        policy: { ...base, dayCountedBy: "HOURS" },
+      }),
+    ).toEqual(ist(12, 19));
+  });
+});
+
+describe("overtimeWindow", () => {
+  it("runs from the auto check-out to the cut-off", () => {
+    expect(
+      overtimeWindow({ autoCheckOutAt: ist(12, 19), checkInAt: ist(12, 10), policy: OVERTIME_ON, timezone: IST }),
+    ).toEqual({ from: ist(12, 19), until: ist(12, 22) });
+  });
+  it("is null with overtime off", () => {
+    expect(
+      overtimeWindow({
+        autoCheckOutAt: ist(12, 19),
+        checkInAt: ist(12, 10),
+        policy: { ...OVERTIME_ON, overtimeEnabled: false },
+        timezone: IST,
+      }),
+    ).toBeNull();
+  });
+  it("is null when the cut-off is not after the auto check-out", () => {
+    expect(
+      overtimeWindow({
+        autoCheckOutAt: ist(12, 22),
+        checkInAt: ist(12, 10),
+        policy: OVERTIME_ON,
+        timezone: IST,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("overtimeIntent", () => {
+  const window = { from: ist(12, 19), until: ist(12, 22) };
+  const ok = {
+    policy: OVERTIME_ON,
+    roleKey: "EMPLOYEE",
+    dayClosedByAuto: true,
+    window,
+    hasOvertime: false,
+    now: ist(12, 20),
+    outcome: "INSIDE" as const,
+  };
+
+  it("starts overtime inside the window", () => {
+    expect(overtimeIntent(ok)).toEqual({ kind: "start", from: window.from, until: window.until });
+  });
+  it("is none for an owner", () => {
+    expect(overtimeIntent({ ...ok, roleKey: "OWNER" })).toEqual({ kind: "none" });
+  });
+  it("is none when overtime is off, the day was not auto-closed, or there is no window", () => {
+    expect(overtimeIntent({ ...ok, policy: { ...OVERTIME_ON, overtimeEnabled: false } })).toEqual({ kind: "none" });
+    expect(overtimeIntent({ ...ok, dayClosedByAuto: false })).toEqual({ kind: "none" });
+    expect(overtimeIntent({ ...ok, window: null })).toEqual({ kind: "none" });
+  });
+  it("is none before the window opens", () => {
+    expect(overtimeIntent({ ...ok, now: ist(12, 18) })).toEqual({ kind: "none" });
+  });
+  it("refuses a second overtime", () => {
+    expect(overtimeIntent({ ...ok, hasOvertime: true })).toEqual({
+      kind: "refuse",
+      error: "You've already done overtime today. Ask your manager if you worked again.",
+    });
+  });
+  it("refuses after the last check-out time", () => {
+    expect(overtimeIntent({ ...ok, now: ist(12, 22) })).toEqual({
+      kind: "refuse",
+      error: "The last check-out time has passed, so overtime can't start now.",
+    });
+  });
+  it("refuses outside the work area", () => {
+    for (const outcome of ["OUTSIDE", "UNCONFIRMED", "NOT_REQUIRED"] as const) {
+      expect(overtimeIntent({ ...ok, outcome })).toEqual({
+        kind: "refuse",
+        error: "You're not inside the work area, so overtime can't start.",
+      });
+    }
+  });
+});
+
+describe("presence", () => {
+  const AREA: PresenceArea = { lat: 19.0, lng: 72.8, radiusM: 100 };
+  const inside = (at: Date): PresencePoint => ({ at, lat: 19.0, lng: 72.8, accuracyM: 10 });
+  // About 1.1 km north of the area.
+  const outside = (at: Date): PresencePoint => ({ at, lat: 19.01, lng: 72.8, accuracyM: 10 });
+  const every5 = (fromH: number, fromM: number, toH: number, toM: number) => {
+    const list: Date[] = [];
+    for (let t = ist(12, fromH, fromM).getTime(); t <= ist(12, toH, toM).getTime(); t += 5 * 60_000) {
+      list.push(new Date(t));
+    }
+    return list;
+  };
+
+  it("pointInside reads inside, outside and unknown", () => {
+    expect(pointInside(inside(ist(12, 19)), [AREA])).toBe(true);
+    expect(pointInside(outside(ist(12, 19)), [AREA])).toBe(false);
+    expect(pointInside({ ...inside(ist(12, 19)), accuracyM: 150 }, [AREA])).toBeNull();
+    expect(pointInside({ ...inside(ist(12, 19)), isMocked: true }, [AREA])).toBeNull();
+  });
+
+  it("allows up to 50 m of accuracy beyond the radius", () => {
+    // ~133 m north of the centre.
+    const p: PresencePoint = { at: ist(12, 19), lat: 19.0012, lng: 72.8, accuracyM: 40 };
+    expect(pointInside(p, [AREA])).toBe(true);
+    expect(pointInside({ ...p, accuracyM: 10 }, [AREA])).toBe(false);
+  });
+
+  it("splits an evening into inside and outside minutes", () => {
+    const points = [
+      ...every5(19, 0, 20, 0).map(inside),
+      ...every5(20, 5, 20, 25).map(outside),
+      ...every5(20, 30, 21, 30).map(inside),
+    ].reverse(); // unsorted on purpose
+    expect(
+      classifyPresence({ points, areas: [AREA], from: ist(12, 19), to: ist(12, 21, 30) }),
+    ).toEqual({ insideMinutes: 125, outsideMinutes: 25, unknownMinutes: 0 });
+  });
+
+  it("counts a hole between points as unknown beyond 10 minutes", () => {
+    const points = [inside(ist(12, 19)), inside(ist(12, 19, 40)), inside(ist(12, 19, 50))];
+    expect(
+      classifyPresence({ points, areas: [AREA], from: ist(12, 19), to: ist(12, 20) }),
+    ).toEqual({ insideMinutes: 30, outsideMinutes: 0, unknownMinutes: 30 });
+  });
+
+  it("counts a poor-accuracy point as unknown", () => {
+    const points = [{ ...inside(ist(12, 19)), accuracyM: 150 }];
+    expect(
+      classifyPresence({ points, areas: [AREA], from: ist(12, 19), to: ist(12, 19, 10) }),
+    ).toEqual({ insideMinutes: 0, outsideMinutes: 0, unknownMinutes: 10 });
+  });
+
+  it("is all unknown with no points", () => {
+    expect(
+      classifyPresence({ points: [], areas: [AREA], from: ist(12, 19), to: ist(12, 21) }),
+    ).toEqual({ insideMinutes: 0, outsideMinutes: 0, unknownMinutes: 120 });
+  });
+
+  it("watchEnded needs the two most recent points outside", () => {
+    expect(watchEnded([outside(ist(12, 20)), outside(ist(12, 20, 5))], [AREA])).toBe(true);
+    expect(watchEnded([outside(ist(12, 20)), inside(ist(12, 20, 5))], [AREA])).toBe(false);
+    expect(watchEnded([outside(ist(12, 20))], [AREA])).toBe(false);
+  });
+});
+
+describe("dayStatus", () => {
+  it("in HOURS mode, compares worked minutes with the shift length", () => {
+    expect(dayStatus({ dayCountedBy: "HOURS", regularWorkedMinutes: 540, shiftLength: 540 })).toBe("FULL");
+    expect(dayStatus({ dayCountedBy: "HOURS", regularWorkedMinutes: 500, shiftLength: 540 })).toBe("SHORT");
+  });
+  it("in SHIFT mode, has no status", () => {
+    expect(dayStatus({ dayCountedBy: "SHIFT", regularWorkedMinutes: 500, shiftLength: 540 })).toBeNull();
+  });
+});
+
+describe("money", () => {
+  it("rounds the overtime amount to whole rupees", () => {
+    expect(overtimeAmount(150, 120)).toBe(300);
+    expect(overtimeAmount(50, 100)).toBe(83);
+  });
+  it("uses the person's rate when set", () => {
+    const policy = { ...WORK_POLICY_DEFAULTS, overtimeRatePerHour: 100 };
+    expect(effectiveRate(policy, 150)).toBe(150);
+    expect(effectiveRate(policy, null)).toBe(100);
+  });
+});
+
+describe("approvedMinutesRefusal", () => {
+  const span = { fromAt: ist(12, 19), toAt: ist(12, 21), minimum: 30 };
+  it("refuses below the minimum", () => {
+    expect(approvedMinutesRefusal({ ...span, minutes: 20 })).toEqual(expect.any(String));
+  });
+  it("refuses more than the overtime lasted", () => {
+    expect(approvedMinutesRefusal({ ...span, minutes: 121 })).toEqual(expect.any(String));
+  });
+  it("accepts a valid figure", () => {
+    expect(approvedMinutesRefusal({ ...span, minutes: 90 })).toBeNull();
+    expect(approvedMinutesRefusal({ ...span, minutes: 120 })).toBeNull();
+  });
+});
+
+describe("workedMinutes and overtime", () => {
+  it("leaves overtime out of the day's hours", () => {
+    expect(
+      workedMinutes(
+        [
+          { checkInAt: ist(12, 10), checkOutAt: ist(12, 19), kind: "REGULAR" },
+          { checkInAt: ist(12, 20), checkOutAt: ist(12, 21), kind: "OVERTIME" },
+        ],
+        ist(12, 22),
+      ),
+    ).toBe(540);
+  });
+});

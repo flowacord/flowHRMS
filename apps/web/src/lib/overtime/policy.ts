@@ -1,0 +1,336 @@
+/**
+ * Overtime rules — pure functions, no I/O (spec 2026-12-05-overtime-design
+ * §6.1, §6.2, §6.4, §6.7).
+ *
+ * The working-day primitives (shift length, personal end, the last
+ * check-out cut-off) live in attendance/policy.ts, because auto check-out
+ * uses them too; they are re-exported here so overtime callers have one
+ * place to import from, and so the two modules never import each other.
+ */
+
+import {
+  MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
+  cutoffAfter,
+  distanceMetres,
+  formatDuration,
+  type DayCountedBy,
+  type LocationOutcome,
+} from "@/lib/attendance/policy";
+
+export {
+  cutoffAfter,
+  personalEnd,
+  shiftLengthMinutes,
+  type DayCountedBy,
+} from "@/lib/attendance/policy";
+
+/* ------------------------------------------------------------------------
+ * Settings (§6.1)
+ * --------------------------------------------------------------------- */
+
+/** The working-hours and overtime part of the attendance policy. */
+export interface WorkPolicy {
+  autoCheckOut: boolean;
+  autoCheckOutAfterMinutes: number;
+  autoCheckOutSince: string | null;
+  lastCheckOutMinutes: number | null;
+  dayCountedBy: DayCountedBy;
+  overtimeEnabled: boolean;
+  overtimeMinimumMinutes: number;
+  overtimeReminderMinutes: number;
+  overtimeRatePerHour: number;
+  outsideAlertMinutes: number;
+}
+
+/** Defaults keep today's behaviour: no overtime, days counted by the shift. */
+export const WORK_POLICY_DEFAULTS: WorkPolicy = {
+  autoCheckOut: false,
+  autoCheckOutAfterMinutes: 0,
+  autoCheckOutSince: null,
+  lastCheckOutMinutes: null,
+  dayCountedBy: "SHIFT",
+  overtimeEnabled: false,
+  overtimeMinimumMinutes: 30,
+  overtimeReminderMinutes: 30,
+  overtimeRatePerHour: 0,
+  outsideAlertMinutes: 30,
+};
+
+export const OVERTIME_MINIMUM_MAX_MINUTES = 240;
+export const OVERTIME_REMINDER_MIN_MINUTES = 5;
+export const OVERTIME_REMINDER_MAX_MINUTES = 120;
+export const OVERTIME_RATE_MAX = 100_000;
+export const OUTSIDE_ALERT_MAX_MINUTES = 480;
+export const LAST_CHECK_OUT_MAX_MINUTES = 1439;
+
+function clampNumber(value: unknown, fallback: number, min: number, max: number, whole = true): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const n = whole ? Math.round(value) : value;
+  return Math.min(max, Math.max(min, n));
+}
+
+/**
+ * Read the working-hours and overtime fields from the stored attendance
+ * policy JSON. Other keys in it (radius, grace, …) are ignored; a missing
+ * or invalid field takes its default and a number out of range is clamped.
+ */
+export function readWorkPolicy(value: unknown): WorkPolicy {
+  const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const d = WORK_POLICY_DEFAULTS;
+  return {
+    autoCheckOut: typeof raw.autoCheckOut === "boolean" ? raw.autoCheckOut : d.autoCheckOut,
+    autoCheckOutAfterMinutes: clampNumber(
+      raw.autoCheckOutAfterMinutes,
+      d.autoCheckOutAfterMinutes,
+      0,
+      MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
+    ),
+    autoCheckOutSince:
+      typeof raw.autoCheckOutSince === "string" ? raw.autoCheckOutSince : d.autoCheckOutSince,
+    lastCheckOutMinutes:
+      typeof raw.lastCheckOutMinutes === "number" && Number.isFinite(raw.lastCheckOutMinutes)
+        ? clampNumber(raw.lastCheckOutMinutes, 0, 0, LAST_CHECK_OUT_MAX_MINUTES)
+        : null,
+    dayCountedBy: raw.dayCountedBy === "HOURS" ? "HOURS" : "SHIFT",
+    overtimeEnabled:
+      typeof raw.overtimeEnabled === "boolean" ? raw.overtimeEnabled : d.overtimeEnabled,
+    overtimeMinimumMinutes: clampNumber(
+      raw.overtimeMinimumMinutes,
+      d.overtimeMinimumMinutes,
+      0,
+      OVERTIME_MINIMUM_MAX_MINUTES,
+    ),
+    overtimeReminderMinutes: clampNumber(
+      raw.overtimeReminderMinutes,
+      d.overtimeReminderMinutes,
+      OVERTIME_REMINDER_MIN_MINUTES,
+      OVERTIME_REMINDER_MAX_MINUTES,
+    ),
+    overtimeRatePerHour: clampNumber(
+      raw.overtimeRatePerHour,
+      d.overtimeRatePerHour,
+      0,
+      OVERTIME_RATE_MAX,
+      false,
+    ),
+    outsideAlertMinutes: clampNumber(
+      raw.outsideAlertMinutes,
+      d.outsideAlertMinutes,
+      0,
+      OUTSIDE_ALERT_MAX_MINUTES,
+    ),
+  };
+}
+
+/** Why a policy can't be saved, in plain words; null when it can. */
+export function workPolicyRefusal(next: WorkPolicy, opts: { geofenceOn: boolean }): string | null {
+  if (next.overtimeEnabled) {
+    if (!opts.geofenceOn) {
+      return "Overtime needs the Permitted-area check switched on in Module Management.";
+    }
+    if (!next.autoCheckOut) return "Overtime needs Auto check-out switched on.";
+    if (next.lastCheckOutMinutes == null) return "Set a last check-out time to use overtime.";
+  }
+  if (next.lastCheckOutMinutes != null && !next.autoCheckOut) {
+    return "The last check-out time works with Auto check-out. Switch it on first.";
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------------
+ * Starting overtime (§6.4)
+ * --------------------------------------------------------------------- */
+
+/**
+ * When overtime may run after an auto check-out: from the auto check-out
+ * to the visit's cut-off (the last check-out time after the day's first
+ * check-in). Null when overtime is off or there is no room for it.
+ */
+export function overtimeWindow(input: {
+  autoCheckOutAt: Date;
+  checkInAt: Date;
+  policy: WorkPolicy;
+  timezone: string;
+}): { from: Date; until: Date } | null {
+  const { autoCheckOutAt, checkInAt, policy, timezone } = input;
+  if (!policy.overtimeEnabled) return null;
+  const until = cutoffAfter({
+    after: checkInAt,
+    checkInAt,
+    lastCheckOutMinutes: policy.lastCheckOutMinutes,
+    timezone,
+  });
+  if (!until || until <= autoCheckOutAt) return null;
+  return { from: autoCheckOutAt, until };
+}
+
+export type OvertimeIntent =
+  | { kind: "none" }
+  | { kind: "start"; from: Date; until: Date }
+  | { kind: "refuse"; error: string };
+
+/**
+ * What a check-in tap means for overtime. "none" leaves the existing
+ * check-in behaviour untouched.
+ */
+export function overtimeIntent(input: {
+  policy: WorkPolicy;
+  roleKey: string;
+  dayClosedByAuto: boolean;
+  window: { from: Date; until: Date } | null;
+  hasOvertime: boolean;
+  now: Date;
+  outcome: LocationOutcome;
+}): OvertimeIntent {
+  const { policy, roleKey, dayClosedByAuto, window, hasOvertime, now, outcome } = input;
+  if (!policy.overtimeEnabled || roleKey === "OWNER" || !dayClosedByAuto || !window) {
+    return { kind: "none" };
+  }
+  if (hasOvertime) {
+    return {
+      kind: "refuse",
+      error: "You've already done overtime today. Ask your manager if you worked again.",
+    };
+  }
+  if (now >= window.until) {
+    return {
+      kind: "refuse",
+      error: "The last check-out time has passed, so overtime can't start now.",
+    };
+  }
+  if (now < window.from) return { kind: "none" };
+  if (outcome !== "INSIDE") {
+    return {
+      kind: "refuse",
+      error: "You're not inside the work area, so overtime can't start.",
+    };
+  }
+  return { kind: "start", from: window.from, until: window.until };
+}
+
+/* ------------------------------------------------------------------------
+ * Minutes inside the area (§6.7)
+ * --------------------------------------------------------------------- */
+
+export interface PresencePoint {
+  at: Date;
+  lat: number;
+  lng: number;
+  accuracyM: number | null;
+  isMocked?: boolean;
+}
+
+export interface PresenceArea {
+  lat: number;
+  lng: number;
+  radiusM: number;
+}
+
+/** Accuracy worse than this can't say where the person was. */
+export const PRESENCE_MAX_ACCURACY_M = 100;
+/** At most this much of a point's accuracy is allowed beyond the radius. */
+export const PRESENCE_ACCURACY_ALLOWANCE_M = 50;
+/** How long one point stands for, at most. */
+export const PRESENCE_GAP_MINUTES = 10;
+
+/** Is the point inside any of the areas? Null when it can't be told. */
+export function pointInside(p: PresencePoint, areas: PresenceArea[]): boolean | null {
+  if (p.isMocked) return null;
+  if (p.accuracyM != null && p.accuracyM > PRESENCE_MAX_ACCURACY_M) return null;
+  if (areas.length === 0) return null;
+  const allowance = Math.min(p.accuracyM ?? 0, PRESENCE_ACCURACY_ALLOWANCE_M);
+  return areas.some((a) => distanceMetres(p, a) <= a.radiusM + allowance);
+}
+
+/**
+ * Split `[from, to]` into minutes inside, outside and unknown. Each point
+ * stands for the time until the next point, for at most `gapMinutes`;
+ * anything not covered is unknown. The three always add up to the whole
+ * span in minutes, with any rounding left in unknown.
+ */
+export function classifyPresence(input: {
+  points: PresencePoint[];
+  areas: PresenceArea[];
+  from: Date;
+  to: Date;
+  gapMinutes?: number;
+}): { insideMinutes: number; outsideMinutes: number; unknownMinutes: number } {
+  const { areas, from, to, gapMinutes = PRESENCE_GAP_MINUTES } = input;
+  const start = from.getTime();
+  const end = to.getTime();
+  const total = Math.max(0, Math.round((end - start) / 60_000));
+  if (end <= start) return { insideMinutes: 0, outsideMinutes: 0, unknownMinutes: 0 };
+
+  const sorted = [...input.points].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const gapMs = Math.max(0, gapMinutes) * 60_000;
+  let insideMs = 0;
+  let outsideMs = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const at = sorted[i].at.getTime();
+    const next = i + 1 < sorted.length ? sorted[i + 1].at.getTime() : Infinity;
+    const coverFrom = Math.max(at, start);
+    const coverTo = Math.min(next, at + gapMs, end);
+    if (coverTo <= coverFrom) continue;
+    const inside = pointInside(sorted[i], areas);
+    if (inside === true) insideMs += coverTo - coverFrom;
+    else if (inside === false) outsideMs += coverTo - coverFrom;
+  }
+
+  const insideMinutes = Math.min(total, Math.round(insideMs / 60_000));
+  const outsideMinutes = Math.min(total - insideMinutes, Math.round(outsideMs / 60_000));
+  return { insideMinutes, outsideMinutes, unknownMinutes: total - insideMinutes - outsideMinutes };
+}
+
+/** Has the person left? True when the two most recent points are both outside. */
+export function watchEnded(latest: PresencePoint[], areas: PresenceArea[]): boolean {
+  if (latest.length < 2) return false;
+  const [a, b] = [...latest].sort((x, y) => y.at.getTime() - x.at.getTime());
+  return pointInside(a, areas) === false && pointInside(b, areas) === false;
+}
+
+/* ------------------------------------------------------------------------
+ * Hours-based days and money
+ * --------------------------------------------------------------------- */
+
+/** FULL or SHORT for an hours-counted day; null when days follow the shift. */
+export function dayStatus(input: {
+  dayCountedBy: DayCountedBy;
+  regularWorkedMinutes: number;
+  shiftLength: number;
+}): "FULL" | "SHORT" | null {
+  if (input.dayCountedBy !== "HOURS") return null;
+  return input.regularWorkedMinutes >= input.shiftLength ? "FULL" : "SHORT";
+}
+
+/** Overtime pay in whole rupees, rounded half up. */
+export function overtimeAmount(minutes: number, ratePerHour: number): number {
+  const m = Number.isFinite(minutes) ? Math.max(0, minutes) : 0;
+  const r = Number.isFinite(ratePerHour) ? Math.max(0, ratePerHour) : 0;
+  return Math.round((m * r) / 60);
+}
+
+/** Why an approver's minutes can't be used; null when they can. */
+export function approvedMinutesRefusal(input: {
+  minutes: number;
+  fromAt: Date;
+  toAt: Date;
+  minimum: number;
+}): string | null {
+  const { minutes, fromAt, toAt, minimum } = input;
+  if (!Number.isInteger(minutes) || minutes < 0) {
+    return "Enter the overtime as a whole number of minutes.";
+  }
+  if (minutes < minimum) {
+    return `Overtime under the minimum of ${formatDuration(minimum)} can't be approved.`;
+  }
+  const lasted = Math.floor((toAt.getTime() - fromAt.getTime()) / 60_000);
+  if (minutes > lasted) {
+    return `That's more than the ${formatDuration(lasted)} this overtime lasted.`;
+  }
+  return null;
+}
+
+/** The person's own rate where set, otherwise the company rate. */
+export function effectiveRate(policy: WorkPolicy, personRate: number | null): number {
+  return personRate != null && Number.isFinite(personRate) ? personRate : policy.overtimeRatePerHour;
+}

@@ -53,6 +53,8 @@ export function checkInIntent(input: {
 export interface WorkedPunch {
   checkInAt: Date;
   checkOutAt: Date | null;
+  /** OVERTIME punches are counted by the overtime request, never here. */
+  kind?: "REGULAR" | "OVERTIME";
 }
 
 /**
@@ -102,6 +104,9 @@ export function hasUnrecordedCheckOut(
 export function workedMinutes(punches: readonly WorkedPunch[], now: Date): number {
   let total = 0;
   for (const punch of punches) {
+    // Overtime is its own figure (the overtime request), so a day's hours
+    // never count the same minutes twice.
+    if (punch.kind === "OVERTIME") continue;
     if (!punch.checkOutAt && isVisitStale(punch.checkInAt, now)) continue;
     const end = punch.checkOutAt ?? now;
     const ms = end.getTime() - punch.checkInAt.getTime();
@@ -866,9 +871,81 @@ export function nextAutoCheckOutPolicy(
   };
 }
 
+/** How a working day is counted: by the shift's clock, or by its length. */
+export type DayCountedBy = "SHIFT" | "HOURS";
+
+/** A shift's length in minutes, wrapping past midnight; equal ends are a full day. */
+export function shiftLengthMinutes(shift: { startMinutes: number; endMinutes: number }): number {
+  const length = (((shift.endMinutes - shift.startMinutes) % 1440) + 1440) % 1440;
+  return length === 0 ? 1440 : length;
+}
+
+/** The first end of the shift after the check-in (a night shift ends tomorrow). */
+function shiftEndAfter(checkInAt: Date, shiftEndMinutes: number, timezone: string): Date {
+  const checkInDay = workDateInTimezone(checkInAt, timezone);
+  const shiftEnd = momentInTimezone(dateKey(checkInDay), shiftEndMinutes, timezone);
+  if (shiftEnd > checkInAt) return shiftEnd;
+  // A night shift, or a check-in after today's end: the next one.
+  const nextDay = new Date(checkInDay.getTime() + 24 * 3_600_000);
+  return momentInTimezone(dateKey(nextDay), shiftEndMinutes, timezone);
+}
+
 /**
- * When the auto check-out rule closes a visit left open: the first end of
- * the person's shift after they checked in, plus the company's delay.
+ * When this person's working day ends (spec §6.2).
+ *
+ * SHIFT: the shift end. HOURS: the later of the shift end and the check-in
+ * plus the shift's length, so someone who came in late still works a full
+ * day and someone who came in early still stays to the shift end.
+ */
+export function personalEnd(input: {
+  checkInAt: Date;
+  shift: { startMinutes: number; endMinutes: number };
+  timezone: string;
+  dayCountedBy: DayCountedBy;
+}): Date {
+  const { checkInAt, shift, timezone, dayCountedBy } = input;
+  const shiftEnd = shiftEndAfter(checkInAt, shift.endMinutes, timezone);
+  if (dayCountedBy !== "HOURS") return shiftEnd;
+  const byLength = new Date(checkInAt.getTime() + shiftLengthMinutes(shift) * 60_000);
+  return byLength > shiftEnd ? byLength : shiftEnd;
+}
+
+/**
+ * The company's last check-out time: the first moment at
+ * `lastCheckOutMinutes` strictly after `after`, on `after`'s local date or
+ * the next one.
+ *
+ * Callers pass the day's FIRST check-in as both `after` and `checkInAt`
+ * ("the visit's cut-off"), so nobody stays checked in past the last
+ * check-out time of their working day. Null when there is no last
+ * check-out time, or when it would fall more than MAX_OPEN_VISIT_HOURS
+ * after the check-in (that day has no cut-off).
+ */
+export function cutoffAfter(input: {
+  after: Date;
+  checkInAt: Date;
+  lastCheckOutMinutes: number | null;
+  timezone: string;
+}): Date | null {
+  const { after, checkInAt, lastCheckOutMinutes, timezone } = input;
+  if (lastCheckOutMinutes == null) return null;
+  const day = workDateInTimezone(after, timezone);
+  let cutoff = momentInTimezone(dateKey(day), lastCheckOutMinutes, timezone);
+  if (cutoff <= after) {
+    const nextDay = new Date(day.getTime() + 24 * 3_600_000);
+    cutoff = momentInTimezone(dateKey(nextDay), lastCheckOutMinutes, timezone);
+  }
+  if (cutoff.getTime() - checkInAt.getTime() > MAX_OPEN_VISIT_HOURS * 3_600_000) {
+    return null;
+  }
+  return cutoff;
+}
+
+/**
+ * When the auto check-out rule closes a visit left open: the end of the
+ * person's day after they checked in (the shift end, or their personal end
+ * when days are counted by hours and the shift start is known), plus the
+ * company's delay, but never later than the last check-out time.
  *
  * Null when the rule does not cover the visit — it is off, the visit began
  * before it was switched on, or the closing time would be further than
@@ -878,10 +955,18 @@ export function nextAutoCheckOutPolicy(
 export function autoCheckOutTime(input: {
   checkInAt: Date;
   shiftEndMinutes: number;
+  /** Needed for an hours-counted day; without it the shift end is used. */
+  shiftStartMinutes?: number;
   timezone: string;
-  policy: AutoCheckOutPolicy | null | undefined;
+  policy:
+    | (AutoCheckOutPolicy & {
+        dayCountedBy?: DayCountedBy;
+        lastCheckOutMinutes?: number | null;
+      })
+    | null
+    | undefined;
 }): Date | null {
-  const { checkInAt, shiftEndMinutes, timezone, policy } = input;
+  const { checkInAt, shiftEndMinutes, shiftStartMinutes, timezone, policy } = input;
   if (!policy?.autoCheckOut) return null;
 
   if (policy.autoCheckOutSince) {
@@ -889,19 +974,27 @@ export function autoCheckOutTime(input: {
     if (!Number.isNaN(since.getTime()) && checkInAt < since) return null;
   }
 
-  const checkInDay = workDateInTimezone(checkInAt, timezone);
-  let shiftEnd = momentInTimezone(dateKey(checkInDay), shiftEndMinutes, timezone);
-  if (shiftEnd <= checkInAt) {
-    // A night shift, or a check-in after today's end: the next one.
-    const nextDay = new Date(checkInDay.getTime() + 24 * 3_600_000);
-    shiftEnd = momentInTimezone(dateKey(nextDay), shiftEndMinutes, timezone);
-  }
+  const dayEnd =
+    policy.dayCountedBy === "HOURS" && shiftStartMinutes != null
+      ? personalEnd({
+          checkInAt,
+          shift: { startMinutes: shiftStartMinutes, endMinutes: shiftEndMinutes },
+          timezone,
+          dayCountedBy: "HOURS",
+        })
+      : shiftEndAfter(checkInAt, shiftEndMinutes, timezone);
 
   const delay = Math.min(
     MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
     Math.max(0, Math.round(policy.autoCheckOutAfterMinutes ?? 0)),
   );
-  const at = new Date(shiftEnd.getTime() + delay * 60_000);
+  let at = new Date(dayEnd.getTime() + delay * 60_000);
+
+  const lastCheckOut =
+    typeof policy.lastCheckOutMinutes === "number" ? policy.lastCheckOutMinutes : null;
+  const cutoff = cutoffAfter({ after: checkInAt, checkInAt, lastCheckOutMinutes: lastCheckOut, timezone });
+  if (cutoff && cutoff < at) at = cutoff;
+
   if (at.getTime() - checkInAt.getTime() > MAX_OPEN_VISIT_HOURS * 3_600_000) {
     return null;
   }
