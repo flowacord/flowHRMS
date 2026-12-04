@@ -716,6 +716,11 @@ export interface AttendanceSnapshot {
    * person (lib/attendance/auto-checkout.ts). `at` is the check-out it wrote.
    */
   autoCheckOut?: { at: string; afterMinutes: number; policyVersion: number };
+  /**
+   * When the "still at work? start overtime" reminder was sent for this
+   * day (lib/route/service.ts), so it goes once. Unset on older rows.
+   */
+  overtimeReminderAt?: string;
 }
 
 /**

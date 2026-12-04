@@ -1008,9 +1008,18 @@ export interface StoredSummary {
     | { kind: "gap"; from: string; to: string; seconds: number; reason: GapReason; ongoing: boolean; metres?: number }
   >;
   flags: Array<{ kind: FlagKind; at: string; until: string | null; text: string }>;
+  /**
+   * Minutes outside the work area during the day's REGULAR punches, field
+   * trips left out (overtime spec §6.11). Missing on summaries stored
+   * before it existed; null when it couldn't be told (no area to compare).
+   */
+  outsideAreaMinutes?: number | null;
 }
 
-export function toStoredSummary(route: DayRoute): StoredSummary {
+export function toStoredSummary(
+  route: DayRoute,
+  extra: { outsideAreaMinutes?: number | null } = {},
+): StoredSummary {
   return {
     v: 1,
     segments: route.segments.map((s) => {
@@ -1027,7 +1036,14 @@ export function toStoredSummary(route: DayRoute): StoredSummary {
       until: f.until?.toISOString() ?? null,
       text: f.text,
     })),
+    ...(extra.outsideAreaMinutes !== undefined ? { outsideAreaMinutes: extra.outsideAreaMinutes } : {}),
   };
+}
+
+/** The stored minutes outside the area; null when unknown or stored before it existed. */
+export function storedOutsideAreaMinutes(summary: unknown): number | null {
+  const value = (summary as StoredSummary | null)?.outsideAreaMinutes;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 /** A stored summary back into a route without a path (points deleted). */
