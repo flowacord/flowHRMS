@@ -569,6 +569,36 @@ export interface TodayAttendance {
   offlineCaptured: boolean;
   /** Every in/out pair today, in order. Hours are summed from these. */
   punches?: WorkedPunch[];
+  /** Today's overtime and working-hours state (spec 2026-12-05-overtime §6.12). */
+  overtime?: TodayOvertime;
+}
+
+/**
+ * Today's overtime, as the check-in card and the phone show it. Times are
+ * ISO strings. Built by `todayOvertime` (lib/overtime/policy.ts).
+ */
+export interface TodayOvertime {
+  /** The company has overtime switched on. */
+  enabled: boolean;
+  /** A check-in now, from inside the work area, would start overtime. */
+  canStart: boolean;
+  /** An overtime visit is open. */
+  running: boolean;
+  /** From the automatic check-out to the day's cut-off. */
+  window: { from: string; until: string } | null;
+  request: {
+    id: string;
+    status: "PENDING" | "APPROVED" | "REJECTED";
+    fromAt: string;
+    toAt: string | null;
+    insideMinutes: number | null;
+    approvedMinutes: number | null;
+  } | null;
+  dayCountedBy: DayCountedBy;
+  /** When this person's day ends (§6.2); null before check-in. */
+  personalEndAt: string | null;
+  /** HOURS mode only: regular hours reached the shift length or not. */
+  dayStatus: "FULL" | "SHORT" | null;
 }
 
 export interface AttendanceContext {

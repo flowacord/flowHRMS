@@ -9,11 +9,13 @@ import { dateKey, offDayOn, personWeeklyOff } from "./calendar";
 import { loadWorkCalendar } from "./work-calendar";
 import { BUILT_IN_SHIFT } from "./shifts";
 import { settleAutoCheckOuts } from "./auto-checkout";
+import { readWorkPolicy, todayOvertime } from "@/lib/overtime/policy";
 import {
   candidateBranches,
   effectiveRadiusM,
   workDateInTimezone,
   type AttendanceContext,
+  type AttendanceSnapshot,
   type BranchPolicy,
 } from "./policy";
 
@@ -161,6 +163,46 @@ export async function loadAttendanceContext(
     include: { punches: { orderBy: { sequence: "asc" } } },
   });
 
+  // Today's overtime and working hours (spec 2026-12-05-overtime §6.12),
+  // from the same rules the check-in tap uses (lib/overtime/policy.ts).
+  const overtimeRequest = record
+    ? await db.overtimeRequest.findFirst({
+        where: { tenantId: session.tenant.id, recordId: record.id },
+        select: {
+          id: true,
+          status: true,
+          fromAt: true,
+          toAt: true,
+          insideMinutes: true,
+          approvedMinutes: true,
+        },
+      })
+    : null;
+  const punches = (record?.punches ?? []).map((p) => ({
+    checkInAt: p.checkInAt,
+    checkOutAt: p.checkOutAt,
+    kind: p.kind,
+  }));
+  const overtime = todayOvertime({
+    policy: readWorkPolicy(policy),
+    roleKey: session.membership.roleKey,
+    record: record
+      ? {
+          checkInAt: record.checkInAt,
+          checkOutAt: record.checkOutAt,
+          policySnapshot: record.policySnapshot,
+          punches,
+        }
+      : null,
+    request: overtimeRequest,
+    // The shift recorded with the check-in where kept, as the automatic
+    // check-out reads it (auto-checkout.ts), so the two agree on the end.
+    shift:
+      (record?.policySnapshot as AttendanceSnapshot | null | undefined)?.shift ?? resolvedShift,
+    timezone: session.tenant.timezone,
+    now,
+  });
+
   return {
     timezone: session.tenant.timezone,
     homeBranch,
@@ -193,11 +235,8 @@ export async function loadAttendanceContext(
           checkInOutcome: record.checkInOutcome,
           checkInDistanceM: record.checkInDistanceM,
           offlineCaptured: record.offlineCaptured,
-          punches: record.punches.map((p) => ({
-            checkInAt: p.checkInAt,
-            checkOutAt: p.checkOutAt,
-            kind: p.kind,
-          })),
+          punches,
+          overtime,
         }
       : null,
   };

@@ -5,9 +5,17 @@ import { evaluateAccess } from "@/lib/authz/flags";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
-import { effectiveRadiusM, isAutoCheckedOut, workDateInTimezone, workedMinutes, workLocationLabel } from "@/lib/attendance/policy";
+import {
+  effectiveRadiusM,
+  isAutoCheckedOut,
+  workDateInTimezone,
+  workedMinutes,
+  workLocationLabel,
+  type AttendanceSnapshot,
+} from "@/lib/attendance/policy";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
+import { loadTodayOvertime } from "@/lib/overtime/punch";
 
 export const dynamic = "force-dynamic";
 
@@ -191,6 +199,33 @@ export async function GET(req: NextRequest) {
         accuracyM: p.checkInAccuracyM,
         durationMinutes: duration,
       };
+    });
+
+    // Today's overtime and working hours (spec 2026-12-05-overtime §6.12),
+    // the same state the web's check-in card shows. The shift recorded
+    // with the check-in where kept, as the automatic check-out reads it.
+    const overtime = await loadTodayOvertime({
+      tenantId,
+      roleKey: session.membership.roleKey,
+      timezone: tz,
+      record: record
+        ? {
+            id: record.id,
+            checkInAt: record.checkInAt,
+            checkOutAt: record.checkOutAt,
+            policySnapshot: record.policySnapshot,
+            punches: record.punches.map((p) => ({
+              checkInAt: p.checkInAt,
+              checkOutAt: p.checkOutAt,
+              kind: p.kind,
+            })),
+          }
+        : null,
+      shift: (record?.policySnapshot as AttendanceSnapshot | null | undefined)?.shift ?? {
+        startMinutes: shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes,
+        endMinutes: shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes,
+      },
+      now: new Date(),
     });
 
     // Query last 7 days of attendance history for caller
@@ -405,6 +440,8 @@ export async function GET(req: NextRequest) {
           graceMinutes: shift?.graceMinutes ?? 15,
         },
         history,
+        /** Overtime state, working-hours mode, personal end and day status. */
+        overtime,
         isAdmin,
         teamMetrics: isAdmin ? teamMetrics : undefined,
         teamRoster: isAdmin ? teamRoster : undefined,

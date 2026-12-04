@@ -12,10 +12,17 @@ import {
   MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
   cutoffAfter,
   distanceMetres,
+  formatClockTime,
   formatDuration,
+  isAutoCheckedOut,
   nextAutoCheckOutPolicy,
+  personalEnd,
+  shiftLengthMinutes,
+  workedMinutes,
   type DayCountedBy,
   type LocationOutcome,
+  type TodayOvertime,
+  type WorkedPunch,
 } from "@/lib/attendance/policy";
 
 export {
@@ -278,6 +285,163 @@ export function overtimeIntent(input: {
     };
   }
   return { kind: "start", from: window.from, until: window.until };
+}
+
+/** The parts of a day's attendance record the overtime decision reads. */
+export interface OvertimeDayRecord {
+  /** The day's first check-in. */
+  checkInAt: Date | null;
+  checkOutAt: Date | null;
+  policySnapshot?: unknown;
+}
+
+/**
+ * The one decision a check-in tap takes about overtime, on the web
+ * (checkInAction) and the phone (POST /api/v1/attendance/punch) alike, so
+ * the two cannot disagree. The day must have been closed by the automatic
+ * check-out; the window runs from that check-out to the day's cut-off.
+ */
+export function resolveOvertimeAtCheckIn(input: {
+  policy: WorkPolicy;
+  roleKey: string;
+  /** Today's record, as it stands before this tap; null on a first check-in. */
+  record: OvertimeDayRecord | null;
+  hasOvertime: boolean;
+  outcome: LocationOutcome;
+  now: Date;
+  timezone: string;
+}): { intent: OvertimeIntent; window: { from: Date; until: Date } | null } {
+  const { policy, record, timezone } = input;
+  const dayClosedByAuto =
+    record != null && record.checkInAt != null && isAutoCheckedOut(record);
+  const window =
+    dayClosedByAuto && record.checkInAt && record.checkOutAt
+      ? overtimeWindow({
+          autoCheckOutAt: record.checkOutAt,
+          checkInAt: record.checkInAt,
+          policy,
+          timezone,
+        })
+      : null;
+  const intent = overtimeIntent({
+    policy,
+    roleKey: input.roleKey,
+    dayClosedByAuto,
+    window,
+    hasOvertime: input.hasOvertime,
+    now: input.now,
+    outcome: input.outcome,
+  });
+  return { intent, window };
+}
+
+/** A day's overtime request, as todayOvertime reads it. */
+export interface OvertimeRequestState {
+  id: string;
+  status: "PENDING" | "APPROVED" | "REJECTED";
+  fromAt: Date;
+  toAt: Date | null;
+  insideMinutes: number | null;
+  approvedMinutes: number | null;
+}
+
+/**
+ * Today's overtime for the check-in card and the phone. `canStart` asks
+ * the check-in decision as if the person were inside the work area now:
+ * the location is only known at the tap, which may still be refused.
+ */
+export function todayOvertime(input: {
+  policy: WorkPolicy;
+  roleKey: string;
+  record: (OvertimeDayRecord & { punches: readonly WorkedPunch[] }) | null;
+  request: OvertimeRequestState | null;
+  shift: { startMinutes: number; endMinutes: number };
+  timezone: string;
+  now: Date;
+}): TodayOvertime {
+  const { policy, record, request, shift, timezone, now } = input;
+  const resolved = resolveOvertimeAtCheckIn({
+    policy,
+    roleKey: input.roleKey,
+    record,
+    hasOvertime: request != null,
+    outcome: "INSIDE",
+    now,
+    timezone,
+  });
+
+  // Once started, the window is the request's: the day is open again, so
+  // the automatic check-out is no longer on the record.
+  let window = resolved.window;
+  if (request && record?.checkInAt) {
+    const until = cutoffAfter({
+      after: record.checkInAt,
+      checkInAt: record.checkInAt,
+      lastCheckOutMinutes: policy.lastCheckOutMinutes,
+      timezone,
+    });
+    window = until ? { from: request.fromAt, until } : null;
+  }
+
+  const punches = record?.punches ?? [];
+  const checkInAt = record?.checkInAt ?? null;
+  return {
+    enabled: policy.overtimeEnabled,
+    canStart: resolved.intent.kind === "start",
+    running: punches.some((p) => p.kind === "OVERTIME" && !p.checkOutAt),
+    window: window ? { from: window.from.toISOString(), until: window.until.toISOString() } : null,
+    request: request
+      ? {
+          id: request.id,
+          status: request.status,
+          fromAt: request.fromAt.toISOString(),
+          toAt: request.toAt?.toISOString() ?? null,
+          insideMinutes: request.insideMinutes,
+          approvedMinutes: request.approvedMinutes,
+        }
+      : null,
+    dayCountedBy: policy.dayCountedBy,
+    personalEndAt: checkInAt
+      ? personalEnd({ checkInAt, shift, timezone, dayCountedBy: policy.dayCountedBy }).toISOString()
+      : null,
+    dayStatus: checkInAt
+      ? dayStatus({
+          dayCountedBy: policy.dayCountedBy,
+          regularWorkedMinutes: workedMinutes(punches, now),
+          shiftLength: shiftLengthMinutes(shift),
+        })
+      : null,
+  };
+}
+
+/** What the person is told when overtime starts (web and phone). */
+export function overtimeStartedText(at: Date, timezone: string): { message: string; detail: string } {
+  return {
+    message: `Overtime started at ${formatClockTime(at, timezone)}`,
+    detail: "Your manager has been told. Check out when you finish.",
+  };
+}
+
+/**
+ * What the person is told when they check out of overtime. Null `finished`
+ * means the minutes could not be worked out just now; the visit itself is
+ * closed, so it is still a check-out.
+ */
+export function overtimeEndedText(
+  at: Date,
+  timezone: string,
+  finished: { status: "PENDING" | "APPROVED" | "REJECTED"; insideMinutes: number | null } | null,
+): { message: string; detail: string } {
+  const message = `Overtime ended at ${formatClockTime(at, timezone)}`;
+  if (!finished) return { message, detail: "Your overtime is recorded." };
+  const inside = `${formatDuration(finished.insideMinutes ?? 0)} recorded inside the work area.`;
+  const detail =
+    finished.status === "APPROVED"
+      ? `${inside} Approved.`
+      : finished.status === "PENDING"
+        ? `${inside} Waiting for approval.`
+        : inside;
+  return { message, detail };
 }
 
 /* ------------------------------------------------------------------------

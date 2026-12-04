@@ -14,6 +14,7 @@ import {
   checkInButtonLabel,
   checkInIntent,
   computeCheckInState,
+  formatClockTime,
   formatDuration,
   formatShiftTime,
   hasUnrecordedCheckOut,
@@ -66,6 +67,16 @@ type GeoState =
 
 const CHECK_OUT_REMINDER =
   "You've checked in today. Don't forget to check out at the end of the day.";
+
+/** The day is closed locally after a check-out; any overtime has ended. */
+function markCheckedOut(prev: AttendanceContext["today"]): AttendanceContext["today"] {
+  if (!prev) return prev;
+  return {
+    ...prev,
+    checkOutAt: new Date(),
+    overtime: prev.overtime ? { ...prev.overtime, running: false } : prev.overtime,
+  };
+}
 
 export function AttendanceActionCard({ context, fieldOut }: Props) {
   const { show } = useToast();
@@ -169,11 +180,23 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
     checkedOut,
     multiplePunchAllowed: context.multiplePunchAllowed,
   });
+
+  // Overtime (spec 2026-12-05-overtime §6.12). After the company's
+  // automatic check-out, a check-in from inside the work area starts
+  // overtime — the server decides at the tap, with the same rules.
+  const overtime = today?.overtime;
+  const overtimeFrom = overtime?.window?.from ?? null;
+  const overtimeCanStart = checkedOut && Boolean(overtime?.canStart) && overtimeFrom != null;
+  const overtimeRunning = checkedIn && !checkedOut && Boolean(overtime?.running);
+  const overtimeSince = overtime?.request?.fromAt ?? overtimeFrom;
+  const clock = (iso: string) => formatClockTime(new Date(iso), context.timezone);
+
   // The consequence belongs to a check-in that can actually happen —
   // which now includes returning after a check-out, so the reason box
   // appears for a second visit that starts outside the permitted area.
+  // Overtime takes no reason: it starts only inside the work area.
   const consequence =
-    state && (intent === "open-day" || intent === "new-punch")
+    state && !overtimeCanStart && (intent === "open-day" || intent === "new-punch")
       ? state.consequence
       : null;
 
@@ -194,6 +217,20 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
       reasonRef.current?.focus();
       return;
     }
+    const startingOvertime = overtimeCanStart;
+    // The day re-opens as overtime: the earlier visits stay as they were.
+    const markOvertimeStarted = () =>
+      setToday((prev) =>
+        prev
+          ? {
+              ...prev,
+              checkOutAt: null,
+              overtime: prev.overtime
+                ? { ...prev.overtime, canStart: false, running: true }
+                : prev.overtime,
+            }
+          : prev,
+      );
     startTransition(async () => {
       // Offline: keep it on the device with the time it happened, and
       // confirm locally. The consequence the person just accepted is the
@@ -224,6 +261,10 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
           detail:
             "Your check-in is saved on this phone and will be sent when you're back online. Nothing is lost.",
         });
+        if (startingOvertime) {
+          markOvertimeStarted();
+          return;
+        }
         setToday((prev) => ({
           recordId: prev?.recordId ?? null,
           checkInAt: new Date(),
@@ -245,6 +286,10 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
       });
       if (result.ok) {
         setConfirmation({ message: result.message, detail: result.detail });
+        if (startingOvertime) {
+          markOvertimeStarted();
+          return;
+        }
         setToday((prev) => ({
           recordId: prev?.recordId ?? null,
           checkInAt: new Date(),
@@ -286,16 +331,14 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
           detail:
             "Saved on this phone and will be sent when you're back online. Nothing is lost.",
         });
-        setToday((prev) => (prev ? { ...prev, checkOutAt: new Date() } : prev));
+        setToday(markCheckedOut);
         return;
       }
 
       const result = await checkOutAction({ coords });
       if (result.ok) {
         setConfirmation({ message: result.message, detail: result.detail });
-        setToday((prev) =>
-          prev ? { ...prev, checkOutAt: new Date() } : prev,
-        );
+        setToday(markCheckedOut);
       } else {
         show({ variant: "error", message: result.error });
       }
@@ -349,12 +392,20 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
         )}
         {checkedIn && !checkedOut && (
           <div className="mt-4 border-t border-warm-border pt-4">
-            <p className="text-secondary text-warm-text">
-              Working now · {formatDuration(elapsedMinutes)}
-            </p>
-            <p className="mt-1 text-secondary text-warm-text">
-              {CHECK_OUT_REMINDER}
-            </p>
+            {overtimeRunning && overtimeSince ? (
+              <p className="text-secondary text-warm-text">
+                Overtime since {clock(overtimeSince)}
+              </p>
+            ) : (
+              <>
+                <p className="text-secondary text-warm-text">
+                  Working now · {formatDuration(elapsedMinutes)}
+                </p>
+                <p className="mt-1 text-secondary text-warm-text">
+                  {CHECK_OUT_REMINDER}
+                </p>
+              </>
+            )}
             {fieldOut && (
               <p className="mt-1 text-secondary font-semibold text-warm-text">{fieldOut}</p>
             )}
@@ -365,7 +416,7 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
               onClick={handleCheckOut}
               leadingIcon={<LogOut aria-hidden="true" className="size-5" />}
             >
-              Check Out
+              {overtimeRunning ? "Check out" : "Check Out"}
             </Button>
           </div>
         )}
@@ -509,7 +560,9 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
                 and it costs the person their hours. Say it while the
                 button is right there. */}
             <p className="text-secondary text-text-secondary">
-              {CHECK_OUT_REMINDER}
+              {overtimeRunning && overtimeSince
+                ? `Overtime since ${clock(overtimeSince)}`
+                : CHECK_OUT_REMINDER}
             </p>
             {fieldOut && (
               <p className="text-secondary font-semibold text-text-primary">{fieldOut}</p>
@@ -520,7 +573,7 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
               onClick={handleCheckOut}
               leadingIcon={<LogOut aria-hidden="true" className="size-5" />}
             >
-              Check Out
+              {overtimeRunning ? "Check out" : "Check Out"}
             </Button>
           </div>
         ) : (
@@ -533,16 +586,37 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
                   who genuinely worked again to conclude the app is broken.
                   edge-cases.md: blocked "with an explanation, not a silent
                   no-op". */}
-              {!context.multiplePunchAllowed && (
+              {overtimeCanStart && overtimeFrom ? (
                 <p className="mt-1 text-caption text-text-secondary">
-                  Your company records one check-in per day. Ask your manager
-                  if you worked again today.
+                  Overtime counts from {clock(overtimeFrom)} while you&apos;re at work.
                 </p>
+              ) : (
+                !context.multiplePunchAllowed && (
+                  <p className="mt-1 text-caption text-text-secondary">
+                    Your company records one check-in per day. Ask your manager
+                    if you worked again today.
+                  </p>
+                )
               )}
             </div>
+            {/* After the automatic check-out: overtime, allowed even where a
+                second visit isn't. The location must be known first. */}
+            {overtimeCanStart &&
+              (location ? (
+                <Button
+                  size="xl"
+                  loading={pending}
+                  onClick={handleCheckIn}
+                  leadingIcon={<LogIn aria-hidden="true" className="size-5" />}
+                >
+                  Start overtime
+                </Button>
+              ) : (
+                <Skeleton className="h-14 w-full rounded-button-mobile-primary" />
+              ))}
             {/* Lunch, a delivery, a second shift — the day re-opens and the
                 earlier hours are kept. */}
-            {context.multiplePunchAllowed && location && (
+            {!overtimeCanStart && context.multiplePunchAllowed && location && (
               <Button
                 size="xl"
                 loading={pending}
