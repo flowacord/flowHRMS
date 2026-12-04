@@ -23,7 +23,7 @@ admin area), and their **employees** (a phone-first area). Formerly "Sudarshan T
  Employee phone / admin desktop (browser, installable PWA)
         │ HTTPS
         ▼
- hrms.flowacord.com — Hostinger Web App, Node 22, Next.js 16 standalone server
+ hrms.flowacord.com — AWS EC2 (ap-south-1, nginx) since 03/04-12-2026, Node 22, Next.js 16 standalone server
    proxy.ts (is anyone signed in?) → route group layouts → requireSession / checkAccess
    → Server Actions in apps/web/src/lib/**/actions.ts → Prisma (lib/db.ts) → audit_events
         │                │                 │                  │
@@ -34,7 +34,7 @@ admin area), and their **employees** (a phone-first area). Formerly "Sudarshan T
  buckets)
  Expo app (apps/mobile) ──► /api/v1/* — LIVE since 12-10; since 26-10 resolveApiAuth applies the web's rules (§5, §6.1)
  Expo app + web ──uploads──► Cloudinary (photos, task proof, documents) — private since 26-10, server-signed short-lived links (§5)
- GitHub ankitkedia24/FLOWHRMS main ──push──► Hostinger auto-build (~5–6 min) ──► live
+ GitHub flowacord/flowHRMS main ──manual "FLOWHRMS Production Deployment" workflow (~5–6 min)──► AWS EC2 ──► live
  Office PC ──npm run backup──► G:\My Drive\FlowHRMS-Backups (encrypted; not started yet)
 ```
 
@@ -45,10 +45,10 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 **Process**
 1. Pull, resolve, then push. Owner, 29-09-2026: *"Always pull from repo, check for conflicts, resolve everything then only push."* Reason: Rishabh pushes to the same repo, and a push was rejected on 29-09.
 2. Work on a branch; main stays untouched. Owner: *"do the development work on a different branch always so that main is not disturbed."* Name branches `<area>/<short-name>`, e.g. `platform/support-login`.
-3. **Nothing reaches main without the owner's explicit OK for that piece of work** (owner, 09-10-2026). Merging to main deploys to the live site. Owner, 14-10-2026: *"Do not make any code changes without asking me."* Ask before every code or repo change, however small; reading is always fine. Every push names its remote explicitly (`git push ankit …`, `git push origin …`) and happens only after the owner's OK.
+3. **Nothing reaches main without the owner's explicit OK for that piece of work** (owner, 09-10-2026). Main is what gets deployed (since 04-12-2026 by the manual AWS workflow, §3). Owner, 14-10-2026: *"Do not make any code changes without asking me."* Ask before every code or repo change, however small; reading is always fine. Every push names its remote explicitly (`git push flowacord …`) and happens only after the owner's OK.
 4. Plan before any new feature. Owner: *"if you develop any new feature then ask me before developing, start with you whole fix plan first."* Every phase starts only when the owner says so (`docs/md/IMPLEMENTATION_PHASES.md`).
-5. Keep both mains identical: push main to `ankit` AND `origin`. Never force-push main, never rebase shared history.
-6. After every change, commit or repo sync, report: the local path, the branch and commit id, and GitHub links for both repos (say which repo did NOT get it). Owner, 07-10-2026: *"always give me the link of the repo where you update, local and GitHub both."* Owner, 14-10-2026 ("very important"): keep this handbook updated with each session's chats and important updates, so a session on any other computer understands the whole project and its edge cases from this file alone.
+5. Since 04-12-2026 the one repo is **flowacord/flowHRMS** (remote `flowacord`); push main there. Owner: *"from now on all the code deployed here"*. `ankit` and `origin` are no longer pushed. Never force-push main, never rebase shared history.
+6. After every change, commit or repo sync, report: the local path, the branch and commit id, and the GitHub links (flowacord/flowHRMS since 04-12-2026). Owner, 07-10-2026: *"always give me the link of the repo where you update, local and GitHub both."* Owner, 14-10-2026 ("very important"): keep this handbook updated with each session's chats and important updates, so a session on any other computer understands the whole project and its edge cases from this file alone.
 7. Keep Rishabh's monorepo layout (`apps/web`, `apps/mobile`, `packages/*`). Don't merge or rewrite his branches without asking.
 8. Docs before code (`docs/md/PRODUCT-CONSTITUTION.md` §8). Record material decisions in `DECISIONS.md`, which is append-only.
 
@@ -58,7 +58,7 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 11. Test and demo **only** in `demo-co` ("Demo Trading Co. (placeholder)") and `sunrise-traders-sample` ("Sunrise Traders (sample)"). Every other company is a real customer. As of 30-09-2026: GROUP G, FX & Float, Amit Book Depot (×2), Kamal sattu. The owner said there is more to protect; list still to come (§5).
 12. Never sign in, type a password, accept Terms/consent, or confirm a legal attestation on the owner's behalf. Ask the owner to do it.
 13. Brand: *"DO NOT alter or overwrite the original brand asset folder"* (`C:\Users\ankit\OneDrive\Desktop\Flowacord Brandassets\Flowacord`) and *"Do NOT redesign, recreate, approximate, or invent the Flowacord logo or brand identity."*
-14. *"no do not add as collaborator"*: don't add GitHub collaborators or change repo access.
+14. *"no do not add as collaborator"*: don't add GitHub collaborators or change repo access. Exception the owner asked for on 04-12-2026: FLOWACORD1 invited (write) to flowacord/flowHRMS and accepted, so this PC can push.
 15. Suspending a company or ending a trial always needs the code emailed to info@flowacord.com. Owner: *"not even me"* (D-PL-01).
 16. Flowacord support changes are always recorded as "Flowacord support", never as a company's own person. A real company opens for support only after its owner accepts the v3 Terms (D-PL-03).
 17. Legal text: any wording change is a new `version`, reviewed by the lawyer, published with the bridge (§7).
@@ -83,19 +83,19 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 
 | Repo | Local path | GitHub | Role |
 |---|---|---|---|
-| **FlowHRMS** (main) | Ankit's PC: `C:\Users\ankit\OneDrive\Desktop\FlowHRMS` · Office PC: `C:\dev\FlowHRMS` | https://github.com/ankitkedia24/FLOWHRMS (remote `ankit`) and https://github.com/FLOWACORD1/FLOWHRMS (remote `origin`) | Everything: web, mobile, database schema, docs |
+| **FlowHRMS** (main) | Ankit's PC: `C:\Users\ankit\OneDrive\Desktop\FlowHRMS` · Office PC: `C:\dev\FlowHRMS` | **https://github.com/flowacord/flowHRMS** (remote `flowacord`, since 04-12-2026; public). Old: ankitkedia24/FLOWHRMS (`ankit`), FLOWACORD1/FLOWHRMS (`origin`), no longer pushed | Everything: web, mobile, database schema, docs |
 | SudarshanTaskForce (archive) | `C:\Users\ankit\OneDrive\Desktop\SudarshanTaskForce` | https://github.com/INETIAFLOW/STF, https://github.com/ankitkedia24/SudarshanTaskForce | Pre-rebrand STF, frozen at `5eb82c1`. Never work here. |
 
-- **Push rules:** push to `ankit` and `origin` only. `hostinger` and `inetiaflow` in FlowHRMS are archive remotes; never push to them. Tags `pre-flowhrms-rebrand` (`5eb82c1`) and `pre-flowhrms-rebrand-deploy` are safety points.
-- **Hostinger deploys from `ankit` main** (ankitkedia24/FLOWHRMS). The FLOWACORD1 repo is a mirror.
+- **Push rules (04-12-2026):** push to `flowacord` only. The repo belongs to the GitHub user `flowacord` (no "1"); this PC pushes as collaborator FLOWACORD1 (remote URL `https://FLOWACORD1@github.com/flowacord/flowHRMS.git`). Local main tracks `flowacord/main`. Repo-local commit identity on the office PC: `flowacord` / flowacord1@gmail.com (owner, 04-12-2026). `ankit` and `origin` are old copies; don't push there. `hostinger` and `inetiaflow` in FlowHRMS are archive remotes; never push to them. Tags `pre-flowhrms-rebrand` (`5eb82c1`) and `pre-flowhrms-rebrand-deploy` are safety points.
+- **AWS serves the live site** (Rishabh's EC2 server, set up early Dec 2026). hrms.flowacord.com no longer points at Hostinger: Hostinger still auto-builds `ankit` main and says "Completed", but nobody sees that copy (hPanel: "Domain isn't pointing to your site").
 - **Live URLs:** https://hrms.flowacord.com · health `/api/health` (`{"status":"ok"}`) · operator area `/platform` · health/backups/crash log `/platform/system` · notices `/platform/notices` · Razorpay webhook `/api/razorpay/webhook`.
 
-**How a deploy happens**
-1. Owner OKs the merge → merge the branch into main (`--no-ff`) → push main to `ankit` and `origin`.
+**How a deploy happens** (since 04-12-2026)
+1. Owner OKs the merge → merge the branch into main (`--no-ff`) → `git push flowacord main`. A push does NOT deploy.
 2. If the change has a migration or new notice text, apply them first (§6.7).
-3. Hostinger (root `./`, output `.next`, Node 22) runs `npm install` (postinstall: `prisma generate`), then `npm run build` = `prisma generate` + `next build --webpack` in `apps/web` + `scripts/mirror-web-build.mjs`. It runs `.next/standalone/server.js`, never `npm start`.
-4. Check it finished: the build id in `curl -s https://hrms.flowacord.com/sign-in` (the `"b":"<id>"` value) changes, `/api/health` says ok, and the behaviour you changed works on the live site. Use plain URLs, not cache-busters.
-5. Failed? Read the last lines of the build log in hPanel (Websites → hrms.flowacord.com → Deployments). Only the owner can sign in there. A "Redeploy" commit or the hPanel **Redeploy** button retriggers a build.
+3. Run the workflow: github.com/flowacord/flowHRMS → Actions → **FLOWHRMS Production Deployment** → Run workflow → branch `main`, confirmation `confirm` (only with the owner's OK). It assumes an AWS role by OIDC and sends the SSM document `FLOWHRMS-Deploy` to the EC2 server with the commit id; `scripts/deploy-production.cjs` / `build-production.cjs` build a release (`npm run build`, standalone) and `start-production.cjs` runs it. Runs take ~5–6 min.
+4. Check it finished: the run is green AND the behaviour you changed shows on the live site (curl a page and look for the changed text; `/api/health` says ok). Don't trust Hostinger's status any more.
+5. Failed? Open the run's log in Actions. The server itself is Rishabh's; ask him for server-side logs.
 
 **Database** — Supabase project **FLOWACORD**, ref `qmhvwnepdxrfreivevle` (verified from the `.env.local` host), ap-south-1, PostgreSQL 17.6, **PRODUCTION**.
 - The app connects via the transaction pooler `aws-0-ap-south-1.pooler.supabase.com:6543` (`DATABASE_URL`). The CLI and scripts use the session pooler `:5432` (`DIRECT_URL`). Never use the direct host; Hostinger is IPv4-only.
@@ -110,7 +110,8 @@ The owner is Ankit (GitHub `ankitkedia24`). Rishabh (`RishabhPandeyRP`) develops
 | Ankit's Windows 11 PC | Owner's machine, Claude Code sessions, backups | Repo is in OneDrive. Node 22.22.3, npm 10.9.8, Git 2.51. PostgreSQL 17 installed (used by backup rehearsal). Docker installed but not running. `gh` CLI not installed. Google Drive at `G:\My Drive`. ~12 GB disk free. Timezone IST. |
 | Office PC (Windows 11 Home) | Second owner machine, Claude Code desktop sessions from 14-10-2026 | Repo at `C:\dev\FlowHRMS` (not OneDrive). Node 24.16 (Hostinger uses 22), npm 11.13, Git 2.54, Git Credential Manager. `.env.local` sits in the repo ROOT, not `apps/web` (§7). Private notes, incl. the exported chat history, in `C:\dev\notes\` (never in the repo). |
 | Rishabh's computer | Mobile app development | Details unknown (unverified). He should add his own §11 section. |
-| Hostinger build server | Builds and serves production | Linux, Node 22, fresh clone each build. Downloads Google Fonts at build time (§7). |
+| AWS EC2 server (ap-south-1) | Serves production since early Dec 2026 (Rishabh set it up) | Ubuntu, nginx in front, Node 22. Releases under the SSM user's `flowhrms-releases/current`. Deployed only by the GitHub workflow (§3). Settings (env vars) live on the server; checklist of names in §7 (04-12-2026). |
+| Hostinger build server | Old production host; still builds `ankit` main but the domain no longer points at it | Linux, Node 22, fresh clone each build. Its cron server may still call the scheduled jobs (§7, 06-11-2026). |
 
 **Key IDs**
 - Tenants: `demo-co` (placeholder test company); `sunrise-traders-sample`, id `14cb54d0-1e6f-40cd-b6aa-e6bc7ff056f7` (test company); `group-g`, id `adc8ab92-c152-4d7a-bb7d-65360946e94d` (real customer).
@@ -298,6 +299,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 12-10-2026: Work reached `ankit` main by a direct push (fast-forward), skipping review, and went live within minutes. A push to `ankit` main IS a deploy. GitHub branch protection on `main` would stop this; it's the owner's call (rule 14: don't change repo access without asking).
 - 14-10-2026: The `/api/v1/*` routes don't go through `requireSession`. Any new route must check the caller itself. Being listed in `PUBLIC_PATHS` means NO check at all, not "checked later".
 - 04-12-2026: The employee notice's route box is forced to required in code (`lib/consent/asked.ts`), not in the published notice. Any new employee notice version MUST keep a `work_route` purpose, or every employee becomes permanently "outdated" (locked out).
+- 04-12-2026: hrms.flowacord.com moved to AWS without the handbook knowing: `466effc` built "Completed" on Hostinger yet the live pages kept the old text for an hour. Public DNS showed an AWS address and an nginx server. Always confirm a release by the live content, never by a build status.
+- 04-12-2026: The project moved to github.com/flowacord/flowHRMS. Its copy had stopped at `84e76fc` (29-11) plus Rishabh's AWS deploy scripts; `892aa77` merged the 37 newer commits in. The repo is PUBLIC (privacy decision open). FLOWACORD1 could not push (403) until invited as collaborator; ankitkedia24 has no access.
+- 04-12-2026: Settings the AWS server needs (names only, never values): DATABASE_URL, DIRECT_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY), NEXT_PUBLIC_SITE_URL, SMTP_HOST/PORT/USER/PASSWORD/FROM, CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET, NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME/API_KEY, NEXT_PUBLIC_GOOGLE_MAPS_API_KEY, GOOGLE_MAPS_SERVER_KEY, RAZORPAY_KEY_ID/KEY_SECRET/WEBHOOK_SECRET, MSG91_AUTH_KEY, MSG91_OTP_TEMPLATE_ID, UPSTASH_REDIS_REST_URL/TOKEN, EXPO_ACCESS_TOKEN, CRON_SECRET, PUSH_CRON_SECRET. Must NOT be set live: FLOWHRMS_DEV_FAKE_SESSION, FLOWHRMS_TEST_ALLOW_COMPANY_CREATE, ORPHAN_CLEANUP_DELETE. NEXT_PUBLIC_* are baked in at build time. The scheduled jobs (/api/cron/account-purge, /api/cron/orphan-files, /api/push/send) must be called by something now that Hostinger no longer serves the site; confirm with Rishabh.
+- 04-12-2026: Next.js 16.4.3 stops `next build` once with a "known security vulnerability" notice when it detects a coding agent (lib/upgrade/nudge.js); servers and CI are not affected. `npm audit` lists 7 moderate Next.js advisories fixed in 16.5.0 (upgrade not done; owner's call).
 - 14-10-2026: `git fetch origin` (private FLOWACORD1) fails with "Repository not found" until Git Credential Manager has signed in. Claude Code's shell can't show the sign-in prompt ("terminal prompts disabled"), so the owner runs the first `git fetch origin` in a normal terminal once.
 - 14-10-2026: Office PC keeps `.env.local` in the repo root. `prisma.config.ts` also reads the root file. The web app and the `apps/web` scripts read `apps/web/.env.local`, so they probably won't see it there (unverified; check before running the dev server or scripts).
 - 14-10-2026: For a read-only live-DB check, keep the script OUTSIDE the repo (session scratchpad), load `pg`/`dotenv` from the repo with `createRequire`, wrap it in `BEGIN TRANSACTION READ ONLY` … `ROLLBACK`, and print no connection details.
@@ -359,22 +364,24 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 ## 9. How to work on this project (every session)
 
-1. `cd C:\Users\ankit\OneDrive\Desktop\FlowHRMS` (office PC: `C:\dev\FlowHRMS`), then `git fetch ankit` and `git fetch origin`. If either main moved, merge it into local main first.
+1. `cd C:\Users\ankit\OneDrive\Desktop\FlowHRMS` (office PC: `C:\dev\FlowHRMS`), then `git fetch flowacord`. If its main moved, merge it into local main first.
 2. Read this file. Say which repo and branch you are working in.
 3. New feature? Show the plan and wait for the owner's go-ahead (rule 4).
 4. `git switch -c <area>/<name>` from the updated main.
 5. Change the code. Typecheck, unit tests, the integration tests you touched, lint, and root `npm run build`.
 6. Verify for real: the preview (only demo-co or the sample company) or the database read-only. Clean up any test rows.
 7. Commit, with the handbook updated in the same commit (§10 line, plus §5/§7/§11 if they changed). There is no separate CHANGELOG file; §10 is it.
-8. Fetch again, merge main into your branch, re-test, and push the branch to `ankit` and `origin`.
-9. Merge to main **only with the owner's OK**, then push main to both remotes and watch the deploy (§3).
-10. Report to the owner: the local path, the branch, the commit id, GitHub links for both repos, what you tested, and what is pending.
+8. Fetch again, merge main into your branch, re-test, and push the branch to `flowacord`.
+9. Merge to main **only with the owner's OK**, then push main to `flowacord`, run the deploy workflow with the owner's OK, and check the live site (§3).
+10. Report to the owner: the local path, the branch, the commit id, GitHub links (flowacord/flowHRMS), what you tested, and what is pending.
 
 ## 10. Change log
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 04-12-2026 · FlowHRMS · (this) · Handbook only: record automatic route tracking (Office PC)
+- 04-12-2026 · FlowHRMS · (this) · Handbook only: the project moved to flowacord/flowHRMS and the live site to AWS; new deploy steps (Office PC)
+- 04-12-2026 · FlowHRMS · 892aa77 · Merge flowacord/main (Rishabh's AWS deploy scripts + manual GitHub workflow) into main; pushed to github.com/flowacord/flowHRMS, now the only repo. Deployed by workflow run #5 (green, 5m 57s); live pages showed the route-tracking text change at 12:22 IST (Office PC)
+- 04-12-2026 · FlowHRMS · a72b45f · Handbook only: record automatic route tracking (Office PC)
 - 04-12-2026 · FlowHRMS · 466effc · Merge: route tracking is automatic (`route/automatic-tracking`, 9a77e7d), owner's decision 3–4 Dec 2026 (tracking during office hours only, consent already taken at sign-in, lawful in India). (1) Tracking is on whenever the company has Field visits AND Attendance → Permitted-area check (`geofence`) on (`lib/route/switch.ts` `routeTrackingOn`); everyone except OWNER is tracked (`trackedRole`). The rules' route switch, the "Who's tracked" list (`TrackedPeople.tsx`, `lib/route/actions.ts`) and the app's Who's tracked sheet are gone; PATCH `/api/v1/route/tracked` always 409; `canChooseTracked: false`. (2) Field visits work with no Publish step: `loadFieldVisitsPolicy` returns the default rules as version 0 until the company publishes. (3) The employee notice's `work_route` box is asked as REQUIRED (`lib/consent/asked.ts` `ALWAYS_REQUIRED` / `askedPurposes`) without changing the published notice (its sha256 covers each box's required flag, so a text change would need a new published version). `consentStatus(…, mustHave)` makes someone on the current version without the box `outdated`, so they get the consent screen at the next page load / app open. EMPLOYEE_V5 is built from V4 and keeps `work_route` — if a future version drops that box, `ALWAYS_REQUIRED` would lock every employee out. (4) Route sharing can't be withdrawn on its own (web, app Stop sharing removed; old builds refused). (5) Privacy policy / data-safety page: "optional" and "stop at any time" removed. Read-only impact: 71 staff in 5 companies with tracking on; only 4 people (one company) newly asked to tick the box. 1468 tests pass, web + mobile tsc clean. Pending: OTA publish of the mobile changes (owner's OK; only versionCode 5+ get OTA); Play data safety / background location and App Store privacy answers + reviewer notes still say opt-in (owner updates); docs ROUTE-TRACKING.md, PLAY-DATA-SAFETY.md, IOS-APP-STORE.md still describe opt-in (Office PC)
 - 03-12-2026 · FlowHRMS · f533a75 · Handbook only: record the route-day fixes (Office PC)
 - 03-12-2026 · FlowHRMS · 0bd7844 · Merge: route day reads still desks, step walks and switched-off sharing correctly (`route/still-gaps-and-step-walks`, d9df02e). (1) Up to 30 quiet minutes with the phone saying "still" at the same spot on both sides and no reason given now continue the stop instead of flagging "No route for 12 min — nothing received". (2) Dead reckoning ignores steps far more than the distance between two fixes needs (walking about inside one place) and must end near the second fix by itself; it had drawn "Walked 1.3 km · 3 min" from a morning at a desk. (3) The smoother's backward gain was transposed (F·P for P·F'): harmless for fixes seconds apart, it threw points hundreds of km off across long quiet stretches, which the first fix exposed; fixed, and a smoothed point never moves further than its own error. (4) A gap after the phone stopped because route sharing was switched off (STOPPED `no_consent`) now says "switched off route sharing on their phone", not "hasn't agreed"; signal `detail` is now loaded. Read-only check over every tracked day (3): the reported day went from 1.33 km / 7 flags to 0 m / 1 flag; another day now shows a real 61 m vehicle arrival the old smoother flattened. 1451 tests pass, tsc and lint clean (Office PC)
