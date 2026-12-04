@@ -129,6 +129,13 @@ export interface RouteStatus {
   /** Record now? */
   record: boolean;
   stopReason: 'company_off' | 'not_enrolled' | 'no_consent' | 'checked_out' | null;
+  /**
+   * After the company's automatic check-out, while the day can still get
+   * overtime: keep recording until this time (overtime spec §6.9). The
+   * server answers "stop" when it ends. Null otherwise; absent from older
+   * servers.
+   */
+  watch?: { until: string } | null;
   canViewTeam: boolean;
   retentionDays: number;
 }
@@ -587,7 +594,14 @@ export async function syncRouteTracking(): Promise<RouteState> {
     // Offline: keep doing whatever we were doing; the queue waits.
     return running ? { kind: 'recording', since: null } : { kind: 'off' };
   }
-  if (!status.record) {
+  // After the automatic check-out (no open day) the server may still ask
+  // for the route until a time (`watch`). That only keeps a recording
+  // that is already running going: nothing is started and nothing is
+  // asked for after hours. The server's "stop" ends it as before. The
+  // company switching it off, or consent withdrawn, always stops it.
+  const watchOnly =
+    !status.dayOpen && status.watch != null && (status.record || status.stopReason === 'checked_out');
+  if (!status.record && !watchOnly) {
     if (running) {
       await reportSignal('STOPPED', status.stopReason, 0);
       await flushRoute(true);
@@ -600,6 +614,7 @@ export async function syncRouteTracking(): Promise<RouteState> {
     }
     return { kind: 'off' };
   }
+  if (watchOnly && !running) return { kind: 'off' };
   const perms = await permissionState();
   if (perms !== 'ready') {
     // Notifications refused, or switched to Approximate, mid-day: stop now.
@@ -607,6 +622,8 @@ export async function syncRouteTracking(): Promise<RouteState> {
     if (running && (perms === 'notifications' || perms === 'precise')) await stopRecording();
     await reportSignal(...signalFor(perms));
     await flushRoute(true);
+    // After hours nothing is asked for: the day is already closed.
+    if (watchOnly) return { kind: 'off' };
     return { kind: 'needs', need: perms, status };
   }
   // "Physical activity" is never asked from here: that would be a system

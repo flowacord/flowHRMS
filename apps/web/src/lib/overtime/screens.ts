@@ -67,14 +67,25 @@ export function monthOptions(current: string, selected?: string): Array<{ value:
  * --------------------------------------------------------------------- */
 
 /**
+ * A day's minutes outside the work area during the normal shift, only
+ * when they went over the company's limit (§6.11); null when the limit
+ * is 0 (off), the minutes were not worked out, or they are within it.
+ * The web chip below and the phone's team roster both read this.
+ */
+export function outsideAreaOverLimit(routeSummary: unknown, alertMinutes: number): number | null {
+  const minutes = storedOutsideAreaMinutes(routeSummary);
+  if (minutes == null || alertMinutes <= 0 || minutes <= alertMinutes) return null;
+  return minutes;
+}
+
+/**
  * "Outside area 1:05" for a day whose time outside the work area during
- * the normal shift went over the company's limit (§6.11). Nothing when
- * the limit is 0 (off) or the minutes were not worked out. Admin screens
+ * the normal shift went over the company's limit (§6.11). Admin screens
  * only.
  */
 export function outsideAreaChip(routeSummary: unknown, alertMinutes: number): Status | null {
-  const minutes = storedOutsideAreaMinutes(routeSummary);
-  if (minutes == null || alertMinutes <= 0 || minutes <= alertMinutes) return null;
+  const minutes = outsideAreaOverLimit(routeSummary, alertMinutes);
+  if (minutes == null) return null;
   return { key: "outside-area-time", label: `Outside area ${formatDuration(minutes)}`, tone: "warning" };
 }
 

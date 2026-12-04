@@ -25,6 +25,16 @@ export interface EmployeeData {
   checkOutTime?: string | null;
   lateMinutes?: number;
   initials?: string;
+  /** Today's minutes outside the work area in the shift; sent only when over the company's limit. */
+  outsideAreaMinutes?: number | null;
+  /** Overtime requests waiting for a decision. */
+  overtimePending?: number;
+}
+
+/** 65 -> "1:05". */
+function hoursMinutes(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
 }
 
 interface EmployeeCardProps {
@@ -69,6 +79,10 @@ export function EmployeeCard({
       Linking.openURL(`mailto:${employee.email}`);
     }
   };
+
+  const outsideMinutes =
+    employee.outsideAreaMinutes != null && employee.outsideAreaMinutes > 0 ? employee.outsideAreaMinutes : null;
+  const overtimePending = employee.overtimePending ?? 0;
 
   // Determine badge styling based on real attendance state
   let badgeBg = t.colors.surfaceSunken;
@@ -247,7 +261,7 @@ export function EmployeeCard({
       </View>
 
       {/* Exception & Late Flags */}
-      {(employee.isLate || employee.needsReview) && (
+      {(employee.isLate || employee.needsReview || outsideMinutes != null || overtimePending > 0) && (
         <View style={styles.flagRow}>
           {employee.needsReview && (
             <View style={styles.reviewFlag}>
@@ -258,6 +272,20 @@ export function EmployeeCard({
             <View style={styles.lateFlag}>
               <Text style={styles.lateFlagText}>
                 Late ({employee.lateMinutes}m)
+              </Text>
+            </View>
+          )}
+          {outsideMinutes != null && (
+            <View style={styles.reviewFlag}>
+              <Text style={styles.reviewFlagText}>
+                Outside area {hoursMinutes(outsideMinutes)}
+              </Text>
+            </View>
+          )}
+          {overtimePending > 0 && (
+            <View style={styles.overtimeFlag}>
+              <Text style={styles.overtimeFlagText}>
+                Overtime waiting ({overtimePending})
               </Text>
             </View>
           )}
@@ -492,6 +520,17 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: '#B45309',
+  },
+  overtimeFlag: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  overtimeFlagText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#1D4ED8',
   },
   metaItem: {
     flexDirection: 'row',

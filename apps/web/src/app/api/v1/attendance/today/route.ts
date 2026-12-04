@@ -16,6 +16,8 @@ import {
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 import { loadTodayOvertime } from "@/lib/overtime/punch";
+import { closedDayStatus, outsideAreaOverLimit } from "@/lib/overtime/screens";
+import { loadWorkPolicy } from "@/lib/overtime/service";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +43,13 @@ interface TeamRosterEntry {
   /** The check-out was the company's auto check-out rule, not a tap. */
   autoCheckOut: boolean;
   lateMinutes: number;
+  /**
+   * Today's minutes outside the work area during the normal shift, only
+   * when over the company's limit (overtime spec §6.11); else null.
+   */
+  outsideAreaMinutes: number | null;
+  /** Their overtime requests still waiting for a decision. */
+  overtimePending: number;
 }
 
 // Times are written on the server, which runs on UTC, so each names the
@@ -204,6 +213,12 @@ export async function GET(req: NextRequest) {
     // Today's overtime and working hours (spec 2026-12-05-overtime §6.12),
     // the same state the web's check-in card shows. The shift recorded
     // with the check-in where kept, as the automatic check-out reads it.
+    // The settings are read once: the recent days and the roster use them.
+    const workPolicy = await loadWorkPolicy(tenantId);
+    const fallbackShift = {
+      startMinutes: shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes,
+      endMinutes: shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes,
+    };
     const overtime = await loadTodayOvertime({
       tenantId,
       roleKey: session.membership.roleKey,
@@ -221,11 +236,9 @@ export async function GET(req: NextRequest) {
             })),
           }
         : null,
-      shift: (record?.policySnapshot as AttendanceSnapshot | null | undefined)?.shift ?? {
-        startMinutes: shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes,
-        endMinutes: shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes,
-      },
+      shift: (record?.policySnapshot as AttendanceSnapshot | null | undefined)?.shift ?? fallbackShift,
       now: new Date(),
+      policy: workPolicy,
     });
 
     // Query last 7 days of attendance history for caller
@@ -270,6 +283,13 @@ export async function GET(req: NextRequest) {
         lateMinutes: r.lateMinutes,
         outcome: r.checkInOutcome,
         totalHours: durationHours,
+        // Full or Short once the day is checked out, when days are counted
+        // by hours (overtime spec §6.10); null otherwise.
+        dayStatus: closedDayStatus({
+          dayCountedBy: workPolicy.dayCountedBy,
+          record: r,
+          fallbackShift,
+        }),
         branchName: (r.branch?.name || "")
           .replace(/\(placeholder\)/gi, "")
           .replace(/placeholder/gi, "")
@@ -310,10 +330,23 @@ export async function GET(req: NextRequest) {
           workDate,
           ...(visible ? { membershipId: { in: visible } } : {}),
         },
+        // The time outside the work area is kept with the day's route.
+        include: { routeDay: { select: { summary: true } } },
       });
 
       const recordByMemberId = new Map(
         todayTeamRecords.map((r) => [r.membershipId, r])
+      );
+
+      // Overtime still waiting for a decision, any day, for the people
+      // listed here (overtime spec §6.12).
+      const pendingOvertime = await db.overtimeRequest.groupBy({
+        by: ["membershipId"],
+        where: { tenantId, status: "PENDING", membershipId: { in: allMembers.map((m) => m.id) } },
+        _count: { _all: true },
+      });
+      const pendingByMemberId = new Map(
+        pendingOvertime.map((p) => [p.membershipId, p._count._all])
       );
 
       teamMetrics = {
@@ -394,6 +427,11 @@ export async function GET(req: NextRequest) {
           checkOutTime: clock(memberRecord?.checkOutAt),
           autoCheckOut: memberRecord ? isAutoCheckedOut(memberRecord) : false,
           lateMinutes: memberRecord?.lateMinutes ?? 0,
+          outsideAreaMinutes: outsideAreaOverLimit(
+            memberRecord?.routeDay?.summary,
+            workPolicy.outsideAlertMinutes,
+          ),
+          overtimePending: pendingByMemberId.get(m.id) ?? 0,
         };
       });
     }
