@@ -6,11 +6,19 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { getPolicy, setPolicy } from "@/lib/policies";
+import { MAX_AUTO_CHECK_OUT_DELAY_MINUTES } from "@/lib/attendance/policy";
 import {
-  MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
-  nextAutoCheckOutPolicy,
-  type AutoCheckOutPolicy,
-} from "@/lib/attendance/policy";
+  LAST_CHECK_OUT_MAX_MINUTES,
+  OUTSIDE_ALERT_MAX_MINUTES,
+  OVERTIME_MINIMUM_MAX_MINUTES,
+  OVERTIME_RATE_MAX,
+  OVERTIME_REMINDER_MAX_MINUTES,
+  OVERTIME_REMINDER_MIN_MINUTES,
+  mergeAttendancePolicy,
+  readWorkPolicy,
+  workPolicyRefusal,
+} from "@/lib/overtime/policy";
+import { geofenceIsOn } from "@/lib/overtime/geofence";
 import {
   describeWeekdays,
   isDateKey,
@@ -29,10 +37,14 @@ export type ActionResult =
   | { ok: true; message: string; detail?: string; id?: string }
   | { ok: false; error: string };
 
+/**
+ * Every field is optional: a field left out keeps the stored value, so the
+ * Attendance card and the Overtime card can each save only their own fields.
+ */
 const attendanceSchema = z.object({
-  graceMinutes: z.number().int().min(0).max(120),
-  radiusM: z.number().int().min(50).max(5000),
-  requireReasonOutsideArea: z.boolean(),
+  graceMinutes: z.number().int().min(0).max(120).optional(),
+  radiusM: z.number().int().min(50).max(5000).optional(),
+  requireReasonOutsideArea: z.boolean().optional(),
   /** Left out, the auto check-out settings in force are kept. */
   autoCheckOut: z.boolean().optional(),
   autoCheckOutAfterMinutes: z
@@ -41,6 +53,19 @@ const attendanceSchema = z.object({
     .min(0)
     .max(MAX_AUTO_CHECK_OUT_DELAY_MINUTES)
     .optional(),
+  /** Minutes from midnight; null switches it off. */
+  lastCheckOutMinutes: z.number().int().min(0).max(LAST_CHECK_OUT_MAX_MINUTES).nullable().optional(),
+  dayCountedBy: z.enum(["SHIFT", "HOURS"]).optional(),
+  overtimeEnabled: z.boolean().optional(),
+  overtimeMinimumMinutes: z.number().int().min(0).max(OVERTIME_MINIMUM_MAX_MINUTES).optional(),
+  overtimeReminderMinutes: z
+    .number()
+    .int()
+    .min(OVERTIME_REMINDER_MIN_MINUTES)
+    .max(OVERTIME_REMINDER_MAX_MINUTES)
+    .optional(),
+  overtimeRatePerHour: z.number().min(0).max(OVERTIME_RATE_MAX).optional(),
+  outsideAlertMinutes: z.number().int().min(0).max(OUTSIDE_ALERT_MAX_MINUTES).optional(),
 });
 
 export async function saveAttendancePolicyAction(
@@ -79,20 +104,13 @@ export async function saveAttendancePolicyAction(
     }),
   ]);
 
-  const current = await getPolicy<AutoCheckOutPolicy>(session.tenant.id, "attendance");
-  const { autoCheckOut, autoCheckOutAfterMinutes, ...rules } = parsed.data;
-  const value = {
-    ...rules,
-    ...nextAutoCheckOutPolicy(
-      current,
-      {
-        autoCheckOut: autoCheckOut ?? current?.autoCheckOut ?? false,
-        autoCheckOutAfterMinutes:
-          autoCheckOutAfterMinutes ?? current?.autoCheckOutAfterMinutes ?? 0,
-      },
-      new Date(),
-    ),
-  };
+  const current = await getPolicy<Record<string, unknown>>(session.tenant.id, "attendance");
+  const value = mergeAttendancePolicy(current, parsed.data, new Date());
+  const work = readWorkPolicy(value);
+  const refusal = workPolicyRefusal(work, {
+    geofenceOn: work.overtimeEnabled ? await geofenceIsOn(session) : true,
+  });
+  if (refusal) return { ok: false, error: refusal };
 
   const { version, previous } = await setPolicy(
     session.tenant.id,
@@ -120,8 +138,8 @@ export async function saveAttendancePolicyAction(
       ? ` ${usingDefault} location${usingDefault === 1 ? "" : "s"} use this radius. ${withOwnRadius} use their own and ${withOwnRadius === 1 ? "is" : "are"} unchanged.`
       : "";
 
-  const autoNote = value.autoCheckOut
-    ? ` Open check-ins close automatically ${value.autoCheckOutAfterMinutes > 0 ? `${value.autoCheckOutAfterMinutes} minutes after` : "at"} the end of the shift.`
+  const autoNote = work.autoCheckOut
+    ? ` Open check-ins close automatically ${work.autoCheckOutAfterMinutes > 0 ? `${work.autoCheckOutAfterMinutes} minutes after` : "at"} the end of the shift.`
     : "";
 
   return {

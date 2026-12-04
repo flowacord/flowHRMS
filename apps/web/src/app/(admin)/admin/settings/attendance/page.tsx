@@ -10,6 +10,9 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { DEFAULT_LATE_POLICY, type LatePolicy } from "@/lib/payroll/engine";
 import { LocationsCard } from "./LocationsCard";
 import { PolicyForms } from "./PolicyForms";
+import { OvertimeCard } from "./OvertimeCard";
+import { readWorkPolicy } from "@/lib/overtime/policy";
+import { geofenceIsOn } from "@/lib/overtime/geofence";
 import { WorkCalendarCard } from "./WorkCalendarCard";
 import { dateKey } from "@/lib/attendance/calendar";
 import { workDateInTimezone } from "@/lib/attendance/policy";
@@ -93,6 +96,20 @@ export default async function AttendancePolicyPage() {
       }),
     ]);
 
+  const [geofenceOn, members] = await Promise.all([
+    geofenceIsOn(session),
+    db.tenantMembership.findMany({
+      where: { tenantId: session.tenant.id, status: "ACTIVE" },
+      select: {
+        id: true,
+        employeeCode: true,
+        overtimeRatePerHour: true,
+        user: { select: { displayName: true, email: true } },
+      },
+      orderBy: { user: { displayName: "asc" } },
+    }),
+  ]);
+
   const defaultRadiusM = attendance?.radiusM ?? DEFAULT_ATTENDANCE.radiusM;
 
   return (
@@ -151,6 +168,18 @@ export default async function AttendancePolicyPage() {
           graceMinutes: shift.graceMinutes,
           isDefault: shift.isDefault,
           assignedCount: shift._count.memberships,
+        }))}
+      />
+
+      <OvertimeCard
+        policy={readWorkPolicy(attendance)}
+        version={attendanceVersion}
+        geofenceOn={geofenceOn}
+        people={members.map((m) => ({
+          membershipId: m.id,
+          name: m.user.displayName || m.user.email?.split("@")[0] || "Team member",
+          employeeCode: m.employeeCode,
+          ratePerHour: m.overtimeRatePerHour == null ? null : Number(m.overtimeRatePerHour),
         }))}
       />
 

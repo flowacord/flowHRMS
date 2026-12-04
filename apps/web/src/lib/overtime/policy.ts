@@ -13,6 +13,7 @@ import {
   cutoffAfter,
   distanceMetres,
   formatDuration,
+  nextAutoCheckOutPolicy,
   type DayCountedBy,
   type LocationOutcome,
 } from "@/lib/attendance/policy";
@@ -135,6 +136,56 @@ export function workPolicyRefusal(next: WorkPolicy, opts: { geofenceOn: boolean 
     return "The last check-out time works with Auto check-out. Switch it on first.";
   }
   return null;
+}
+
+/** The fields a settings writer may send; anything left out is kept as stored. */
+export interface AttendancePolicyPatch {
+  graceMinutes?: number;
+  radiusM?: number;
+  requireReasonOutsideArea?: boolean;
+  autoCheckOut?: boolean;
+  autoCheckOutAfterMinutes?: number;
+  /** null switches the last check-out time off. */
+  lastCheckOutMinutes?: number | null;
+  dayCountedBy?: DayCountedBy;
+  overtimeEnabled?: boolean;
+  overtimeMinimumMinutes?: number;
+  overtimeReminderMinutes?: number;
+  overtimeRatePerHour?: number;
+  outsideAlertMinutes?: number;
+}
+
+/**
+ * The attendance policy to store: everything already stored (radius, grace,
+ * …) with only the fields the writer sent changed. Every writer goes
+ * through this, so saving one form never wipes another form's fields.
+ * `autoCheckOutSince` follows nextAutoCheckOutPolicy.
+ */
+export function mergeAttendancePolicy(
+  previous: Record<string, unknown> | null | undefined,
+  patch: AttendancePolicyPatch,
+  now: Date,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...(previous ?? {}) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  const prev = readWorkPolicy(previous);
+  return {
+    ...merged,
+    ...nextAutoCheckOutPolicy(
+      {
+        autoCheckOut: prev.autoCheckOut,
+        autoCheckOutAfterMinutes: prev.autoCheckOutAfterMinutes,
+        autoCheckOutSince: prev.autoCheckOutSince,
+      },
+      {
+        autoCheckOut: patch.autoCheckOut ?? prev.autoCheckOut,
+        autoCheckOutAfterMinutes: patch.autoCheckOutAfterMinutes ?? prev.autoCheckOutAfterMinutes,
+      },
+      now,
+    ),
+  };
 }
 
 /* ------------------------------------------------------------------------
