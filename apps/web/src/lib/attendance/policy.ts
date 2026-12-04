@@ -115,6 +115,24 @@ export function workedMinutes(punches: readonly WorkedPunch[], now: Date): numbe
   return total;
 }
 
+/**
+ * A finished day's worked minutes: the closed visits summed, overtime left
+ * out. Null until the day is checked out. A day recorded before visits
+ * existed (no punches) falls back to last-out minus first-in.
+ */
+export function closedDayMinutes(record: {
+  checkInAt: Date | null;
+  checkOutAt: Date | null;
+  punches?: readonly WorkedPunch[] | null;
+}): number | null {
+  if (!record.checkInAt || !record.checkOutAt) return null;
+  const closed = (record.punches ?? []).filter((p) => p.checkOutAt);
+  if (closed.length === 0) {
+    return Math.max(0, (record.checkOutAt.getTime() - record.checkInAt.getTime()) / 60_000);
+  }
+  return workedMinutes(closed, new Date(0)); // unused: every visit here is closed
+}
+
 export interface ShiftPolicy {
   startMinutes: number;
   endMinutes: number;
@@ -957,6 +975,11 @@ export function autoCheckOutTime(input: {
   shiftEndMinutes: number;
   /** Needed for an hours-counted day; without it the shift end is used. */
   shiftStartMinutes?: number;
+  /**
+   * The day's FIRST check-in. The cut-off and the hours-counted personal end
+   * belong to the working day, so a later visit uses this, not its own check-in.
+   */
+  dayFirstCheckInAt?: Date;
   timezone: string;
   policy:
     | (AutoCheckOutPolicy & {
@@ -967,6 +990,7 @@ export function autoCheckOutTime(input: {
     | undefined;
 }): Date | null {
   const { checkInAt, shiftEndMinutes, shiftStartMinutes, timezone, policy } = input;
+  const dayStart = input.dayFirstCheckInAt ?? checkInAt;
   if (!policy?.autoCheckOut) return null;
 
   if (policy.autoCheckOutSince) {
@@ -977,7 +1001,7 @@ export function autoCheckOutTime(input: {
   const dayEnd =
     policy.dayCountedBy === "HOURS" && shiftStartMinutes != null
       ? personalEnd({
-          checkInAt,
+          checkInAt: dayStart,
           shift: { startMinutes: shiftStartMinutes, endMinutes: shiftEndMinutes },
           timezone,
           dayCountedBy: "HOURS",
@@ -992,7 +1016,7 @@ export function autoCheckOutTime(input: {
 
   const lastCheckOut =
     typeof policy.lastCheckOutMinutes === "number" ? policy.lastCheckOutMinutes : null;
-  const cutoff = cutoffAfter({ after: checkInAt, checkInAt, lastCheckOutMinutes: lastCheckOut, timezone });
+  const cutoff = cutoffAfter({ after: dayStart, checkInAt: dayStart, lastCheckOutMinutes: lastCheckOut, timezone });
   if (cutoff && cutoff < at) at = cutoff;
 
   if (at.getTime() - checkInAt.getTime() > MAX_OPEN_VISIT_HOURS * 3_600_000) {

@@ -5,7 +5,7 @@ import { evaluateAccess } from "@/lib/authz/flags";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
-import { effectiveRadiusM, isAutoCheckedOut, workDateInTimezone, workLocationLabel } from "@/lib/attendance/policy";
+import { effectiveRadiusM, isAutoCheckedOut, workDateInTimezone, workedMinutes, workLocationLabel } from "@/lib/attendance/policy";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 
@@ -170,15 +170,13 @@ export async function GET(req: NextRequest) {
         ? Math.max(0, Math.round((outTime.getTime() - inTime.getTime()) / 60000))
         : Math.max(0, Math.round((Date.now() - inTime.getTime()) / 60000));
 
-      if (outTime) {
-        totalWorkedMinutes += duration;
-      } else {
-        totalWorkedMinutes += duration;
-      }
+      // Overtime is its own figure (the overtime request), never counted twice.
+      if (p.kind !== "OVERTIME") totalWorkedMinutes += duration;
 
       return {
         id: p.id,
         sequence: p.sequence,
+        kind: p.kind,
         checkInAt: p.checkInAt.toISOString(),
         checkInTime: clock(p.checkInAt),
         checkOutAt: p.checkOutAt?.toISOString() ?? null,
@@ -203,7 +201,7 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { workDate: "desc" },
       take: 7,
-      include: { branch: true },
+      include: { branch: true, punches: { orderBy: { sequence: "asc" } } },
     });
 
     const history = recentRecords.map((r) => {
@@ -213,10 +211,17 @@ export async function GET(req: NextRequest) {
         statusStr = r.lateMinutes > 0 ? "LATE" : "PRESENT";
       }
 
+      // Summed from the day's visits, overtime left out (it is its own figure).
       let durationHours = 0;
       if (r.checkInAt && r.checkOutAt) {
-        const ms = new Date(r.checkOutAt).getTime() - new Date(r.checkInAt).getTime();
-        durationHours = Number((ms / 3600000).toFixed(1));
+        const closedVisits = r.punches.filter((p) => p.checkOutAt);
+        const minutes = closedVisits.length
+          ? workedMinutes(
+              closedVisits.map((p) => ({ checkInAt: p.checkInAt, checkOutAt: p.checkOutAt, kind: p.kind })),
+              new Date(0), // unused: every visit here is closed
+            )
+          : (new Date(r.checkOutAt).getTime() - new Date(r.checkInAt).getTime()) / 60_000;
+        durationHours = Number((minutes / 60).toFixed(1));
       }
 
       return {

@@ -3,6 +3,8 @@ import "server-only";
 import { getDb } from "@/lib/db";
 import { recordSystemAuditEvent } from "@/lib/audit";
 import { getPolicy, getPolicyVersion } from "@/lib/policies";
+import { cutoffAfter, readWorkPolicy } from "@/lib/overtime/policy";
+import { finishOvertime } from "@/lib/overtime/service";
 import { BUILT_IN_SHIFT } from "./shifts";
 import {
   autoCheckOutTime,
@@ -64,10 +66,12 @@ export async function settleAutoCheckOuts(input: {
         select: {
           id: true,
           membershipId: true,
+          checkInAt: true,
           policySnapshot: true,
           membership: { select: { shift: true } },
         },
       },
+      overtimeRequest: { select: { id: true } },
     },
   });
   if (open.length === 0) return [];
@@ -77,6 +81,8 @@ export async function settleAutoCheckOuts(input: {
     getPolicyVersion(tenantId, "attendance"),
   ]);
   const afterMinutes = policy.autoCheckOutAfterMinutes ?? 0;
+  // Through readWorkPolicy so an out-of-range stored value is clamped.
+  const work = readWorkPolicy(policy);
 
   const closed: AutoClosedVisit[] = [];
   for (const punch of open) {
@@ -86,11 +92,73 @@ export async function settleAutoCheckOuts(input: {
     // the person works now.
     const shift =
       snapshot?.shift ?? punch.record.membership.shift ?? defaultShift ?? BUILT_IN_SHIFT;
+    // The day's first check-in: the cut-off and an hours-counted end belong
+    // to the working day, not to this visit's own check-in.
+    const dayFirstCheckInAt = punch.record.checkInAt ?? punch.checkInAt;
+
+    if (punch.kind === "OVERTIME") {
+      // Overtime never ends at the shift end; only the day's cut-off ends it
+      // for the person (the 18-hour stale rule applies elsewhere).
+      const cutoff = cutoffAfter({
+        after: dayFirstCheckInAt,
+        checkInAt: dayFirstCheckInAt,
+        lastCheckOutMinutes: work.lastCheckOutMinutes,
+        timezone,
+      });
+      if (!cutoff || cutoff > now) continue;
+      const shut = await db.$transaction(async (tx) => {
+        const { count } = await tx.attendancePunch.updateMany({
+          where: { id: punch.id, checkOutAt: null },
+          data: { checkOutAt: cutoff },
+        });
+        if (count === 0) return false;
+        // The record's check-out moves; its auto check-out mark does not.
+        await tx.attendanceRecord.update({
+          where: { id: punch.record.id },
+          data: { checkOutAt: cutoff },
+        });
+        return true;
+      });
+      if (!shut) continue;
+      await recordSystemAuditEvent(tenantId, {
+        action: "attendance.auto_checkout",
+        entityType: "attendance_record",
+        entityId: punch.record.id,
+        metadata: {
+          membershipId: punch.record.membershipId,
+          punch: punch.sequence,
+          kind: "OVERTIME",
+          checkInAt: punch.checkInAt.toISOString(),
+          checkOutAt: cutoff.toISOString(),
+        },
+      });
+      if (punch.overtimeRequest) {
+        // A failure finishing the overtime must not stop other visits settling.
+        try {
+          await finishOvertime(tenantId, punch.overtimeRequest.id, cutoff, "CUTOFF");
+        } catch (error) {
+          console.error("[overtime] could not finish the overtime request", {
+            requestId: punch.overtimeRequest.id,
+            error,
+          });
+        }
+      }
+      continue;
+    }
+
     const at = autoCheckOutTime({
       checkInAt: punch.checkInAt,
       shiftEndMinutes: shift.endMinutes,
+      shiftStartMinutes: shift.startMinutes,
+      dayFirstCheckInAt,
       timezone,
-      policy,
+      policy: {
+        autoCheckOut: work.autoCheckOut,
+        autoCheckOutAfterMinutes: work.autoCheckOutAfterMinutes,
+        autoCheckOutSince: work.autoCheckOutSince,
+        dayCountedBy: work.dayCountedBy,
+        lastCheckOutMinutes: work.lastCheckOutMinutes,
+      },
     });
     if (!at || at > now) continue;
 

@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { STATUS, statusLate, type Status } from "@/lib/status";
 import {
+  closedDayMinutes,
   formatClockTime,
   formatDistance,
   formatDuration,
@@ -86,6 +87,7 @@ export default async function AdminAttendancePage({
           include: {
             membership: { include: { user: true } },
             branch: true,
+            punches: { orderBy: { sequence: "asc" } },
           },
           orderBy: { checkInAt: "asc" },
         }),
@@ -269,12 +271,7 @@ export default async function AdminAttendancePage({
                 else if (record.checkInAt) statuses.push(STATUS.present);
                 if (record.reviewStatus === "PENDING")
                   statuses.push(STATUS.pendingReview);
-                const worked =
-                  record.checkInAt && record.checkOutAt
-                    ? (record.checkOutAt.getTime() -
-                        record.checkInAt.getTime()) /
-                      60000
-                    : null;
+                const worked = closedDayMinutes(record);
                 return (
                   <li key={record.id}>
                     <Card>
@@ -332,12 +329,7 @@ export default async function AdminAttendancePage({
                 </thead>
                 <tbody>
                   {records.map((record) => {
-                    const worked =
-                      record.checkInAt && record.checkOutAt
-                        ? (record.checkOutAt.getTime() -
-                            record.checkInAt.getTime()) /
-                          60000
-                        : null;
+                    const worked = closedDayMinutes(record);
                     const status =
                       record.reviewStatus === "PENDING"
                         ? STATUS.pendingReview

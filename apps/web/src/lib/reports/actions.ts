@@ -120,6 +120,7 @@ export async function exportReportAction(
               closed.map((p) => ({
                 checkInAt: p.checkInAt,
                 checkOutAt: p.checkOutAt,
+                kind: p.kind,
               })),
               new Date(0), // unused: every pair here is closed
             ) / 60

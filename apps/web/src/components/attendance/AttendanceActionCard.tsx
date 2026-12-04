@@ -313,6 +313,7 @@ export function AttendanceActionCard({ context, fieldOut }: Props) {
         ? today.punches.map((p) => ({
             checkInAt: new Date(p.checkInAt),
             checkOutAt: p.checkOutAt ? new Date(p.checkOutAt) : null,
+            kind: p.kind,
           }))
         : [
             {

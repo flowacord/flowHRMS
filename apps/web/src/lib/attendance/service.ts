@@ -196,6 +196,7 @@ export async function loadAttendanceContext(
           punches: record.punches.map((p) => ({
             checkInAt: p.checkInAt,
             checkOutAt: p.checkOutAt,
+            kind: p.kind,
           })),
         }
       : null,

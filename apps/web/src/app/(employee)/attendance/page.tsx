@@ -8,6 +8,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { STATUS, statusLate, type Status } from "@/lib/status";
 import {
+  closedDayMinutes,
   describeAttendanceRecord,
   formatClockTime,
   formatDuration,
@@ -49,7 +50,7 @@ export default async function EmployeeAttendancePage() {
           tenantId: session.tenant.id,
           membershipId: session.membership.id,
         },
-        include: { branch: true },
+        include: { branch: true, punches: { orderBy: { sequence: "asc" } } },
         orderBy: { workDate: "desc" },
         take: 60,
       });
@@ -69,10 +70,7 @@ export default async function EmployeeAttendancePage() {
   const calendarDays: CalendarDay[] = records
     .filter((record) => record.workDate >= monthStart)
     .map((record) => {
-      const worked =
-        record.checkInAt && record.checkOutAt
-          ? (record.checkOutAt.getTime() - record.checkInAt.getTime()) / 60000
-          : null;
+      const worked = closedDayMinutes(record);
       return {
         date: record.workDate.toISOString().slice(0, 10),
         status: statusFor(record),
@@ -120,11 +118,7 @@ export default async function EmployeeAttendancePage() {
               if (record.checkInAt && !record.checkOutAt)
                 statuses.push(STATUS.notRecorded);
 
-              const worked =
-                record.checkInAt && record.checkOutAt
-                  ? (record.checkOutAt.getTime() - record.checkInAt.getTime()) /
-                    60000
-                  : null;
+              const worked = closedDayMinutes(record);
 
               // Prefer what the record itself captured, so a renamed
               // location does not change what a past day says.
