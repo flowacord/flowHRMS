@@ -208,6 +208,25 @@ export function overtimeIsOn(policy: WorkPolicy, geofenceOn: boolean): boolean {
   return policy.overtimeEnabled && geofenceOn;
 }
 
+/**
+ * When this person's day ends, as the screens say it: their personal end
+ * (personalEnd), but never later than the day's cut-off — the company's
+ * last check-out time ends the day there (auto check-out caps it the same
+ * way). Used by the late check-in message on web and phone and the card.
+ */
+export function dayEndsAt(input: {
+  checkInAt: Date;
+  shift: { startMinutes: number; endMinutes: number };
+  timezone: string;
+  policy: Pick<WorkPolicy, "dayCountedBy" | "autoCheckOut" | "lastCheckOutMinutes">;
+}): Date {
+  const { checkInAt, shift, timezone, policy } = input;
+  const end = personalEnd({ checkInAt, shift, timezone, dayCountedBy: policy.dayCountedBy });
+  if (!policy.autoCheckOut) return end;
+  const cutoff = cutoffAfter({ after: checkInAt, checkInAt, lastCheckOutMinutes: policy.lastCheckOutMinutes, timezone });
+  return cutoff && cutoff < end ? cutoff : end;
+}
+
 /** A shift as the settings check reads it. */
 export interface ShiftSpan {
   name: string;
@@ -523,9 +542,7 @@ export function todayOvertime(input: {
         }
       : null,
     dayCountedBy: policy.dayCountedBy,
-    personalEndAt: checkInAt
-      ? personalEnd({ checkInAt, shift, timezone, dayCountedBy: policy.dayCountedBy }).toISOString()
-      : null,
+    personalEndAt: checkInAt ? dayEndsAt({ checkInAt, shift, timezone, policy }).toISOString() : null,
     dayStatus: checkInAt
       ? dayStatus({
           dayCountedBy: policy.dayCountedBy,

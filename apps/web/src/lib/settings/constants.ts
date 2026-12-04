@@ -30,7 +30,7 @@ export const NOTIFICATION_EVENTS = [
   { key: "proof_decision", label: "Proof reviewed" },
   { key: "overtime_requested", label: "Overtime started" },
   { key: "overtime_decided", label: "Overtime approved or rejected" },
-  { key: "overtime_reminder", label: "Overtime still running" },
+  { key: "overtime_reminder", label: "Reminder to start overtime" },
   // Not listed: "payslip_ready". Nothing tells anyone a payslip is ready —
   // there is no notify() call for it — so an always-on in-app tick against
   // it claimed a notice nobody gets. The key stays reserved for when there

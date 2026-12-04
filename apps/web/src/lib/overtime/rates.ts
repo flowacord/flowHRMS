@@ -14,6 +14,9 @@ export interface RateRow {
 export type RatesResult = { ok: true; message: string } | { ok: false; error: string };
 
 /** Checks the rows; returns a plain message when they can't be saved. */
+const MEMBERSHIP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NOT_IN_COMPANY = "One of these people isn't in your company.";
+
 export function rateRowsRefusal(rows: unknown): string | null {
   if (!Array.isArray(rows)) return "Send a list of rates.";
   if (rows.length > MAX_RATE_ROWS) return `Up to ${MAX_RATE_ROWS} people can be saved at a time.`;
@@ -21,6 +24,9 @@ export function rateRowsRefusal(rows: unknown): string | null {
   for (const row of rows) {
     const r = row as Partial<RateRow> | null;
     if (!r || typeof r.membershipId !== "string" || !r.membershipId) return "Check the list of people.";
+    // Not an id at all: nobody in the company (the database would refuse
+    // the lookup outright, a 500, rather than find no one).
+    if (!MEMBERSHIP_ID.test(r.membershipId)) return NOT_IN_COMPANY;
     if (seen.has(r.membershipId)) return "A person is listed twice.";
     seen.add(r.membershipId);
     if (r.ratePerHour === null) continue;
@@ -51,7 +57,7 @@ export async function saveOvertimeRates(session: AppSession, rows: RateRow[]): P
     select: { id: true, overtimeRatePerHour: true },
   });
   if (existing.length !== rows.length) {
-    return { ok: false, error: "One of these people isn't in your company." };
+    return { ok: false, error: NOT_IN_COMPANY };
   }
 
   await db.$transaction(

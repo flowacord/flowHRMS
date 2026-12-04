@@ -9,6 +9,7 @@ import { dateKey, offDayOn, personWeeklyOff } from "@/lib/attendance/calendar";
 import {
   formatClockTime as zonedClockTime,
   formatLongDate,
+  autoClosedByCutoff,
   isAutoCheckedOut,
   judgeCheckInLocation,
   isVisitStale,
@@ -16,13 +17,12 @@ import {
   MAX_OPEN_VISIT_HOURS,
   minutesInTimezone,
   NO_WORK_LOCATION,
-  personalEnd,
   workDateInTimezone,
   workedMinutes,
 } from "@/lib/attendance/policy";
 import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
-import { overtimeStartedText } from "@/lib/overtime/policy";
+import { dayEndsAt, overtimeStartedText } from "@/lib/overtime/policy";
 import { startOvertime } from "@/lib/overtime/service";
 import { endOvertimeAtCheckOut, overtimeAtCheckIn } from "@/lib/overtime/punch";
 
@@ -355,7 +355,7 @@ export async function POST(req: NextRequest) {
     const autoClosedNote = autoClosed
       .map(
         (v) =>
-          ` Your check-in on ${formatLongDate(v.checkInAt, session.tenant.timezone)} was checked out automatically at ${zonedClockTime(v.checkOutAt, session.tenant.timezone)}, the end of your shift.`,
+          ` Your check-in on ${formatLongDate(v.checkInAt, session.tenant.timezone)} was checked out automatically at ${zonedClockTime(v.checkOutAt, session.tenant.timezone)}, ${v.byCutoff ? "the company's last check-out time" : "the end of your shift"}.`,
       )
       .join("");
 
@@ -369,7 +369,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ok: true,
         message: isAutoCheckedOut(record)
-          ? `Checked out automatically at ${zonedClockTime(record.checkOutAt, session.tenant.timezone)}, the end of your shift.`
+          ? `Checked out automatically at ${zonedClockTime(record.checkOutAt, session.tenant.timezone)}, ${autoClosedByCutoff(record) ? "the company's last check-out time" : "the end of your shift"}.`
           : `Already checked out at ${formatClockTime(record.checkOutAt)}. Shift concluded.`,
         punch: {
           action: "check-out",
@@ -439,14 +439,15 @@ export async function POST(req: NextRequest) {
       const lateNote =
         !record && lateMinutes > 0 && overtime.policy.dayCountedBy === "HOURS"
           ? ` Late by ${lateMinutes} min · your day ends at ${formatClockTime(
-              personalEnd({
+              // Capped by the company's last check-out time, as on the web.
+              dayEndsAt({
                 checkInAt: now,
                 shift: {
                   startMinutes: shift?.startMinutes ?? 540,
                   endMinutes: shift?.endMinutes ?? 1080,
                 },
                 timezone: timeZone,
-                dayCountedBy: "HOURS",
+                policy: overtime.policy,
               }),
             )}.`
           : "";

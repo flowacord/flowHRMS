@@ -285,3 +285,11 @@ describe("final review I3/I8 helpers", () => {
     expect(overtimeDayLabel("2026-12-04")).toMatch(/^Fri,? 4 Dec$/);
   });
 });
+
+import { NOTIFICATION_EVENTS } from "@/lib/settings/constants";
+
+describe("notification settings label (final review minor)", () => {
+  it("names the overtime reminder for what it is", () => {
+    expect(NOTIFICATION_EVENTS.find((e) => e.key === "overtime_reminder")?.label).toBe("Reminder to start overtime");
+  });
+});

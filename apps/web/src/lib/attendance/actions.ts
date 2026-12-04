@@ -27,13 +27,13 @@ import type { AppSession } from "@/lib/auth/types";
 import {
   checkInIntent,
   computeCheckInState,
+  autoClosedByCutoff,
   isAutoCheckedOut,
   isVisitStale,
   workDateInTimezone,
   formatClockTime,
   formatDistance,
   MAX_OPEN_VISIT_HOURS,
-  personalEnd,
   resolveCapturedAt,
   type AttendanceContext,
   type AttendanceSnapshot,
@@ -43,7 +43,7 @@ import { loadAttendanceContext } from "./service";
 import { settleAutoCheckOuts } from "./auto-checkout";
 import { awardForCheckIn, awardForCheckOut } from "@/lib/performance/award";
 import { endFieldWorkAtCheckOut } from "@/lib/field-visits/service";
-import { overtimeStartedText } from "@/lib/overtime/policy";
+import { dayEndsAt, overtimeStartedText } from "@/lib/overtime/policy";
 import { startOvertime } from "@/lib/overtime/service";
 import { endOvertimeAtCheckOut, overtimeAtCheckIn } from "@/lib/overtime/punch";
 
@@ -544,11 +544,12 @@ export async function checkInAction(
     // Days counted by hours: coming in late moves the end of the day
     // (spec §6.10), so say when it now is.
     if (overtime.policy.dayCountedBy === "HOURS") {
-      const dayEnds = personalEnd({
+      // Capped by the company's last check-out time (dayEndsAt).
+      const dayEnds = dayEndsAt({
         checkInAt: effectiveAt,
         shift: context.shift,
         timezone: session.tenant.timezone,
-        dayCountedBy: "HOURS",
+        policy: overtime.policy,
       });
       return {
         ok: true,
@@ -652,7 +653,9 @@ export async function checkOutAction(
         ok: true,
         message: `Checked out at ${formatClockTime(today.checkOutAt, session.tenant.timezone)}`,
         detail: isAutoCheckedOut(today)
-          ? "Your company checks people out automatically at the end of the shift."
+          ? autoClosedByCutoff(today)
+            ? "Your company checks people out automatically at the company's last check-out time."
+            : "Your company checks people out automatically at the end of the shift."
           : "This is already recorded for today.",
       };
     }

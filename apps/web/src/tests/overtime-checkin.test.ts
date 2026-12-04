@@ -842,3 +842,103 @@ describe("overtime after midnight, with a 01:00 cut-off (I1)", () => {
     expect(String(body.message)).toContain("Overtime ended");
   });
 });
+
+/* ------------------------------------------------------------------------
+ * Final review minors: the late message's day end is capped by the
+ * last check-out time; auto check-out notes name the cut-off when it
+ * closed the day.
+ * --------------------------------------------------------------------- */
+
+describe("the day's end and the auto check-out words (final review minors)", () => {
+  const LATE_IN = new Date("2026-12-05T05:30:00.000Z"); // 11:00, an hour late on 10–19
+  const CAPPED = new Date("2026-12-05T14:00:00.000Z"); // 19:30, the last check-out time
+  const hoursCapped = { dayCountedBy: "HOURS", autoCheckOut: true, lastCheckOutMinutes: 19 * 60 + 30 };
+
+  it("todayOvertime: the personal end is capped by the cut-off", () => {
+    const t = todayOvertime({
+      policy: readWorkPolicy(hoursCapped),
+      geofenceOn: true,
+      roleKey: "EMPLOYEE",
+      record: { checkInAt: LATE_IN, checkOutAt: null, policySnapshot: null, punches: [{ checkInAt: LATE_IN, checkOutAt: null }] },
+      request: null,
+      shift: SHIFT,
+      timezone: TZ,
+      now: new Date("2026-12-05T06:00:00.000Z"),
+    });
+    expect(t.personalEndAt).toBe(CAPPED.toISOString());
+  });
+
+  it("web: a late check-in is told the capped time", async () => {
+    vi.setSystemTime(LATE_IN);
+    h.existing = null;
+    h.policy = hoursCapped;
+    const { checkInAction } = await import("@/lib/attendance/actions");
+    expect(await checkInAction({ coords: INSIDE })).toMatchObject({
+      ok: true,
+      detail: `Late by 60 min · your day ends at ${formatClockTime(CAPPED, TZ)}.`,
+    });
+  });
+
+  it("phone: the same", async () => {
+    vi.setSystemTime(LATE_IN);
+    h.existing = null;
+    h.policy = hoursCapped;
+    const { POST } = await import("@/app/api/v1/attendance/punch/route");
+    const res = await POST({
+      json: async () => ({ action: "check-in", latitude: INSIDE.lat, longitude: INSIDE.lng, accuracy: 10 }),
+    } as unknown as Parameters<typeof POST>[0]);
+    expect(String(((await res.json()) as Row).message)).toContain(
+      `Late by 60 min · your day ends at ${formatClockTime(CAPPED, TZ)}.`,
+    );
+  });
+
+  const byCutoff = () => ({
+    ...existingAutoClosed(),
+    policySnapshot: { autoCheckOut: { at: AUTO_OUT.toISOString(), afterMinutes: 0, policyVersion: 1, byCutoff: true } },
+  });
+
+  it("web: already checked out by the cut-off says so", async () => {
+    h.existing = byCutoff();
+    h.openPunch = null;
+    const { checkOutAction } = await import("@/lib/attendance/actions");
+    expect(await checkOutAction({ coords: INSIDE })).toMatchObject({
+      ok: true,
+      detail: "Your company checks people out automatically at the company's last check-out time.",
+    });
+    h.existing = existingAutoClosed();
+    expect(await checkOutAction({ coords: INSIDE })).toMatchObject({
+      detail: "Your company checks people out automatically at the end of the shift.",
+    });
+  });
+
+  async function punch(body: Row) {
+    const { POST } = await import("@/app/api/v1/attendance/punch/route");
+    const res = await POST({ json: async () => body } as unknown as Parameters<typeof POST>[0]);
+    return (await res.json()) as Row;
+  }
+  const out = { action: "check-out", latitude: INSIDE.lat, longitude: INSIDE.lng, accuracy: 10 };
+
+  it("phone: already checked out by the cut-off says so", async () => {
+    h.existing = byCutoff();
+    expect((await punch(out)).message).toBe(
+      `Checked out automatically at ${formatClockTime(AUTO_OUT, TZ)}, the company's last check-out time.`,
+    );
+    h.existing = existingAutoClosed();
+    expect((await punch(out)).message).toBe(
+      `Checked out automatically at ${formatClockTime(AUTO_OUT, TZ)}, the end of your shift.`,
+    );
+  });
+
+  it("phone: the note about a day just closed names the cut-off", async () => {
+    const { settleAutoCheckOuts } = await import("@/lib/attendance/auto-checkout");
+    vi.mocked(settleAutoCheckOuts).mockResolvedValueOnce([
+      { recordId: "rec-0", membershipId: "m-1", checkInAt: CHECK_IN, checkOutAt: AUTO_OUT, byCutoff: true },
+    ]);
+    // The next day's check-in, which found yesterday's open day and closed it.
+    h.existing = null;
+    vi.setSystemTime(new Date("2026-12-06T04:00:00.000Z"));
+    expect(String((await punch({ ...out, action: "check-in" })).message)).toContain(
+      `was checked out automatically at ${formatClockTime(AUTO_OUT, TZ)}, the company's last check-out time.`,
+    );
+  });
+});

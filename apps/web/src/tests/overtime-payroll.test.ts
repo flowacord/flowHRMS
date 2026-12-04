@@ -14,6 +14,7 @@ import type { AppSession } from "@/lib/auth/types";
 import {
   DEFAULT_LATE_POLICY,
   calculatePayrollLine,
+  OVERTIME_EARNING_KEY,
   type AttendanceSummary,
   type SalaryStructureInput,
 } from "@/lib/payroll/engine";
@@ -87,9 +88,9 @@ describe("calculatePayrollLine with overtime", () => {
       policy: DEFAULT_LATE_POLICY,
       overtime: { minutes: 150, amount: 624.5 },
     });
-    const line = result.earnings.find((e) => e.key === "overtime");
+    const line = result.earnings.find((e) => e.key === "approved_overtime");
     expect(line).toEqual({
-      key: "overtime",
+      key: "approved_overtime",
       name: "Overtime",
       kind: "EARNING",
       isStatutory: false,
@@ -119,7 +120,26 @@ describe("calculatePayrollLine with overtime", () => {
       policy: DEFAULT_LATE_POLICY,
       overtime: { minutes: 60, amount: 200 },
     });
-    expect(result.earnings.find((e) => e.key === "overtime")?.amount).toBe(200);
+    expect(result.earnings.find((e) => e.key === "approved_overtime")?.amount).toBe(200);
+  });
+
+  it("keeps a company's own 'overtime' pay item apart from approved overtime (final review T10)", () => {
+    const own = {
+      ...structure,
+      components: [
+        ...structure.components,
+        { key: "overtime", name: "Fixed overtime allowance", kind: "EARNING" as const, calculation: "FIXED" as const, isStatutory: false, prorated: false, amount: 1_000, percent: 0 },
+      ],
+    };
+    const result = calculatePayrollLine({
+      structure: own,
+      attendance: fullMonth,
+      policy: DEFAULT_LATE_POLICY,
+      overtime: { minutes: 60, amount: 200 },
+    });
+    expect(result.earnings.map((e) => e.key)).toEqual(["basic", "overtime", "approved_overtime"]);
+    expect(new Set(result.earnings.map((e) => e.key)).size).toBe(3);
+    expect(OVERTIME_EARNING_KEY).toBe("approved_overtime");
   });
 });
 
@@ -341,7 +361,7 @@ describe("buildPayrollPreview with overtime", () => {
     });
     const p = await preview(f);
     const line = p.lines[0].result!;
-    expect(line.earnings.find((e) => e.key === "overtime")).toMatchObject({
+    expect(line.earnings.find((e) => e.key === "approved_overtime")).toMatchObject({
       amount: 625,
       basis: "2:30 approved overtime",
     });
@@ -420,5 +440,20 @@ describe("buildPayrollPreview with overtime", () => {
     const f = fake({ attendance: [day("2026-12-01"), day("2026-12-02")] });
     const p = await preview(f);
     expect(p.lines[0].result!.lateDeductionDays).toBe(2);
+  });
+});
+
+describe("the reserved overtime pay item key (final review T10)", () => {
+  it("can't be taken by a company's own pay item", async () => {
+    vi.doMock("next/cache", () => ({ revalidatePath: vi.fn() }));
+    vi.doMock("@/lib/authz/guard", () => ({ checkAccess: vi.fn(async () => ({ session: {}, decision: { allowed: true } })) }));
+    const { saveSalaryComponentAction } = await import("@/lib/payroll/structure-actions");
+    const result = await saveSalaryComponentAction({
+      key: "approved_overtime",
+      name: "Overtime",
+      kind: "EARNING",
+      calculation: "FIXED",
+    } as never);
+    expect(result).toEqual({ ok: false, error: "That key is kept for approved overtime. Pick another." });
   });
 });

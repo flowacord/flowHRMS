@@ -114,6 +114,13 @@ export interface PayrollLineResult {
 }
 
 /** Half-up rounding to whole rupees — the single documented rule. */
+/**
+ * The pay item key of approved overtime on a payslip. Reserved — a
+ * company's own pay item may not use it (structure-actions.ts) — so it can
+ * never be confused with one a tenant named "overtime" itself.
+ */
+export const OVERTIME_EARNING_KEY = "approved_overtime";
+
 export function roundRupees(value: number): number {
   return Math.sign(value) * Math.round(Math.abs(value) + Number.EPSILON);
 }
@@ -214,7 +221,7 @@ export function calculatePayrollLine(input: {
   if (input.overtime && input.overtime.minutes > 0) {
     const amount = roundRupees(input.overtime.amount);
     earnings.push({
-      key: "overtime",
+      key: OVERTIME_EARNING_KEY,
       name: "Overtime",
       kind: "EARNING",
       isStatutory: false,
