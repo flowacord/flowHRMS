@@ -209,6 +209,7 @@ export async function checkInAction(
       recordId: existing.id,
       at: effectiveAt,
       clientAt: captured.at,
+      offline: isOffline,
       coords: parsed.data.coords ?? null,
       distanceM: state.location.distanceM,
       branchId: state.location.branch?.id ?? context.homeBranch?.id ?? null,

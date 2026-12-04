@@ -253,7 +253,10 @@ export async function startOvertime(
   i: {
     recordId: string;
     at: Date;
+    /** The device's own time for the tap, kept as evidence. */
     clientAt: Date | null;
+    /** Captured offline and sent later (web queue); an online phone punch is not. */
+    offline: boolean;
     coords: { lat: number; lng: number; accuracyM?: number | null } | null;
     distanceM: number | null;
     branchId: string | null;
@@ -295,7 +298,7 @@ export async function startOvertime(
         checkInDistanceM: i.distanceM,
         // Overtime only starts inside the work area (overtimeIntent).
         checkInOutcome: "INSIDE",
-        offlineCaptured: i.clientAt != null,
+        offlineCaptured: i.offline,
         branchId: i.branchId,
       },
     });

@@ -244,7 +244,10 @@ describe("startOvertime", () => {
     const result = await svc.startOvertime(session("emp", "EMPLOYEE", "u-emp"), {
       recordId: "rec1",
       at: at("20:30"),
-      clientAt: null,
+      // An online phone punch: the device's fix time is kept, but it was
+      // not captured offline.
+      clientAt: at("20:29"),
+      offline: false,
       coords: { lat: 26.9, lng: 75.8, accuracyM: 12 },
       distanceM: 5,
       branchId: "b1",
@@ -254,6 +257,7 @@ describe("startOvertime", () => {
 
     const punch = write("attendancePunch.create")[0].args;
     expect(punch).toMatchObject({ kind: "OVERTIME", sequence: 2, recordId: "rec1", checkInAt: at("20:30"), checkInOutcome: "INSIDE" });
+    expect(punch).toMatchObject({ checkInClientAt: at("20:29"), offlineCaptured: false });
 
     const request = write("overtimeRequest.create")[0].args;
     expect(request).toMatchObject({ status: "PENDING", punchId: "punch-new", fromAt: at("19:00"), punchInAt: at("20:30"), membershipId: "emp" });

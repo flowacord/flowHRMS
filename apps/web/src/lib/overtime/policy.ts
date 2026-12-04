@@ -434,13 +434,13 @@ export function overtimeEndedText(
 ): { message: string; detail: string } {
   const message = `Overtime ended at ${formatClockTime(at, timezone)}`;
   if (!finished) return { message, detail: "Your overtime is recorded." };
-  const inside = `${formatDuration(finished.insideMinutes ?? 0)} recorded inside the work area.`;
+  const recorded = `${formatDuration(finished.insideMinutes ?? 0)} of overtime recorded.`;
   const detail =
     finished.status === "APPROVED"
-      ? `${inside} Approved.`
+      ? `${recorded} Approved.`
       : finished.status === "PENDING"
-        ? `${inside} Waiting for approval.`
-        : inside;
+        ? `${recorded} Waiting for approval.`
+        : `${recorded} It was not approved.`;
   return { message, detail };
 }
 

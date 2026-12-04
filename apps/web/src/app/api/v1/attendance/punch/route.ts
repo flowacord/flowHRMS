@@ -393,6 +393,9 @@ export async function POST(req: NextRequest) {
           recordId: record.id,
           at: now,
           clientAt: typeof timestamp === "number" && timestamp > 0 ? new Date(timestamp) : null,
+          // The phone sends its location fix time on every punch; that is
+          // not an offline capture (regular phone punches aren't marked so).
+          offline: false,
           coords:
             typeof latitude === "number" && typeof longitude === "number"
               ? { lat: latitude, lng: longitude, accuracyM: typeof accuracy === "number" ? accuracy : null }

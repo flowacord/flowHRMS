@@ -443,9 +443,23 @@ describe("checkInAction and overtime", () => {
       from: AUTO_OUT,
       branchId: "br-1",
       coords: INSIDE,
+      clientAt: null,
+      offline: false,
     });
     // Nothing else is written: no new visit, no reopened day of its own.
     expect(h.writes).toEqual([]);
+  });
+
+  it("marks an overtime check-in queued offline as captured offline", async () => {
+    const { checkInAction } = await import("@/lib/attendance/actions");
+    const { startOvertime } = await overtimeService();
+    const tapped = new Date(NOW.getTime() - 5 * 60_000);
+    await checkInAction({ coords: INSIDE, clientCapturedAt: tapped.toISOString() });
+    expect(vi.mocked(startOvertime).mock.calls[0][1]).toMatchObject({
+      at: tapped,
+      clientAt: tapped,
+      offline: true,
+    });
   });
 
   it("refuses outside the area, with the overtime message and nothing written", async () => {
@@ -523,7 +537,7 @@ describe("checkOutAction and overtime", () => {
     h.request = { id: "req-1", status: "PENDING", insideMinutes: 75 };
   });
 
-  it("finishes the overtime and says how long was recorded inside", async () => {
+  it("finishes the overtime and says how much overtime was recorded", async () => {
     const { checkOutAction } = await import("@/lib/attendance/actions");
     const { finishOvertime } = await overtimeService();
     const result = await checkOutAction({ coords: INSIDE });
@@ -531,7 +545,7 @@ describe("checkOutAction and overtime", () => {
     expect(result).toEqual({
       ok: true,
       message: `Overtime ended at ${formatClockTime(END, TZ)}`,
-      detail: "1:15 recorded inside the work area. Waiting for approval.",
+      detail: "1:15 of overtime recorded. Waiting for approval.",
     });
   });
 
@@ -539,7 +553,15 @@ describe("checkOutAction and overtime", () => {
     h.request = { id: "req-1", status: "APPROVED", insideMinutes: 75 };
     const { checkOutAction } = await import("@/lib/attendance/actions");
     expect(await checkOutAction({ coords: INSIDE })).toMatchObject({
-      detail: "1:15 recorded inside the work area. Approved.",
+      detail: "1:15 of overtime recorded. Approved.",
+    });
+  });
+
+  it("says it was not approved when it was rejected while running", async () => {
+    h.request = { id: "req-1", status: "REJECTED", insideMinutes: 75 };
+    const { checkOutAction } = await import("@/lib/attendance/actions");
+    expect(await checkOutAction({ coords: INSIDE })).toMatchObject({
+      detail: "1:15 of overtime recorded. It was not approved.",
     });
   });
 
@@ -580,7 +602,8 @@ describe("POST /api/v1/attendance/punch and overtime", () => {
 
   it("starts overtime from the phone with the same decision, multiple_punch off", async () => {
     const { startOvertime } = await overtimeService();
-    const { status, body } = await punch({ action: "check-in", ...at(INSIDE) });
+    const fixAt = NOW.getTime() - 3_000; // the phone sends its location fix time
+    const { status, body } = await punch({ action: "check-in", ...at(INSIDE), timestamp: fixAt });
     expect(status).toBe(200);
     expect(body.ok).toBe(true);
     expect(body.message).toBe(
@@ -591,6 +614,9 @@ describe("POST /api/v1/attendance/punch and overtime", () => {
       at: NOW,
       from: AUTO_OUT,
       branchId: "br-1",
+      // An online punch, as regular phone punches are stored.
+      clientAt: new Date(fixAt),
+      offline: false,
     });
   });
 
@@ -633,7 +659,7 @@ describe("POST /api/v1/attendance/punch and overtime", () => {
     expect(status).toBe(200);
     expect(finishOvertime).toHaveBeenCalledWith("t-1", "req-1", END, "PERSON");
     expect(body.message).toBe(
-      `Overtime ended at ${formatClockTime(END, TZ)}. 1:15 recorded inside the work area. Waiting for approval.`,
+      `Overtime ended at ${formatClockTime(END, TZ)}. 1:15 of overtime recorded. Waiting for approval.`,
     );
   });
 });
