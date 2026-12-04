@@ -36,7 +36,7 @@ import {
   Route,
 } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
-import Constants from 'expo-constants';
+import { buildInfoLines } from '@/lib/build-info';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth-context';
@@ -732,11 +732,11 @@ export function NavigationHub({
         <Text style={[styles.footerBrandText, { color: t.colors.textTertiary }]}>
           FLOWHRMS
         </Text>
-        {Constants.expoConfig?.version ? (
-          <Text style={[styles.footerVersionText, { color: t.colors.textDisabled }]}>
-            v{Constants.expoConfig.version}
+        {buildInfoLines().map((line) => (
+          <Text key={line} selectable style={[styles.footerVersionText, { color: t.colors.textDisabled }]}>
+            {line}
           </Text>
-        ) : null}
+        ))}
       </View>
     </ScrollView>
   );

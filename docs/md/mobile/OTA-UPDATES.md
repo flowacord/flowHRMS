@@ -39,6 +39,32 @@ It needs the Expo account that owns the project (`npx eas-cli login`).
 To undo a bad update: `npx eas-cli update:rollback` (or republish the
 previous commit). Phones pick it up on their next start.
 
+## Checking which code a phone is running
+
+Menu → scroll to the bottom. Two lines (text can be selected and copied):
+
+```
+v1.0.0 (5) · 892aa77
+Update 3f9a1c2e · 4 Dec, 11:45
+```
+
+- `v1.0.0 (5)`: the store build's app version and build number (Android
+  versionCode). An update never changes these.
+- `892aa77`: the git commit of the code that is running. A store build shows
+  the commit it was built from; an update shows the commit it was published
+  from (`app.config.ts` → `extra.gitCommit`, shown by `lib/build-info.ts`).
+- Second line: `Update <id> · <time>` once an update has been downloaded and the
+  app reopened (the id matches `eas update` output and the expo.dev Updates
+  page); `Store build, no update installed` before that.
+
+To test an update: publish it, open the app (it downloads in the background),
+**close the app fully and open it again**, then compare the commit with
+`git rev-parse --short HEAD` of what you published. An update is used from the
+next start, so the first open after publishing still shows the old commit.
+
+Phones need a build that contains this line (store build from the commit that
+added it, or newer) before they can show it.
+
 ## What can go over the air, and what needs a store build
 
 **OTA (no store release):** screens, text, layouts, styles, images bundled

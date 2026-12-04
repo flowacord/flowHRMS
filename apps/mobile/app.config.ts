@@ -1,4 +1,5 @@
 import type { ConfigContext, ExpoConfig } from "expo/config";
+import { execSync } from "node:child_process";
 import otaFlags from "./ota-flags.json";
 
 /**
@@ -26,6 +27,23 @@ import otaFlags from "./ota-flags.json";
  * contain. Without that, one update would switch maps and push off on every
  * phone, or switch on a map the phone's build can't draw.
  */
+/**
+ * The commit this build or update was made from, shown at the bottom of the
+ * Menu (lib/build-info.ts) so anyone can check which code a phone runs.
+ * EAS store builds give it as EAS_BUILD_GIT_COMMIT_HASH; `npm run update:*`
+ * and local builds run in the repository, so git knows it (the update script
+ * refuses uncommitted changes, so it is exact). "unknown" if neither works.
+ */
+function gitCommit(): string {
+  const fromEas = process.env.EAS_BUILD_GIT_COMMIT_HASH?.trim();
+  if (fromEas) return fromEas.slice(0, 7);
+  try {
+    return execSync("git rev-parse --short=7 HEAD", { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 export default ({ config }: ConfigContext): ExpoConfig => {
   const androidKey = process.env.GOOGLE_MAPS_ANDROID_API_KEY?.trim();
   const iosKey = process.env.GOOGLE_MAPS_IOS_API_KEY?.trim();
@@ -55,6 +73,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     plugins: [...(config.plugins ?? []), ["react-native-maps", mapsProps]],
     extra: {
       ...config.extra,
+      gitCommit: gitCommit(),
       mapsConfigured: update ? otaFlags.androidMaps : Boolean(androidKey),
       iosMapsConfigured: update ? otaFlags.iosMaps : Boolean(iosKey),
       pushConfigured: update ? otaFlags.androidPush : Boolean(googleServicesFile),
