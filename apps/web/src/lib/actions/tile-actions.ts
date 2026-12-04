@@ -8,6 +8,7 @@ import { unreadNotificationCount } from "@/lib/notifications";
 import { reviewAttendanceAction } from "@/lib/attendance/actions";
 import { reviewProofAction } from "@/lib/tasks/actions";
 import { decideTripAction } from "@/lib/field-visits/actions";
+import { decideOvertimeAction } from "@/lib/overtime/actions";
 import { loadActionTiles, type ActionTile } from "./service";
 import { canSnooze, resolveSnoozeOption } from "./snooze";
 import { APPROVE_INLINE } from "./kinds";
@@ -139,9 +140,10 @@ export async function approveFromTileAction(
     };
   }
 
-  // Overtime is decided on its own page until the real action replaces this.
+  // Approving overtime may need minutes, so it is done on the Overtime
+  // page; a reject with its reason can come from the tile (below).
   if (request.kind === "OVERTIME_REQUEST") {
-    return { ok: false, error: "Open the Overtime page to decide this." };
+    return { ok: false, error: "Approving means deciding the minutes that count. Open it to decide." };
   }
 
   const result =
@@ -161,6 +163,61 @@ export async function approveFromTileAction(
 
   await recordAuditEvent(session, {
     action: "action_request.approved_from_tile",
+    entityType: request.subjectType,
+    entityId: request.subjectId,
+    metadata: { kind: request.kind, actionRequestId: request.id },
+  });
+
+  return { ok: true, message: result.message };
+}
+
+const rejectSchema = z.object({
+  actionRequestId: z.string().uuid(),
+  reason: z.string().trim().min(1, "Rejecting needs a reason.").max(500),
+});
+
+/**
+ * Reject from the tile, with the reason typed on it. Only overtime, whose
+ * approval needs the full page (minutes) but whose rejection needs nothing
+ * more than the reason. Delegates to the same action the Overtime page
+ * calls, with its checks, audit and notification.
+ */
+export async function rejectFromTileAction(
+  input: z.input<typeof rejectSchema>,
+): Promise<TileResult> {
+  const parsed = rejectSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "That didn't work. Try again." };
+  }
+
+  const session = await requireSession();
+  const recipient = await getDb().actionRequestRecipient.findFirst({
+    where: {
+      actionRequestId: parsed.data.actionRequestId,
+      userId: session.user.id,
+      tenantId: session.tenant.id,
+    },
+    include: { actionRequest: true },
+  });
+  if (!recipient) return { ok: false, error: "That's no longer waiting for you." };
+
+  const request = recipient.actionRequest;
+  if (request.status === "RESOLVED") {
+    return { ok: false, error: "Someone has already dealt with this." };
+  }
+  if (request.kind !== "OVERTIME_REQUEST") {
+    return { ok: false, error: "Open it to decide." };
+  }
+
+  const result = await decideOvertimeAction({
+    requestId: request.subjectId,
+    decision: "REJECTED",
+    reason: parsed.data.reason,
+  });
+  if (!result.ok) return { ok: false, error: result.error };
+
+  await recordAuditEvent(session, {
+    action: "action_request.rejected_from_tile",
     entityType: request.subjectType,
     entityId: request.subjectId,
     metadata: { kind: request.kind, actionRequestId: request.id },

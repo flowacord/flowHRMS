@@ -406,3 +406,22 @@ export function approvedMinutesRefusal(input: {
 export function effectiveRate(policy: WorkPolicy, personRate: number | null): number {
   return personRate != null && Number.isFinite(personRate) ? personRate : policy.overtimeRatePerHour;
 }
+
+/* ------------------------------------------------------------------------
+ * Notification copy
+ * --------------------------------------------------------------------- */
+
+/** Notification titles stay within this many characters. */
+export const NOTIFICATION_TITLE_MAX = 60;
+
+/**
+ * "‹Name› started overtime at 8:30 PM". A long name is shortened, never
+ * the time, so the title stays within 60 characters.
+ */
+export function overtimeStartedTitle(name: string, time: string): string {
+  const suffix = ` started overtime at ${time}`;
+  const room = Math.max(1, NOTIFICATION_TITLE_MAX - suffix.length);
+  const trimmed = name.trim();
+  const shown = trimmed.length <= room ? trimmed : `${trimmed.slice(0, room - 1).trimEnd()}…`;
+  return `${shown}${suffix}`;
+}

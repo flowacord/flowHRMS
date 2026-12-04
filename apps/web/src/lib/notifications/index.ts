@@ -6,6 +6,8 @@ import type { AppSession } from "@/lib/auth/types";
 import { approversInScope } from "@/lib/authz/record-scope";
 import { proofReviewHref } from "@/lib/tasks/links";
 import { queuePushes, sendSoon, type PushOptions } from "@/lib/push/outbox";
+import { formatClockTime, formatDuration } from "@/lib/attendance/policy";
+import { overtimeStartedTitle } from "@/lib/overtime/policy";
 
 /**
  * In-app notifications (MODULES.md: Notifications is a CORE module).
@@ -290,6 +292,77 @@ async function passwordChanged(session: AppSession, at: Date): Promise<void> {
   }, { urgent: true });
 }
 
+/**
+ * Someone started overtime — for the people who may approve it (named by
+ * lib/overtime/service.ts, never the person themselves). Overtime only:
+ * nothing here describes how the minutes are worked out.
+ */
+async function overtimeStarted(
+  tenantId: string,
+  userIds: readonly string[],
+  name: string,
+  at: Date,
+  timezone: string,
+): Promise<void> {
+  const title = overtimeStartedTitle(name, formatClockTime(at, timezone));
+  await Promise.all(
+    [...new Set(userIds)].map((userId) =>
+      create(
+        {
+          tenantId,
+          userId,
+          title,
+          body: "Approve or reject it on the Overtime page.",
+          href: "/admin/attendance/overtime",
+        },
+        { event: "overtime_requested" },
+      ),
+    ),
+  );
+}
+
+/** The decision on someone's overtime, for them. */
+async function overtimeDecision(
+  session: AppSession,
+  userId: string,
+  decision: "APPROVED" | "REJECTED",
+  /** Approved minutes; null while the overtime is still running. */
+  minutes: number | null,
+  dateLabel: string,
+  reason?: string,
+): Promise<void> {
+  const title =
+    decision === "REJECTED"
+      ? "Your overtime was not approved"
+      : minutes == null
+        ? "Your overtime was approved"
+        : `Your overtime was approved (${formatDuration(minutes)})`;
+  const body =
+    decision === "REJECTED"
+      ? `${dateLabel}: ${reason ?? ""}`.trim()
+      : minutes == null
+        ? `${dateLabel}. Your minutes are counted when the overtime ends.`
+        : `${dateLabel}.`;
+  await create(
+    { tenantId: session.tenant.id, userId, title: title.slice(0, 60), body, href: "/attendance" },
+    { event: "overtime_decided" },
+  );
+}
+
+/** Still at work after the automatic check-out: overtime can be started. */
+async function overtimeReminder(tenantId: string, userId: string): Promise<void> {
+  await create(
+    {
+      tenantId,
+      userId,
+      title: "Still at work? Start overtime",
+      body: "Check in again to start your overtime.",
+      href: "/attendance",
+    },
+    { event: "overtime_reminder" },
+  );
+}
+
 export const notify = {
   passwordChanged,
   fieldVisit,
@@ -302,6 +375,9 @@ export const notify = {
   proofDecision,
   performanceMoment,
   expenseUpdate,
+  overtimeStarted,
+  overtimeDecision,
+  overtimeReminder,
 };
 
 /** Unread count for the top-bar bell. */
