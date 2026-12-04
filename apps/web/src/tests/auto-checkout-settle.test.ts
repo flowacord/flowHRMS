@@ -128,6 +128,26 @@ describe("settleAutoCheckOuts", () => {
     expect(h.punchUpdates).toEqual([{ id: "p2", at: ist(22) }]);
   });
 
+  it("does not auto-close a visit opened after the day's cut-off", async () => {
+    h.policy = { autoCheckOut: true, autoCheckOutAfterMinutes: 0, lastCheckOutMinutes: 22 * 60 };
+    h.open = [
+      punch({
+        id: "p3",
+        sequence: 2,
+        checkInAt: ist(22, 30),
+        record: {
+          id: "r1",
+          membershipId: "m1",
+          checkInAt: ist(10),
+          policySnapshot: { shift: SHIFT },
+          membership: { shift: null },
+        },
+      }),
+    ];
+    await run(ist(23, 30));
+    expect(h.punchUpdates).toEqual([]);
+  });
+
   it("clamps an out-of-range stored cut-off", async () => {
     h.policy = { autoCheckOut: true, autoCheckOutAfterMinutes: 0, lastCheckOutMinutes: 5000 };
     h.open = [punch({ checkInAt: ist(10) })];
@@ -165,6 +185,13 @@ describe("settleAutoCheckOuts", () => {
       // the record's check-out moves, the auto check-out mark does not
       expect(h.recordUpdates).toEqual([{ id: "r1", data: { checkOutAt: ist(22) } }]);
       expect(closed).toEqual([]);
+    });
+
+    it("is left open when it began after the cut-off", async () => {
+      h.open = [{ ...overtime(), checkInAt: ist(22, 30) }];
+      await run(ist(23, 30));
+      expect(h.punchUpdates).toEqual([]);
+      expect(h.finish).not.toHaveBeenCalled();
     });
 
     it("is never closed at the shift end when there is no cut-off", async () => {

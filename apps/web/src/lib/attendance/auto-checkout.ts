@@ -105,7 +105,8 @@ export async function settleAutoCheckOuts(input: {
         lastCheckOutMinutes: work.lastCheckOutMinutes,
         timezone,
       });
-      if (!cutoff || cutoff > now) continue;
+      // A visit opened after the cut-off is left as it is.
+      if (!cutoff || cutoff > now || cutoff <= punch.checkInAt) continue;
       const shut = await db.$transaction(async (tx) => {
         const { count } = await tx.attendancePunch.updateMany({
           where: { id: punch.id, checkOutAt: null },

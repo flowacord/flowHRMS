@@ -1019,6 +1019,8 @@ export function autoCheckOutTime(input: {
   const cutoff = cutoffAfter({ after: dayStart, checkInAt: dayStart, lastCheckOutMinutes: lastCheckOut, timezone });
   if (cutoff && cutoff < at) at = cutoff;
 
+  // A visit opened after the day's cut-off has no closing time of its own.
+  if (at.getTime() <= checkInAt.getTime()) return null;
   if (at.getTime() - checkInAt.getTime() > MAX_OPEN_VISIT_HOURS * 3_600_000) {
     return null;
   }

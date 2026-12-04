@@ -17,6 +17,7 @@ import {
   minutesInTimezone,
   NO_WORK_LOCATION,
   workDateInTimezone,
+  workedMinutes,
 } from "@/lib/attendance/policy";
 import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
@@ -601,8 +602,13 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const workedMs = now.getTime() - new Date(record.checkInAt).getTime();
-      const workedHours = (workedMs / 3600000).toFixed(1);
+      // Summed from the day's visits after this close: the gap between
+      // visits and any overtime are not part of the shift duration.
+      const dayPunches = await db.attendancePunch.findMany({
+        where: { tenantId, recordId: record.id },
+        select: { checkInAt: true, checkOutAt: true, kind: true },
+      });
+      const workedHours = (workedMinutes(dayPunches, now) / 60).toFixed(1);
 
       return NextResponse.json({
         ok: true,
