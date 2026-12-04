@@ -398,3 +398,19 @@ describe("workedMinutes and overtime", () => {
     ).toBe(540);
   });
 });
+
+import { attendanceSaveRefusal, readWorkPolicy as readWP } from "@/lib/overtime/policy";
+
+describe("attendanceSaveRefusal", () => {
+  const on = readWP({ autoCheckOut: false, overtimeEnabled: true, lastCheckOutMinutes: 1260 });
+  it("explains switching Auto check-out off", () => {
+    expect(attendanceSaveRefusal({ autoCheckOut: false }, on, { geofenceOn: true })).toMatch(
+      /^To switch Auto check-out off/,
+    );
+  });
+  it("checks the geofence only when the patch turns overtime on", () => {
+    const ok = readWP({ autoCheckOut: true, overtimeEnabled: true, lastCheckOutMinutes: 1260 });
+    expect(attendanceSaveRefusal({ radiusM: 100 }, ok, { geofenceOn: false })).toBeNull();
+    expect(attendanceSaveRefusal({ overtimeEnabled: true }, ok, { geofenceOn: false })).toMatch(/Permitted-area/);
+  });
+});

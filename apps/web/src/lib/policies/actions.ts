@@ -16,7 +16,7 @@ import {
   OVERTIME_REMINDER_MIN_MINUTES,
   mergeAttendancePolicy,
   readWorkPolicy,
-  workPolicyRefusal,
+  attendanceSaveRefusal,
 } from "@/lib/overtime/policy";
 import { geofenceIsOn } from "@/lib/overtime/geofence";
 import {
@@ -107,8 +107,8 @@ export async function saveAttendancePolicyAction(
   const current = await getPolicy<Record<string, unknown>>(session.tenant.id, "attendance");
   const value = mergeAttendancePolicy(current, parsed.data, new Date());
   const work = readWorkPolicy(value);
-  const refusal = workPolicyRefusal(work, {
-    geofenceOn: work.overtimeEnabled ? await geofenceIsOn(session) : true,
+  const refusal = attendanceSaveRefusal(parsed.data, work, {
+    geofenceOn: parsed.data.overtimeEnabled === true ? await geofenceIsOn(session) : true,
   });
   if (refusal) return { ok: false, error: refusal };
 

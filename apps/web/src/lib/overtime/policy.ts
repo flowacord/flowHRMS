@@ -188,6 +188,27 @@ export function mergeAttendancePolicy(
   };
 }
 
+/**
+ * Why a settings save can't go ahead, for writers that merge a patch onto
+ * the stored policy. `geofenceOn` only matters when the patch itself sets
+ * overtimeEnabled to true, so callers resolve it only then (pass true
+ * otherwise): a later loss of the Permitted-area check never blocks
+ * unrelated saves. Switching Auto check-out off while overtime or a last
+ * check-out time is still set gets its own message.
+ */
+export function attendanceSaveRefusal(
+  patch: AttendancePolicyPatch,
+  merged: WorkPolicy,
+  opts: { geofenceOn: boolean },
+): string | null {
+  if (patch.autoCheckOut === false && (merged.overtimeEnabled || merged.lastCheckOutMinutes != null)) {
+    return "To switch Auto check-out off, first turn off Overtime and clear the last check-out time in Overtime and working hours.";
+  }
+  return workPolicyRefusal(merged, {
+    geofenceOn: patch.overtimeEnabled === true ? opts.geofenceOn : true,
+  });
+}
+
 /* ------------------------------------------------------------------------
  * Starting overtime (§6.4)
  * --------------------------------------------------------------------- */

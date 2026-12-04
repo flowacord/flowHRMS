@@ -11,7 +11,7 @@ import {
   OVERTIME_REMINDER_MIN_MINUTES,
   mergeAttendancePolicy,
   readWorkPolicy,
-  workPolicyRefusal,
+  attendanceSaveRefusal,
   type AttendancePolicyPatch,
 } from "@/lib/overtime/policy";
 import { geofenceIsOn } from "@/lib/overtime/geofence";
@@ -371,8 +371,12 @@ export async function PUT(req: NextRequest) {
       new Date(),
     );
     const nextWork = readWorkPolicy(attendanceUpdate);
-    const refusal = workPolicyRefusal(nextWork, {
-      geofenceOn: nextWork.overtimeEnabled ? await geofenceIsOn(session) : true,
+    const patchSent: AttendancePolicyPatch = {
+      autoCheckOut: typeof autoCheckOut === "boolean" ? autoCheckOut : undefined,
+      overtimeEnabled: work.overtimeEnabled,
+    };
+    const refusal = attendanceSaveRefusal(patchSent, nextWork, {
+      geofenceOn: work.overtimeEnabled === true ? await geofenceIsOn(session) : true,
     });
     if (refusal) return bad(refusal);
 

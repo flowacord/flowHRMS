@@ -137,9 +137,9 @@ describe("saveAttendancePolicyAction", () => {
     });
   });
 
-  it("refuses overtime with the geofence off, and saves nothing", async () => {
+  it("refuses turning overtime on with the geofence off, and saves nothing", async () => {
     h.geofenceOn = false;
-    const r = await saveAttendancePolicyAction({ overtimeMinimumMinutes: 30 });
+    const r = await saveAttendancePolicyAction({ overtimeEnabled: true });
     expect(r).toEqual({
       ok: false,
       error: "Overtime needs the Permitted-area check switched on in Module Management.",
@@ -151,6 +151,23 @@ describe("saveAttendancePolicyAction", () => {
   it("refuses overtime without a last check-out time", async () => {
     const r = await saveAttendancePolicyAction({ lastCheckOutMinutes: null });
     expect(r).toEqual({ ok: false, error: "Set a last check-out time to use overtime." });
+    expect(h.saved).toHaveLength(0);
+  });
+
+  it("saves radius only when the geofence is off but overtime was already stored on", async () => {
+    h.geofenceOn = false;
+    const r = await saveAttendancePolicyAction({ radiusM: 250 });
+    expect(r.ok).toBe(true);
+    expect(h.saved[0]).toMatchObject({ radiusM: 250, overtimeEnabled: true });
+  });
+
+  it("explains how to switch Auto check-out off while overtime is on", async () => {
+    const r = await saveAttendancePolicyAction({ autoCheckOut: false });
+    expect(r).toEqual({
+      ok: false,
+      error:
+        "To switch Auto check-out off, first turn off Overtime and clear the last check-out time in Overtime and working hours.",
+    });
     expect(h.saved).toHaveLength(0);
   });
 
@@ -179,9 +196,23 @@ describe("PUT /api/v1/attendance/rules", () => {
     });
   });
 
-  it("refuses overtime with the geofence off before saving anything", async () => {
+  it("saves unrelated fields when the geofence is off but overtime was stored on", async () => {
     h.geofenceOn = false;
-    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM" });
+    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", geofenceRadiusMeters: 250 });
+    expect(res.status).toBe(200);
+    expect(h.saved[0]).toMatchObject({ radiusM: 250, overtimeEnabled: true });
+  });
+
+  it("gives the Auto check-out off message while overtime is on", async () => {
+    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", autoCheckOut: false });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/^To switch Auto check-out off/);
+    expect(h.saved).toHaveLength(0);
+  });
+
+  it("refuses turning overtime on with the geofence off before saving anything", async () => {
+    h.geofenceOn = false;
+    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", overtimeEnabled: true });
     expect(res.status).toBe(400);
     expect(h.saved).toHaveLength(0);
   });
