@@ -15,6 +15,7 @@ import {
   type AttendancePolicyPatch,
 } from "@/lib/overtime/policy";
 import { geofenceIsOn } from "@/lib/overtime/geofence";
+import { attendanceSaveContext } from "@/lib/overtime/settings-guard";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { evaluateAccess } from "@/lib/authz/flags";
@@ -377,10 +378,17 @@ export async function PUT(req: NextRequest) {
     const patchSent: AttendancePolicyPatch = {
       autoCheckOut: typeof autoCheckOut === "boolean" ? autoCheckOut : undefined,
       overtimeEnabled: work.overtimeEnabled,
+      lastCheckOutMinutes: work.lastCheckOutMinutes,
     };
-    const refusal = attendanceSaveRefusal(patchSent, nextWork, {
-      geofenceOn: work.overtimeEnabled === true ? await geofenceIsOn(session) : true,
-    });
+    const refusal = attendanceSaveRefusal(
+      patchSent,
+      nextWork,
+      // The default shift is saved by this same request: the last check-out
+      // time is checked against the times being saved.
+      await attendanceSaveContext(session, patchSent, readWorkPolicy(currentAttendance), {
+        defaultShift: { name, startMinutes, endMinutes },
+      }),
+    );
     if (refusal) return bad(refusal);
 
     // The late rule is a payroll policy: on the web it needs the Payroll

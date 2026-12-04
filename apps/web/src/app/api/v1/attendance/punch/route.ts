@@ -327,8 +327,15 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // If checking out and no record today, check if punch-out belongs to an overnight shift started yesterday
-    if (!record && action === "check-out" && previousUnclosed) {
+    // If checking out and no open record today, check if punch-out belongs to
+    // an overnight shift started yesterday — or to overtime started after
+    // midnight on yesterday's day (spec 2026-12-05-overtime §6.4), whose
+    // OVERTIME punch is open on that earlier record.
+    if (
+      action === "check-out" &&
+      previousUnclosed &&
+      (!record || (record.checkInAt && record.checkOutAt && previousStillRunning))
+    ) {
       // Too long ago to be one stretch of work — refused, as on the web
       // (lib/attendance/actions.ts → checkOutAction).
       if (!previousStillRunning) {
@@ -379,7 +386,9 @@ export async function POST(req: NextRequest) {
       // Overtime comes first (spec 2026-12-05-overtime §6.4), with the web's
       // own decision (lib/overtime/punch.ts): a day the automatic check-out
       // closed re-opens as overtime from inside the work area, whether or
-      // not a second visit is allowed. "none" leaves everything below as it was.
+      // not a second visit is allowed — today's, or yesterday's while its
+      // cut-off is still to come after midnight. "none" leaves everything
+      // below as it was.
       const overtime = await overtimeAtCheckIn(session, {
         record,
         outcome: locationOutcome,
@@ -388,9 +397,9 @@ export async function POST(req: NextRequest) {
       if (overtime.intent.kind === "refuse") {
         return NextResponse.json({ ok: false, error: overtime.intent.error }, { status: 409 });
       }
-      if (overtime.intent.kind === "start" && record) {
+      if (overtime.intent.kind === "start" && overtime.recordId) {
         await startOvertime(session, {
-          recordId: record.id,
+          recordId: overtime.recordId,
           at: now,
           clientAt: typeof timestamp === "number" && timestamp > 0 ? new Date(timestamp) : null,
           // The phone sends its location fix time on every punch; that is

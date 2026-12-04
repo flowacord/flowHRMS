@@ -16,6 +16,7 @@ import {
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 import { loadTodayOvertime } from "@/lib/overtime/punch";
+import { earlierOvertimeDay } from "@/lib/overtime/earlier-day";
 import { closedDayStatus, outsideAreaOverLimit } from "@/lib/overtime/screens";
 import { loadWorkPolicy } from "@/lib/overtime/service";
 
@@ -155,20 +156,42 @@ export async function GET(req: NextRequest) {
     const shiftStartTimeStr = `${String(shiftStartH % 12 || 12).padStart(2, "0")}:${String(shiftStartM).padStart(2, "0")} ${shiftStartH >= 12 ? "PM" : "AM"}`;
     const shiftEndTimeStr = `${String(shiftEndH % 12 || 12).padStart(2, "0")}:${String(shiftEndM).padStart(2, "0")} ${shiftEndH >= 12 ? "PM" : "AM"}`;
 
+    // The company's work settings, read once: overtime, the recent days and
+    // the roster use them.
+    const workPolicy = await loadWorkPolicy(tenantId);
+
     // Query today's attendance record for caller
-    const record = await db.attendanceRecord.findFirst({
+    const recordInclude = {
+      punches: { orderBy: { sequence: "asc" as const } },
+      branch: true,
+    };
+    const todayRecord = await db.attendanceRecord.findFirst({
       where: {
         tenantId,
         membershipId,
         workDate,
       },
-      include: {
-        punches: {
-          orderBy: { sequence: "asc" },
-        },
-        branch: true,
-      },
+      include: recordInclude,
     });
+    // After midnight, yesterday's day may still own its overtime (its
+    // cut-off is still to come, or its overtime is running): the screen
+    // shows that day, so the button says "Start overtime" / "Check out" as
+    // the check-in tap will treat it (lib/overtime/punch.ts).
+    const earlierDay = await earlierOvertimeDay({
+      tenantId,
+      membershipId,
+      timezone: tz,
+      today: todayRecord,
+      now: new Date(),
+      policy: workPolicy,
+      geofenceOn: locationRequired,
+    });
+    const record = earlierDay
+      ? ((await db.attendanceRecord.findFirst({
+          where: { id: earlierDay.id, tenantId, membershipId },
+          include: recordInclude,
+        })) ?? todayRecord)
+      : todayRecord;
 
     const isCheckedIn = Boolean(record?.checkInAt && !record?.checkOutAt);
     const isCompleted = Boolean(record?.checkInAt && record?.checkOutAt);
@@ -213,8 +236,6 @@ export async function GET(req: NextRequest) {
     // Today's overtime and working hours (spec 2026-12-05-overtime §6.12),
     // the same state the web's check-in card shows. The shift recorded
     // with the check-in where kept, as the automatic check-out reads it.
-    // The settings are read once: the recent days and the roster use them.
-    const workPolicy = await loadWorkPolicy(tenantId);
     const fallbackShift = {
       startMinutes: shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes,
       endMinutes: shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes,
@@ -222,6 +243,7 @@ export async function GET(req: NextRequest) {
     const overtime = await loadTodayOvertime({
       tenantId,
       roleKey: session.membership.roleKey,
+      geofenceOn: locationRequired,
       timezone: tz,
       record: record
         ? {

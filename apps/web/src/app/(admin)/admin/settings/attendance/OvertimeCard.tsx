@@ -81,7 +81,10 @@ export function OvertimeCard({
       const result = await saveAttendancePolicyAction({
         dayCountedBy,
         lastCheckOutMinutes: lastOn ? toMinutes(lastTime) : null,
-        overtimeEnabled: overtimeOn,
+        // Sent only when switched: re-saving the card while overtime is
+        // stored on (the Permitted-area check since switched off) is not a
+        // new switch-on.
+        ...(overtimeOn !== policy.overtimeEnabled ? { overtimeEnabled: overtimeOn } : {}),
         overtimeMinimumMinutes: Number(minimum || 0),
         overtimeReminderMinutes: Number(reminder || 30),
         overtimeRatePerHour: Number(rate || 0),

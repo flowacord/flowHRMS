@@ -18,7 +18,7 @@ import {
   readWorkPolicy,
   attendanceSaveRefusal,
 } from "@/lib/overtime/policy";
-import { geofenceIsOn } from "@/lib/overtime/geofence";
+import { attendanceSaveContext } from "@/lib/overtime/settings-guard";
 import {
   describeWeekdays,
   isDateKey,
@@ -107,9 +107,11 @@ export async function saveAttendancePolicyAction(
   const current = await getPolicy<Record<string, unknown>>(session.tenant.id, "attendance");
   const value = mergeAttendancePolicy(current, parsed.data, new Date());
   const work = readWorkPolicy(value);
-  const refusal = attendanceSaveRefusal(parsed.data, work, {
-    geofenceOn: parsed.data.overtimeEnabled === true ? await geofenceIsOn(session) : true,
-  });
+  const refusal = attendanceSaveRefusal(
+    parsed.data,
+    work,
+    await attendanceSaveContext(session, parsed.data, readWorkPolicy(current)),
+  );
   if (refusal) return { ok: false, error: refusal };
 
   const { version, previous } = await setPolicy(

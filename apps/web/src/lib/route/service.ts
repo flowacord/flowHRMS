@@ -12,6 +12,7 @@ import { effectiveRadiusM } from "@/lib/attendance/policy";
 import { notify } from "@/lib/notifications";
 import {
   classifyPresence,
+  overtimeIsOn,
   overtimeWindow,
   pointInside,
   watchEnded,
@@ -118,6 +119,8 @@ async function afterHoursWindow(
   tenantId: string,
   membershipId: string,
   timezone: string,
+  /** The Permitted-area check: overtime — and its watch — is off without it. */
+  geofenceOn: boolean,
 ): Promise<AfterHours | null> {
   const record = await getDb().attendanceRecord.findFirst({
     where: { tenantId, membershipId, checkInAt: { not: null } },
@@ -133,7 +136,7 @@ async function afterHoursWindow(
   });
   if (!record?.checkInAt) return null;
   const policy = await loadWorkPolicy(tenantId);
-  if (!policy.overtimeEnabled) return null;
+  if (!overtimeIsOn(policy, geofenceOn)) return null;
   // The cut-off belongs to the working day: it follows the day's first
   // check-in, as the settle that closes overtime works it out.
   const checkInAt = record.punches[0]?.checkInAt ?? record.checkInAt;
@@ -214,7 +217,8 @@ async function standingDetail(session: AppSession, now: Date): Promise<StandingD
   let areas: PresenceArea[] = [];
   let watch: RouteStanding["watch"] = null;
   if (enrolled && consented && !day) {
-    afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone);
+    // Recording on means the Permitted-area check is on (routeTrackingOn).
+    afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone, companyOn);
     if (
       afterHours &&
       !afterHours.overtimeStarted &&
@@ -330,7 +334,7 @@ export async function ingestRoute(
     standing.consented &&
     times.some((t) => punchFor(new Date(t)) === null)
   ) {
-    afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone);
+    afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone, standing.companyOn);
   }
   const dayFor = (at: Date): string | null => {
     const punched = punchFor(at);

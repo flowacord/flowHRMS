@@ -130,6 +130,8 @@ export default function AttendanceRulesScreen() {
   const [lastOn, setLastOn] = useState(false);
   const [lastMinutes, setLastMinutes] = useState(21 * 60);
   const [overtimeOn, setOvertimeOn] = useState(false);
+  // As read from the server, so a save sends overtimeEnabled only when switched.
+  const [overtimeStored, setOvertimeStored] = useState(false);
   const [minimumText, setMinimumText] = useState('30');
   const [reminderText, setReminderText] = useState('30');
   const [rateText, setRateText] = useState('0');
@@ -197,6 +199,7 @@ export default function AttendanceRulesScreen() {
         setLastOn(data.lastCheckOutMinutes != null);
         setLastMinutes(data.lastCheckOutMinutes ?? 21 * 60);
         setOvertimeOn(Boolean(data.overtimeEnabled));
+        setOvertimeStored(Boolean(data.overtimeEnabled));
         setMinimumText(String(data.overtimeMinimumMinutes ?? 30));
         setReminderText(String(data.overtimeReminderMinutes ?? 30));
         setRateText(String(data.overtimeRatePerHour ?? 0));
@@ -354,7 +357,9 @@ export default function AttendanceRulesScreen() {
           ? {
               dayCountedBy,
               lastCheckOutMinutes: lastOn ? lastMinutes : null,
-              overtimeEnabled: overtimeOn,
+              // Sent only when switched, as on the web card: a re-save with
+              // overtime stored on is not a new switch-on.
+              ...(overtimeOn !== overtimeStored ? { overtimeEnabled: overtimeOn } : {}),
               overtimeMinimumMinutes: Number(minimumText || 0),
               overtimeReminderMinutes: Number(reminderText || 30),
               overtimeRatePerHour: rate,

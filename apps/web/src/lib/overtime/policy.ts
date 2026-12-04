@@ -15,6 +15,7 @@ import {
   formatClockTime,
   formatDuration,
   isAutoCheckedOut,
+  isVisitStale,
   nextAutoCheckOutPolicy,
   personalEnd,
   shiftLengthMinutes,
@@ -24,6 +25,7 @@ import {
   type TodayOvertime,
   type WorkedPunch,
 } from "@/lib/attendance/policy";
+import { formatShiftRange } from "@/lib/attendance/shifts";
 
 export {
   cutoffAfter,
@@ -196,24 +198,95 @@ export function mergeAttendancePolicy(
 }
 
 /**
+ * Overtime is on only while the company's Permitted-area check
+ * (`ATTENDANCE.geofence`) is on too: without it nothing can say the person
+ * is at work. Stored "on" with the check later switched off behaves as
+ * off everywhere — check-in, today's card, the after-hours watch and its
+ * reminder — so check-ins work as they did before overtime.
+ */
+export function overtimeIsOn(policy: WorkPolicy, geofenceOn: boolean): boolean {
+  return policy.overtimeEnabled && geofenceOn;
+}
+
+/** A shift as the settings check reads it. */
+export interface ShiftSpan {
+  name: string;
+  startMinutes: number;
+  endMinutes: number;
+}
+
+/**
+ * Is this time of day strictly inside the shift, overnight shifts
+ * included? 22:00–06:00 holds 23:00 and 02:00; 10:00–19:00 holds 12:00
+ * but not 19:00 or 01:00.
+ */
+export function timeInsideShift(minutes: number, shift: ShiftSpan): boolean {
+  const offset = (((minutes - shift.startMinutes) % 1440) + 1440) % 1440;
+  return offset > 0 && offset < shiftLengthMinutes(shift);
+}
+
+export const OVERTIME_RUNNING_REFUSAL = "Someone is working overtime right now. Try again after it ends.";
+
+/**
+ * Does this save switch overtime off, clear the last check-out time or
+ * switch Auto check-out off? Each would leave an open overtime visit with
+ * no end, so the writers refuse them while one is open.
+ */
+export function turnsOvertimeOff(patch: AttendancePolicyPatch, previous: WorkPolicy): boolean {
+  return (
+    (patch.overtimeEnabled === false && previous.overtimeEnabled) ||
+    (patch.lastCheckOutMinutes === null && previous.lastCheckOutMinutes != null) ||
+    (patch.autoCheckOut === false && previous.autoCheckOut)
+  );
+}
+
+/**
  * Why a settings save can't go ahead, for writers that merge a patch onto
- * the stored policy. `geofenceOn` only matters when the patch itself sets
- * overtimeEnabled to true, so callers resolve it only then (pass true
- * otherwise): a later loss of the Permitted-area check never blocks
- * unrelated saves. Switching Auto check-out off while overtime or a last
- * check-out time is still set gets its own message.
+ * the stored policy (`previous`).
+ *
+ * - While someone's overtime is open (`overtimeRunning`), overtime can't
+ *   be switched off, the last check-out time cleared or Auto check-out
+ *   switched off.
+ * - Switching Auto check-out off while overtime or a last check-out time
+ *   is still set gets its own message.
+ * - A last check-out time sent by the writer must fall outside every
+ *   shift of the company (`shifts`), or it would cut those shifts short.
+ * - `geofenceOn` only matters when the patch switches overtime on (it was
+ *   off), so callers resolve it only then (pass true otherwise): a later
+ *   loss of the Permitted-area check never blocks other saves, and
+ *   re-saving with overtime still on is not a new switch-on.
  */
 export function attendanceSaveRefusal(
   patch: AttendancePolicyPatch,
   merged: WorkPolicy,
-  opts: { geofenceOn: boolean },
+  opts: {
+    geofenceOn: boolean;
+    previous: WorkPolicy;
+    shifts: readonly ShiftSpan[];
+    overtimeRunning: boolean;
+  },
 ): string | null {
+  if (opts.overtimeRunning && turnsOvertimeOff(patch, opts.previous)) return OVERTIME_RUNNING_REFUSAL;
   if (patch.autoCheckOut === false && (merged.overtimeEnabled || merged.lastCheckOutMinutes != null)) {
     return "To switch Auto check-out off, first turn off Overtime and clear the last check-out time in Overtime and working hours.";
   }
+  if (typeof patch.lastCheckOutMinutes === "number" && merged.lastCheckOutMinutes != null) {
+    const at = merged.lastCheckOutMinutes;
+    const shift = opts.shifts.find((s) => timeInsideShift(at, s));
+    if (shift) {
+      // "the Night shift", but "the General shift", not "the General shift shift".
+      const label = /\bshift$/i.test(shift.name.trim()) ? shift.name.trim() : `${shift.name.trim()} shift`;
+      return `The last check-out time falls inside the ${label} (${formatShiftRange(shift.startMinutes, shift.endMinutes)}). Pick a time outside every shift.`;
+    }
+  }
   return workPolicyRefusal(merged, {
-    geofenceOn: patch.overtimeEnabled === true ? opts.geofenceOn : true,
+    geofenceOn: switchesOvertimeOn(patch, opts.previous) ? opts.geofenceOn : true,
   });
+}
+
+/** Does this save switch overtime on (it was off)? Only then is the Permitted-area check asked. */
+export function switchesOvertimeOn(patch: AttendancePolicyPatch, previous: WorkPolicy): boolean {
+  return patch.overtimeEnabled === true && !previous.overtimeEnabled;
 }
 
 /* ------------------------------------------------------------------------
@@ -303,15 +376,20 @@ export interface OvertimeDayRecord {
  */
 export function resolveOvertimeAtCheckIn(input: {
   policy: WorkPolicy;
+  /** The Permitted-area check: overtime is off without it (overtimeIsOn). */
+  geofenceOn: boolean;
   roleKey: string;
-  /** Today's record, as it stands before this tap; null on a first check-in. */
+  /** The working day's record, as it stands before this tap; null on a first check-in. */
   record: OvertimeDayRecord | null;
   hasOvertime: boolean;
   outcome: LocationOutcome;
   now: Date;
   timezone: string;
 }): { intent: OvertimeIntent; window: { from: Date; until: Date } | null } {
-  const { policy, record, timezone } = input;
+  const { record, timezone } = input;
+  const policy = overtimeIsOn(input.policy, input.geofenceOn)
+    ? input.policy
+    : { ...input.policy, overtimeEnabled: false };
   const dayClosedByAuto =
     record != null && record.checkInAt != null && isAutoCheckedOut(record);
   const window =
@@ -335,6 +413,47 @@ export function resolveOvertimeAtCheckIn(input: {
   return { intent, window };
 }
 
+/**
+ * May an earlier working day still hold this tap's overtime? Only when
+ * today has no check-in yet, or today was closed by the person (not by the
+ * automatic check-out, and not still open). Then a day whose cut-off is
+ * past midnight — or a night shift's — is looked at (carriesOvertimeNow).
+ */
+export function earlierDayMayCarryOvertime(today: OvertimeDayRecord | null): boolean {
+  if (!today?.checkInAt) return true;
+  return today.checkOutAt != null && !isAutoCheckedOut(today);
+}
+
+/**
+ * Does this earlier day still own the overtime at `now`? Yes while its
+ * overtime visit is open, or while it was closed by the automatic
+ * check-out and `now` is inside its overtime window (from the automatic
+ * check-out to the cut-off after the day's first check-in). So at 00:15,
+ * with a 01:00 cut-off, yesterday's day can still start — or end — its
+ * overtime instead of a new day being opened.
+ */
+export function carriesOvertimeNow(input: {
+  record: OvertimeDayRecord & { punches: ReadonlyArray<{ kind?: string; checkInAt: Date; checkOutAt: Date | null }> };
+  policy: WorkPolicy;
+  timezone: string;
+  now: Date;
+}): boolean {
+  const { record, policy, timezone, now } = input;
+  if (
+    record.punches.some((p) => p.kind === "OVERTIME" && !p.checkOutAt && !isVisitStale(p.checkInAt, now))
+  ) {
+    return true;
+  }
+  if (!record.checkInAt || !record.checkOutAt || !isAutoCheckedOut(record)) return false;
+  const window = overtimeWindow({
+    autoCheckOutAt: record.checkOutAt,
+    checkInAt: record.checkInAt,
+    policy,
+    timezone,
+  });
+  return window != null && now >= window.from && now < window.until;
+}
+
 /** A day's overtime request, as todayOvertime reads it. */
 export interface OvertimeRequestState {
   id: string;
@@ -352,6 +471,8 @@ export interface OvertimeRequestState {
  */
 export function todayOvertime(input: {
   policy: WorkPolicy;
+  /** The Permitted-area check: overtime is off without it (overtimeIsOn). */
+  geofenceOn: boolean;
   roleKey: string;
   record: (OvertimeDayRecord & { punches: readonly WorkedPunch[] }) | null;
   request: OvertimeRequestState | null;
@@ -362,6 +483,7 @@ export function todayOvertime(input: {
   const { policy, record, request, shift, timezone, now } = input;
   const resolved = resolveOvertimeAtCheckIn({
     policy,
+    geofenceOn: input.geofenceOn,
     roleKey: input.roleKey,
     record,
     hasOvertime: request != null,
@@ -386,7 +508,7 @@ export function todayOvertime(input: {
   const punches = record?.punches ?? [];
   const checkInAt = record?.checkInAt ?? null;
   return {
-    enabled: policy.overtimeEnabled,
+    enabled: overtimeIsOn(policy, input.geofenceOn),
     canStart: resolved.intent.kind === "start",
     running: punches.some((p) => p.kind === "OVERTIME" && !p.checkOutAt),
     window: window ? { from: window.from.toISOString(), until: window.until.toISOString() } : null,

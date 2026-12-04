@@ -421,18 +421,162 @@ describe("workedMinutes and overtime", () => {
   });
 });
 
-import { attendanceSaveRefusal, readWorkPolicy as readWP } from "@/lib/overtime/policy";
+import {
+  attendanceSaveRefusal,
+  carriesOvertimeNow,
+  earlierDayMayCarryOvertime,
+  OVERTIME_RUNNING_REFUSAL,
+  overtimeIsOn,
+  readWorkPolicy as readWP,
+  timeInsideShift,
+  turnsOvertimeOff,
+} from "@/lib/overtime/policy";
 
 describe("attendanceSaveRefusal", () => {
   const on = readWP({ autoCheckOut: false, overtimeEnabled: true, lastCheckOutMinutes: 1260 });
+  const ok = readWP({ autoCheckOut: true, overtimeEnabled: true, lastCheckOutMinutes: 1260 });
+  const off = readWP({ autoCheckOut: true });
+  const opts = (over: Partial<{ geofenceOn: boolean; previous: WorkPolicy; overtimeRunning: boolean; shifts: { name: string; startMinutes: number; endMinutes: number }[] }> = {}) => ({
+    geofenceOn: true,
+    previous: ok,
+    shifts: [],
+    overtimeRunning: false,
+    ...over,
+  });
+
   it("explains switching Auto check-out off", () => {
-    expect(attendanceSaveRefusal({ autoCheckOut: false }, on, { geofenceOn: true })).toMatch(
-      /^To switch Auto check-out off/,
+    expect(attendanceSaveRefusal({ autoCheckOut: false }, on, opts())).toMatch(/^To switch Auto check-out off/);
+  });
+
+  it("checks the geofence only when the patch switches overtime on (it was off)", () => {
+    expect(attendanceSaveRefusal({ radiusM: 100 }, ok, opts({ geofenceOn: false }))).toBeNull();
+    expect(attendanceSaveRefusal({ overtimeEnabled: true }, ok, opts({ geofenceOn: false, previous: off }))).toMatch(
+      /Permitted-area/,
     );
   });
-  it("checks the geofence only when the patch turns overtime on", () => {
+
+  it("lets a card that resends overtime on save while the geofence is off (I6)", () => {
+    // Stored on, the Permitted-area check switched off later: re-saving the
+    // card (which sends overtimeEnabled: true again) isn't a new switch-on.
+    expect(attendanceSaveRefusal({ overtimeEnabled: true, overtimeMinimumMinutes: 30 }, ok, opts({ geofenceOn: false }))).toBeNull();
+  });
+
+  describe("a last check-out time inside a shift (I2)", () => {
+    const night = { name: "Night", startMinutes: 22 * 60, endMinutes: 6 * 60 };
+    const day = { name: "Day", startMinutes: 10 * 60, endMinutes: 19 * 60 };
+    const at = (m: number) => readWP({ autoCheckOut: true, overtimeEnabled: true, lastCheckOutMinutes: m });
+
+    it("refuses a time strictly inside any shift, overnight shifts included", () => {
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: 23 * 60 }, at(23 * 60), opts({ shifts: [day, night] }))).toBe(
+        "The last check-out time falls inside the Night shift (22:00–06:00). Pick a time outside every shift.",
+      );
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: 120 }, at(120), opts({ shifts: [day, night] }))).toMatch(
+        /inside the Night shift/,
+      );
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: 12 * 60 }, at(12 * 60), opts({ shifts: [day, night] }))).toBe(
+        "The last check-out time falls inside the Day shift (10:00–19:00). Pick a time outside every shift.",
+      );
+    });
+
+    it("accepts a time at a shift's end or outside every shift", () => {
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: 19 * 60 }, at(19 * 60), opts({ shifts: [day] }))).toBeNull();
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: 60 }, at(60), opts({ shifts: [day] }))).toBeNull();
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: 21 * 60 }, at(21 * 60), opts({ shifts: [day, night] }))).toBeNull();
+    });
+
+    it("is unchanged when no time is sent or the time is cleared", () => {
+      expect(attendanceSaveRefusal({ radiusM: 100 }, at(12 * 60), opts({ shifts: [day] }))).toBeNull();
+      const cleared = readWP({ autoCheckOut: true });
+      expect(attendanceSaveRefusal({ lastCheckOutMinutes: null, overtimeEnabled: false }, cleared, opts({ shifts: [day] }))).toBeNull();
+    });
+  });
+
+  describe("while someone's overtime is open (I5)", () => {
+    it("refuses switching overtime off, clearing the time or switching Auto check-out off", () => {
+      const running = opts({ overtimeRunning: true });
+      expect(attendanceSaveRefusal({ overtimeEnabled: false }, { ...ok, overtimeEnabled: false }, running)).toBe(
+        OVERTIME_RUNNING_REFUSAL,
+      );
+      expect(
+        attendanceSaveRefusal({ lastCheckOutMinutes: null, overtimeEnabled: false }, readWP({ autoCheckOut: true }), running),
+      ).toBe("Someone is working overtime right now. Try again after it ends.");
+      expect(attendanceSaveRefusal({ autoCheckOut: false }, on, running)).toBe(OVERTIME_RUNNING_REFUSAL);
+    });
+
+    it("lets other saves through", () => {
+      expect(attendanceSaveRefusal({ overtimeMinimumMinutes: 15 }, ok, opts({ overtimeRunning: true }))).toBeNull();
+    });
+  });
+});
+
+describe("turnsOvertimeOff", () => {
+  const ok = readWP({ autoCheckOut: true, overtimeEnabled: true, lastCheckOutMinutes: 1260 });
+  it("is true only for a real change that leaves overtime without an end", () => {
+    expect(turnsOvertimeOff({ overtimeEnabled: false }, ok)).toBe(true);
+    expect(turnsOvertimeOff({ lastCheckOutMinutes: null }, ok)).toBe(true);
+    expect(turnsOvertimeOff({ autoCheckOut: false }, ok)).toBe(true);
+    expect(turnsOvertimeOff({ overtimeEnabled: true, lastCheckOutMinutes: 1200 }, ok)).toBe(false);
+    expect(turnsOvertimeOff({ overtimeEnabled: false }, readWP({}))).toBe(false);
+  });
+});
+
+describe("timeInsideShift", () => {
+  it("reads overnight shifts and leaves the edges out", () => {
+    const night = { name: "N", startMinutes: 1320, endMinutes: 360 };
+    expect(timeInsideShift(1380, night)).toBe(true);
+    expect(timeInsideShift(120, night)).toBe(true);
+    expect(timeInsideShift(1320, night)).toBe(false);
+    expect(timeInsideShift(360, night)).toBe(false);
+    expect(timeInsideShift(720, night)).toBe(false);
+    const day = { name: "D", startMinutes: 600, endMinutes: 1140 };
+    expect(timeInsideShift(720, day)).toBe(true);
+    expect(timeInsideShift(1140, day)).toBe(false);
+    expect(timeInsideShift(60, day)).toBe(false);
+  });
+});
+
+describe("overtimeIsOn (I6)", () => {
+  it("needs both the setting and the Permitted-area check", () => {
     const ok = readWP({ autoCheckOut: true, overtimeEnabled: true, lastCheckOutMinutes: 1260 });
-    expect(attendanceSaveRefusal({ radiusM: 100 }, ok, { geofenceOn: false })).toBeNull();
-    expect(attendanceSaveRefusal({ overtimeEnabled: true }, ok, { geofenceOn: false })).toMatch(/Permitted-area/);
+    expect(overtimeIsOn(ok, true)).toBe(true);
+    expect(overtimeIsOn(ok, false)).toBe(false);
+    expect(overtimeIsOn(readWP({}), true)).toBe(false);
+  });
+});
+
+describe("the earlier day after midnight (I1)", () => {
+  const policy = readWP({ autoCheckOut: true, overtimeEnabled: true, lastCheckOutMinutes: 60 });
+  // 5 Dec: in at 10:00 IST, closed at 19:00 IST by the auto check-out.
+  const inAt = new Date("2026-12-05T04:30:00.000Z");
+  const outAt = new Date("2026-12-05T13:30:00.000Z");
+  const closed = {
+    checkInAt: inAt,
+    checkOutAt: outAt,
+    policySnapshot: { autoCheckOut: { at: outAt.toISOString(), afterMinutes: 0, policyVersion: 1 } },
+    punches: [{ kind: "REGULAR", checkInAt: inAt, checkOutAt: outAt }],
+  };
+  const TZ_ = "Asia/Kolkata";
+
+  it("looks at the earlier day only when today can't hold overtime", () => {
+    expect(earlierDayMayCarryOvertime(null)).toBe(true);
+    expect(earlierDayMayCarryOvertime({ checkInAt: inAt, checkOutAt: null, policySnapshot: null })).toBe(false);
+    expect(earlierDayMayCarryOvertime({ checkInAt: inAt, checkOutAt: outAt, policySnapshot: null })).toBe(true);
+    expect(earlierDayMayCarryOvertime(closed)).toBe(false);
+  });
+
+  it("carries the overtime while its window (to 01:00) contains now", () => {
+    const at = (iso: string) => carriesOvertimeNow({ record: closed, policy, timezone: TZ_, now: new Date(iso) });
+    expect(at("2026-12-05T18:45:00.000Z")).toBe(true); // 00:15
+    expect(at("2026-12-05T19:30:00.000Z")).toBe(false); // 01:00, the cut-off
+    expect(carriesOvertimeNow({ record: { ...closed, policySnapshot: null }, policy, timezone: TZ_, now: new Date("2026-12-05T18:45:00.000Z") })).toBe(false);
+  });
+
+  it("carries an overtime visit still open on it", () => {
+    const running = {
+      ...closed,
+      checkOutAt: null,
+      punches: [...closed.punches, { kind: "OVERTIME", checkInAt: new Date("2026-12-05T18:45:00.000Z"), checkOutAt: null }],
+    };
+    expect(carriesOvertimeNow({ record: running, policy, timezone: TZ_, now: new Date("2026-12-05T19:10:00.000Z") })).toBe(true);
   });
 });

@@ -193,7 +193,8 @@ export async function checkInAction(
 
   // Overtime comes first (spec 2026-12-05-overtime §6.4): a day the
   // company's automatic check-out closed may be re-opened as overtime from
-  // inside the work area, whether or not a second visit is allowed. The
+  // inside the work area, whether or not a second visit is allowed — today,
+  // or yesterday while its cut-off is still to come after midnight. The
   // phone's punch API takes the same decision (lib/overtime/punch.ts).
   // "none" leaves everything below exactly as it was.
   const overtime = await overtimeAtCheckIn(session, {
@@ -204,9 +205,9 @@ export async function checkInAction(
   if (overtime.intent.kind === "refuse") {
     return { ok: false, error: overtime.intent.error };
   }
-  if (overtime.intent.kind === "start" && existing) {
+  if (overtime.intent.kind === "start" && overtime.recordId) {
     await startOvertime(session, {
-      recordId: existing.id,
+      recordId: overtime.recordId,
       at: effectiveAt,
       clientAt: captured.at,
       offline: isOffline,

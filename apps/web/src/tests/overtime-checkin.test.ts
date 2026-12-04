@@ -48,6 +48,7 @@ const autoClosed = {
 const decide = (over: Partial<Parameters<typeof resolveOvertimeAtCheckIn>[0]> = {}) =>
   resolveOvertimeAtCheckIn({
     policy: ON,
+    geofenceOn: true,
     roleKey: "EMPLOYEE",
     record: autoClosed,
     hasOvertime: false,
@@ -118,11 +119,19 @@ describe("resolveOvertimeAtCheckIn", () => {
   it("refuses a second overtime on the same day", () => {
     expect(decide({ hasOvertime: true }).intent.kind).toBe("refuse");
   });
+
+  it("treats overtime as off while the Permitted-area check is off (I6)", () => {
+    // Stored on, but without the area check nothing can be judged inside:
+    // the old check-in answer stands, never the overtime refusal.
+    expect(decide({ geofenceOn: false }).intent).toEqual({ kind: "none" });
+    expect(decide({ geofenceOn: false, outcome: "UNCONFIRMED" }).intent).toEqual({ kind: "none" });
+  });
 });
 
 describe("todayOvertime", () => {
   const base = {
     policy: ON,
+    geofenceOn: true,
     roleKey: "EMPLOYEE",
     record: { ...autoClosed, punches: [{ checkInAt: CHECK_IN, checkOutAt: AUTO_OUT, kind: "REGULAR" as const }] },
     request: null,
@@ -149,6 +158,11 @@ describe("todayOvertime", () => {
     expect(todayOvertime({ ...base, roleKey: "OWNER" }).canStart).toBe(false);
     const off = todayOvertime({ ...base, policy: readWorkPolicy({}) });
     expect(off).toMatchObject({ enabled: false, canStart: false, window: null });
+  });
+
+  it("is off while the Permitted-area check is off, though stored on (I6)", () => {
+    const off = todayOvertime({ ...base, geofenceOn: false });
+    expect(off).toMatchObject({ enabled: false, canStart: false, window: null, running: false });
   });
 
   it("is running while the overtime punch is open, from the automatic check-out", () => {
@@ -223,6 +237,8 @@ const h = vi.hoisted(() => ({
   multiplePunch: false,
   geofence: true,
   existing: null as Record<string, unknown> | null,
+  /** The person's latest earlier day (the work date before today's). */
+  earlier: null as Record<string, unknown> | null,
   requestCount: 0,
   request: null as Record<string, unknown> | null,
   openPunch: null as Record<string, unknown> | null,
@@ -317,9 +333,14 @@ vi.mock("@/lib/db", () => {
     attendanceRecord: {
       findUnique: vi.fn(async () => h.existing),
       findFirst: vi.fn(async (args: { where: Row }) => {
-        // The phone's "unclosed earlier day" lookup asks for older work dates.
+        // Older work dates: the phone's "unclosed earlier day" lookup (it
+        // asks for checkOutAt null) and the overtime's earlier-day lookup.
         const workDate = args.where.workDate;
-        if (workDate && typeof workDate === "object" && "lt" in workDate) return null;
+        if (workDate && typeof workDate === "object" && "lt" in workDate) {
+          if (!h.earlier) return null;
+          if ("checkOutAt" in args.where) return h.earlier.checkOutAt == null ? h.earlier : null;
+          return h.earlier;
+        }
         return h.existing;
       }),
       update: record("attendanceRecord.update"),
@@ -413,6 +434,7 @@ beforeEach(() => {
   h.multiplePunch = false;
   h.geofence = true;
   h.existing = existingAutoClosed();
+  h.earlier = null;
   h.requestCount = 0;
   h.request = null;
   h.openPunch = null;
@@ -661,5 +683,162 @@ describe("POST /api/v1/attendance/punch and overtime", () => {
     expect(body.message).toBe(
       `Overtime ended at ${formatClockTime(END, TZ)}. 1:15 of overtime recorded. Waiting for approval.`,
     );
+  });
+});
+
+/* ------------------------------------------------------------------------
+ * Final review I6: overtime is off while the Permitted-area check is off.
+ * --------------------------------------------------------------------- */
+
+describe("check-in on an auto-closed day with the Permitted-area check off (I6)", () => {
+  beforeEach(() => {
+    h.geofence = false;
+    h.multiplePunch = true;
+    h.context = context({ locationRequired: false, multiplePunchAllowed: true });
+  });
+
+  it("web: a second visit opens as before, no overtime and no refusal", async () => {
+    const { checkInAction } = await import("@/lib/attendance/actions");
+    const { startOvertime } = await overtimeService();
+    const result = await checkInAction({ coords: OUTSIDE });
+    expect(result.ok).toBe(true);
+    expect(startOvertime).not.toHaveBeenCalled();
+    expect(h.writes.map((w) => w.op)).toContain("attendancePunch.create");
+  });
+
+  it("phone: the same", async () => {
+    const { POST } = await import("@/app/api/v1/attendance/punch/route");
+    const { startOvertime } = await overtimeService();
+    const res = await POST({
+      json: async () => ({ action: "check-in", latitude: OUTSIDE.lat, longitude: OUTSIDE.lng, accuracy: 10 }),
+    } as unknown as Parameters<typeof POST>[0]);
+    const body = (await res.json()) as Row;
+    expect(res.status).toBe(200);
+    expect(body.ok).toBe(true);
+    expect(startOvertime).not.toHaveBeenCalled();
+  });
+});
+
+/* ------------------------------------------------------------------------
+ * Final review I1: after midnight, yesterday's overtime window still runs.
+ * --------------------------------------------------------------------- */
+
+describe("overtime after midnight, with a 01:00 cut-off (I1)", () => {
+  /** 00:15 IST on 6 Dec: yesterday's cut-off (01:00) is still to come. */
+  const PAST_MIDNIGHT = new Date("2026-12-05T18:45:00.000Z");
+  /** 00:40 IST on 6 Dec. */
+  const LATER = new Date("2026-12-05T19:10:00.000Z");
+
+  beforeEach(() => {
+    vi.setSystemTime(PAST_MIDNIGHT);
+    h.policy = { autoCheckOut: true, lastCheckOutMinutes: 60, overtimeEnabled: true };
+    h.existing = null; // nothing on today's (6 Dec) work date yet
+    h.earlier = existingAutoClosed(); // 5 Dec, closed at 19:00 by the auto check-out
+  });
+
+  it("web: starts overtime on yesterday's day instead of opening a new one", async () => {
+    const { checkInAction } = await import("@/lib/attendance/actions");
+    const { startOvertime } = await overtimeService();
+    const result = await checkInAction({ coords: INSIDE });
+    expect(result).toEqual({
+      ok: true,
+      message: `Overtime started at ${formatClockTime(PAST_MIDNIGHT, TZ)}`,
+      detail: "Your manager has been told. Check out when you finish.",
+    });
+    expect(vi.mocked(startOvertime).mock.calls[0][1]).toMatchObject({
+      recordId: "rec-1",
+      at: PAST_MIDNIGHT,
+      from: AUTO_OUT,
+    });
+    expect(h.writes).toEqual([]);
+  });
+
+  it("web: refuses outside the area, as on the day itself", async () => {
+    const { checkInAction } = await import("@/lib/attendance/actions");
+    expect(await checkInAction({ coords: OUTSIDE })).toEqual({
+      ok: false,
+      error: "You're not inside the work area, so overtime can't start.",
+    });
+  });
+
+  it("web: opens a new day once yesterday's cut-off has passed", async () => {
+    h.policy = { autoCheckOut: true, lastCheckOutMinutes: 22 * 60, overtimeEnabled: true };
+    const { checkInAction } = await import("@/lib/attendance/actions");
+    const { startOvertime } = await overtimeService();
+    const result = await checkInAction({ coords: INSIDE });
+    expect(result.ok).toBe(true);
+    expect(startOvertime).not.toHaveBeenCalled();
+    expect(h.writes.map((w) => w.op)).toContain("attendanceRecord.upsert");
+  });
+
+  it("web: checking out ends the overtime on yesterday's day", async () => {
+    vi.setSystemTime(LATER);
+    const record = { ...existingAutoClosed(), checkOutAt: null };
+    h.openPunch = { id: "p-ot", kind: "OVERTIME", sequence: 2, checkInAt: PAST_MIDNIGHT, checkOutAt: null, record };
+    h.request = { id: "req-1", status: "PENDING", insideMinutes: 25 };
+    const { checkOutAction } = await import("@/lib/attendance/actions");
+    const { finishOvertime } = await overtimeService();
+    expect(await checkOutAction({ coords: INSIDE })).toMatchObject({
+      ok: true,
+      message: `Overtime ended at ${formatClockTime(LATER, TZ)}`,
+    });
+    expect(finishOvertime).toHaveBeenCalledWith("t-1", "req-1", LATER, "PERSON");
+  });
+
+  async function punch(body: Row) {
+    const { POST } = await import("@/app/api/v1/attendance/punch/route");
+    const res = await POST({ json: async () => body } as unknown as Parameters<typeof POST>[0]);
+    return { status: res.status, body: (await res.json()) as Row };
+  }
+
+  it("phone: starts overtime on yesterday's day with the same decision", async () => {
+    const { startOvertime } = await overtimeService();
+    const { status, body } = await punch({
+      action: "check-in",
+      latitude: INSIDE.lat,
+      longitude: INSIDE.lng,
+      accuracy: 10,
+    });
+    expect(status).toBe(200);
+    expect(body.message).toBe(
+      `Overtime started at ${formatClockTime(PAST_MIDNIGHT, TZ)}. Your manager has been told. Check out when you finish.`,
+    );
+    expect(vi.mocked(startOvertime).mock.calls[0][1]).toMatchObject({ recordId: "rec-1", from: AUTO_OUT });
+  });
+
+  it("phone: checking out finds the open overtime on yesterday's day", async () => {
+    vi.setSystemTime(LATER);
+    h.earlier = { ...existingAutoClosed(), checkOutAt: null };
+    h.openPunch = { id: "p-ot", kind: "OVERTIME", sequence: 2, checkInAt: PAST_MIDNIGHT, checkOutAt: null };
+    h.request = { id: "req-1", status: "PENDING", insideMinutes: 25 };
+    const { finishOvertime } = await overtimeService();
+    const { status, body } = await punch({
+      action: "check-out",
+      latitude: INSIDE.lat,
+      longitude: INSIDE.lng,
+      accuracy: 10,
+    });
+    expect(status).toBe(200);
+    expect(finishOvertime).toHaveBeenCalledWith("t-1", "req-1", LATER, "PERSON");
+    expect(String(body.message)).toContain("Overtime ended");
+  });
+
+  it("phone: checking out reaches yesterday's open overtime even when today's day is closed", async () => {
+    vi.setSystemTime(LATER);
+    h.existing = {
+      id: "rec-2",
+      workDate: new Date("2026-12-06T00:00:00.000Z"),
+      checkInAt: new Date("2026-12-05T18:50:00.000Z"),
+      checkOutAt: new Date("2026-12-05T19:00:00.000Z"),
+      policySnapshot: null,
+      punches: [],
+    };
+    h.earlier = { ...existingAutoClosed(), checkOutAt: null };
+    h.openPunch = { id: "p-ot", kind: "OVERTIME", sequence: 2, checkInAt: PAST_MIDNIGHT, checkOutAt: null };
+    h.request = { id: "req-1", status: "PENDING", insideMinutes: 25 };
+    const { finishOvertime } = await overtimeService();
+    const { body } = await punch({ action: "check-out", latitude: INSIDE.lat, longitude: INSIDE.lng, accuracy: 10 });
+    expect(finishOvertime).toHaveBeenCalledWith("t-1", "req-1", LATER, "PERSON");
+    expect(String(body.message)).toContain("Overtime ended");
   });
 });

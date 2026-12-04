@@ -20,6 +20,11 @@ const h = vi.hoisted(() => ({
   membershipWrites: [] as Row[],
   session: { tenant: { id: "t1" }, user: { id: "u1" } } as Row,
   allowed: true,
+  /** The company's shifts, as the last check-out check reads them. */
+  shifts: [] as Array<{ name: string; startMinutes: number; endMinutes: number; isDefault: boolean }>,
+  /** Overtime visits open in the company. */
+  openOvertime: 0,
+  punchCounts: [] as Row[],
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -51,9 +56,15 @@ function dbMock() {
     branch: { count: async () => 0, findMany: async () => [] },
     shift: {
       findFirst: async () => null,
-      findMany: async () => [],
+      findMany: async () => h.shifts,
       create: async () => ({ id: "s1", name: "General shift", startMinutes: 540, endMinutes: 1080, graceMinutes: 10 }),
       update: async () => ({ id: "s1", name: "General shift", startMinutes: 540, endMinutes: 1080, graceMinutes: 10 }),
+    },
+    attendancePunch: {
+      count: async (args: Row) => {
+        h.punchCounts.push(args);
+        return h.openOvertime;
+      },
     },
     tenantMembership: {
       findMany: async ({ where }: { where: { tenantId: string; id: { in: string[] } } }) =>
@@ -96,6 +107,9 @@ beforeEach(() => {
   h.memberships = [];
   h.membershipWrites = [];
   h.allowed = true;
+  h.shifts = [];
+  h.openOvertime = 0;
+  h.punchCounts = [];
 });
 
 describe("saveAttendancePolicyAction", () => {
@@ -138,6 +152,7 @@ describe("saveAttendancePolicyAction", () => {
   });
 
   it("refuses turning overtime on with the geofence off, and saves nothing", async () => {
+    h.stored = { ...STORED, overtimeEnabled: false };
     h.geofenceOn = false;
     const r = await saveAttendancePolicyAction({ overtimeEnabled: true });
     expect(r).toEqual({
@@ -176,6 +191,54 @@ describe("saveAttendancePolicyAction", () => {
     expect(r.ok).toBe(false);
     expect(h.saved).toHaveLength(0);
   });
+
+  it("refuses a last check-out time inside one of the company's shifts (I2)", async () => {
+    h.shifts = [
+      { name: "Day", startMinutes: 600, endMinutes: 1140, isDefault: true },
+      { name: "Night", startMinutes: 1320, endMinutes: 360, isDefault: false },
+    ];
+    const r = await saveAttendancePolicyAction({ lastCheckOutMinutes: 23 * 60 });
+    expect(r).toEqual({
+      ok: false,
+      error: "The last check-out time falls inside the Night shift (22:00–06:00). Pick a time outside every shift.",
+    });
+    expect(h.saved).toHaveLength(0);
+    expect((await saveAttendancePolicyAction({ lastCheckOutMinutes: 21 * 60 })).ok).toBe(true);
+  });
+
+  it("doesn't re-check the stored time when it is resent unchanged (I2)", async () => {
+    // Stored 21:00, a shift added later covers it: other saves still go through.
+    h.shifts = [{ name: "Late", startMinutes: 1200, endMinutes: 1380, isDefault: false }];
+    expect((await saveAttendancePolicyAction({ lastCheckOutMinutes: 1260, overtimeMinimumMinutes: 15 })).ok).toBe(true);
+  });
+
+  it("checks the built-in shift when the company has none (I2)", async () => {
+    const r = await saveAttendancePolicyAction({ lastCheckOutMinutes: 12 * 60 });
+    expect(r).toEqual({
+      ok: false,
+      error: "The last check-out time falls inside the General shift (09:30–18:30). Pick a time outside every shift.",
+    });
+  });
+
+  it("refuses switching overtime off while someone's overtime is open, and saves nothing (I5)", async () => {
+    h.openOvertime = 1;
+    const r = await saveAttendancePolicyAction({ overtimeEnabled: false, lastCheckOutMinutes: null });
+    expect(r).toEqual({ ok: false, error: "Someone is working overtime right now. Try again after it ends." });
+    expect(h.saved).toHaveLength(0);
+    expect(h.punchCounts[0]).toMatchObject({
+      where: { tenantId: "t1", kind: "OVERTIME", checkOutAt: null },
+    });
+    // Other saves go through, and aren't asked about it.
+    h.punchCounts = [];
+    expect((await saveAttendancePolicyAction({ overtimeMinimumMinutes: 30 })).ok).toBe(true);
+    expect(h.punchCounts).toHaveLength(0);
+  });
+
+  it("lets the card re-save with overtime stored on while the geofence is off (I6)", async () => {
+    h.geofenceOn = false;
+    const r = await saveAttendancePolicyAction({ overtimeEnabled: true, overtimeMinimumMinutes: 30 });
+    expect(r.ok).toBe(true);
+  });
 });
 
 describe("PUT /api/v1/attendance/rules", () => {
@@ -211,10 +274,40 @@ describe("PUT /api/v1/attendance/rules", () => {
   });
 
   it("refuses turning overtime on with the geofence off before saving anything", async () => {
+    h.stored = { ...STORED, overtimeEnabled: false };
     h.geofenceOn = false;
     const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", overtimeEnabled: true });
     expect(res.status).toBe(400);
     expect(h.saved).toHaveLength(0);
+  });
+
+  it("lets the phone re-save with overtime stored on while the geofence is off (I6)", async () => {
+    h.geofenceOn = false;
+    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", overtimeEnabled: true });
+    expect(res.status).toBe(200);
+  });
+
+  it("refuses a last check-out time inside the shift being saved (I2)", async () => {
+    const res = await put({ shiftStart: "10:00 PM", shiftEnd: "06:00 AM", lastCheckOutMinutes: 23 * 60 });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe(
+      "The last check-out time falls inside the General shift (22:00–06:00). Pick a time outside every shift.",
+    );
+    expect(h.saved).toHaveLength(0);
+  });
+
+  it("reads the default shift's new times, not the stored ones (I2)", async () => {
+    h.shifts = [{ name: "Old", startMinutes: 600, endMinutes: 1200, isDefault: true }];
+    // 19:00 was inside the stored 10:00–20:00; the new 09:00–18:00 leaves it out.
+    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", lastCheckOutMinutes: 19 * 60 });
+    expect(res.status).toBe(200);
+  });
+
+  it("refuses switching Auto check-out off while someone's overtime is open (I5)", async () => {
+    h.openOvertime = 2;
+    const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", autoCheckOut: false });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("Someone is working overtime right now. Try again after it ends.");
   });
 });
 

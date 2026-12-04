@@ -22,6 +22,7 @@ const h = vi.hoisted(() => {
     permissions: new Set<string>(["attendance.view"]),
     visible: null as string[] | null,
     policy: {} as Record<string, unknown>,
+    earlier: null as { id: string } | null,
   };
 });
 
@@ -46,11 +47,13 @@ vi.mock("@/lib/authz/scope", () => ({ visibleIds: vi.fn(() => h.visible) }));
 vi.mock("@/lib/attendance/auto-checkout", () => ({ settleAutoCheckOuts: vi.fn(async () => undefined) }));
 vi.mock("@/lib/attendance/service", () => ({ loadAttendancePolicyMeta: vi.fn(async () => ({ radiusM: 100 })) }));
 vi.mock("@/lib/overtime/punch", () => ({ loadTodayOvertime: vi.fn(async () => ({ enabled: true })) }));
+vi.mock("@/lib/overtime/earlier-day", () => ({ earlierOvertimeDay: vi.fn(async () => h.earlier) }));
 vi.mock("@/lib/overtime/service", () => ({ loadWorkPolicy: vi.fn(async () => h.policy) }));
 
 import { GET } from "@/app/api/v1/attendance/today/route";
 import { WORK_POLICY_DEFAULTS } from "@/lib/overtime/policy";
 import { loadTodayOvertime } from "@/lib/overtime/punch";
+import { earlierOvertimeDay } from "@/lib/overtime/earlier-day";
 
 const member = (id: string, name: string) => ({
   id,
@@ -85,6 +88,7 @@ beforeEach(() => {
   h.permissions = new Set(["attendance.view"]);
   h.visible = null;
   h.policy = { ...WORK_POLICY_DEFAULTS, outsideAlertMinutes: 30 };
+  h.earlier = null;
   h.db.branch.count.mockResolvedValue(0);
   h.db.shift.findFirst.mockResolvedValue(null);
   h.db.attendanceRecord.findFirst.mockResolvedValue(null);
@@ -152,6 +156,31 @@ describe("GET /api/v1/attendance/today — team roster", () => {
   it("reads the attendance settings once and hands them to today's overtime", async () => {
     await roster();
     expect(vi.mocked(loadTodayOvertime).mock.calls[0][0].policy).toBe(h.policy);
+    // The Permitted-area check goes with it: overtime is off without it (I6).
+    expect(vi.mocked(loadTodayOvertime).mock.calls[0][0].geofenceOn).toBe(true);
+  });
+
+  it("shows yesterday's day after midnight while it still owns its overtime (I1)", async () => {
+    const yesterday = {
+      id: "rec-y",
+      membershipId: "m1",
+      workDate: new Date("2026-12-05T00:00:00.000Z"),
+      checkInAt: new Date("2026-12-05T04:30:00.000Z"),
+      checkOutAt: new Date("2026-12-05T13:30:00.000Z"),
+      lateMinutes: 0,
+      reviewStatus: "NONE",
+      checkInOutcome: "INSIDE",
+      policySnapshot: { autoCheckOut: { at: "2026-12-05T13:30:00.000Z", afterMinutes: 0, policyVersion: 1 } },
+      branch: null,
+      punches: [],
+    };
+    h.earlier = { id: "rec-y" };
+    h.db.attendanceRecord.findFirst.mockImplementation(async (args: { where: { id?: string } }) =>
+      args.where.id === "rec-y" ? yesterday : null,
+    );
+    await roster();
+    expect(vi.mocked(earlierOvertimeDay).mock.calls[0][0]).toMatchObject({ today: null, geofenceOn: true, policy: h.policy });
+    expect(vi.mocked(loadTodayOvertime).mock.calls[0][0].record?.id).toBe("rec-y");
   });
 });
 
