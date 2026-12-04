@@ -131,7 +131,8 @@ export interface RouteStatus {
   stopReason: 'company_off' | 'not_enrolled' | 'no_consent' | 'checked_out' | null;
   /**
    * After the company's automatic check-out, while the day can still get
-   * overtime: keep recording until this time (overtime spec §6.9). The
+   * overtime: keep a recording already running going until this time
+   * (overtime spec §6.9); `record` is false then, for older builds. The
    * server answers "stop" when it ends. Null otherwise; absent from older
    * servers.
    */
@@ -586,22 +587,50 @@ export type RouteState =
  * when it shouldn't. Never asks for anything — check-in and the red pill ask
  * Android for what's missing (lib/route-context.tsx). Safe to call often.
  */
+/**
+ * Whether the server's last answer was the after-hours watch, so a phone
+ * that is offline during the watch keeps the screens' state hidden ('off')
+ * rather than showing a recording pill after the day has closed.
+ */
+let lastAnswerWasWatch = false;
+
 export async function syncRouteTracking(): Promise<RouteState> {
   if (Platform.OS === 'web') return { kind: 'off' };
   const status = await fetchRouteStatus();
   const running = await isRecording();
   if (!status) {
     // Offline: keep doing whatever we were doing; the queue waits.
+    if (running && lastAnswerWasWatch) return { kind: 'off' };
     return running ? { kind: 'recording', since: null } : { kind: 'off' };
   }
-  // After the automatic check-out (no open day) the server may still ask
-  // for the route until a time (`watch`; it then answers record: true).
-  // That only keeps a recording that is already running going: nothing is
-  // started, nothing is asked for and nothing is shown after hours — the
-  // state stays 'off', which only the screens read (the recording and its
+  // After the automatic check-out (no open day) the server may still want
+  // the route until a time (`watch`). It answers record: false then, so
+  // older builds stop; this one keys off `watch` instead. That only keeps
+  // a recording that is already running going: nothing is started,
+  // nothing is asked for and nothing is shown after hours — the state
+  // stays 'off', which only the screens read (the recording and its
   // uploads run in the background task). The server's "stop" ends it as
   // before.
-  const watchOnly = status.record && !status.dayOpen && status.watch != null;
+  const watchOnly = !status.dayOpen && status.watch != null && status.stopReason === null;
+  lastAnswerWasWatch = watchOnly;
+  if (watchOnly) {
+    if (!running) return { kind: 'off' };
+    const perms = await permissionState();
+    if (perms !== 'ready') {
+      // Notifications refused, or switched to Approximate: stop now.
+      if (perms === 'notifications' || perms === 'precise') await stopRecording();
+      await reportSignal(...signalFor(perms));
+      await flushRoute(true);
+      return { kind: 'off' };
+    }
+    if ((await withQueue((q) => q.optionsVersion)) !== OPTIONS_VERSION) await startRecording('RESUMED');
+    // Running, but not started by this process: start it again in front,
+    // so its notification shows.
+    else if (!startedThisProcess) await startRecording(null);
+    else startMotion();
+    await flushRoute(true);
+    return { kind: 'off' };
+  }
   if (!status.record) {
     if (running) {
       await reportSignal('STOPPED', status.stopReason, 0);
@@ -615,7 +644,6 @@ export async function syncRouteTracking(): Promise<RouteState> {
     }
     return { kind: 'off' };
   }
-  if (watchOnly && !running) return { kind: 'off' };
   const perms = await permissionState();
   if (perms !== 'ready') {
     // Notifications refused, or switched to Approximate, mid-day: stop now.
@@ -623,8 +651,6 @@ export async function syncRouteTracking(): Promise<RouteState> {
     if (running && (perms === 'notifications' || perms === 'precise')) await stopRecording();
     await reportSignal(...signalFor(perms));
     await flushRoute(true);
-    // After hours nothing is asked for: the day is already closed.
-    if (watchOnly) return { kind: 'off' };
     return { kind: 'needs', need: perms, status };
   }
   // "Physical activity" is never asked from here: that would be a system
@@ -639,7 +665,6 @@ export async function syncRouteTracking(): Promise<RouteState> {
   else if (!startedThisProcess) await startRecording(null);
   else startMotion();
   await flushRoute(true);
-  if (watchOnly) return { kind: 'off' };
   return { kind: 'recording', since: status.checkInAt };
 }
 

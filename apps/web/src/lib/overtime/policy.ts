@@ -524,6 +524,27 @@ export function watchEnded(latest: PresencePoint[], areas: PresenceArea[]): bool
   return pointInside(a, areas) === false && pointInside(b, areas) === false;
 }
 
+/**
+ * When the person left the work area after hours: the time of the second
+ * of the first two consecutive points both outside, in time order. Null
+ * while they haven't. A point whose place can't be told (bad accuracy,
+ * mocked, no area to compare with) is never outside, so it never ends the
+ * watch — and it breaks a pair. Two points at the same moment count once,
+ * so a batch sent twice can't make one outside point a pair.
+ */
+export function watchLeftAt(points: readonly PresencePoint[], areas: PresenceArea[]): Date | null {
+  const byTime = new Map<number, PresencePoint>();
+  for (const p of points) byTime.set(p.at.getTime(), p);
+  const sorted = [...byTime.values()].sort((a, b) => a.at.getTime() - b.at.getTime());
+  let previousOutside = false;
+  for (const p of sorted) {
+    const outside = pointInside(p, areas) === false;
+    if (outside && previousOutside) return p.at;
+    previousOutside = outside;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------------
  * Hours-based days and money
  * --------------------------------------------------------------------- */

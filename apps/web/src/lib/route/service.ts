@@ -15,6 +15,7 @@ import {
   overtimeWindow,
   pointInside,
   watchEnded,
+  watchLeftAt,
   type PresenceArea,
   type PresencePoint,
 } from "@/lib/overtime/policy";
@@ -331,7 +332,7 @@ export async function ingestRoute(
   ) {
     afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone);
   }
-  const recordFor = (at: Date): string | null => {
+  const dayFor = (at: Date): string | null => {
     const punched = punchFor(at);
     if (punched) return punched;
     if (
@@ -342,6 +343,48 @@ export async function ingestRoute(
       return afterHours.recordId;
     }
     return null;
+  };
+
+  // Nothing recorded after the person left is kept (overtime spec §4).
+  // Before overtime starts, the after-hours points, steps and signals
+  // count only up to the moment the watch ended: the first two
+  // consecutive points outside the work area, judged over what is already
+  // stored and this batch together. Once the watch ended before this
+  // batch, none of its after-hours items are kept — so a phone that comes
+  // back online hours later can't hand over the way home.
+  let watchAreas = areas;
+  let keptUntil: Date | null = null;
+  let watchOver = false;
+  const watched = (at: Date, recordId: string | null) =>
+    afterHours != null &&
+    !afterHours.overtimeStarted &&
+    recordId === afterHours.recordId &&
+    at.getTime() >= afterHours.from.getTime();
+  if (afterHours && !afterHours.overtimeStarted && times.some((t) => watched(new Date(t), dayFor(new Date(t))))) {
+    const window = afterHours;
+    const [storedAfter, found] = await Promise.all([
+      db.routePoint.findMany({
+        where: { tenantId, recordId: window.recordId, at: { gte: window.from } },
+        orderBy: { at: "asc" },
+        select: { at: true, lat: true, lng: true, accuracyM: true, isMocked: true },
+      }),
+      areas.length > 0 ? Promise.resolve(areas) : presenceAreasFor(tenantId, membershipId),
+    ]);
+    watchAreas = found;
+    if (watchLeftAt(storedAfter, found)) {
+      watchOver = true;
+    } else {
+      keptUntil = watchLeftAt(
+        [...storedAfter, ...points.filter((p) => watched(p.at, dayFor(p.at)))],
+        found,
+      );
+    }
+  }
+  const recordFor = (at: Date): string | null => {
+    const recordId = dayFor(at);
+    if (!watched(at, recordId)) return recordId;
+    if (watchOver || (keptUntil && at.getTime() > keptUntil.getTime())) return null;
+    return recordId;
   };
 
   const touched = new Set<string>();
@@ -406,14 +449,16 @@ export async function ingestRoute(
   }
 
   let reason = standing.stopReason;
+  // The watch had already ended: nothing of this batch was kept after hours.
+  if (watchOver && standing.watch && !standing.day) reason = "checked_out";
   if (standing.watch && afterHours && afterHoursAccepted) {
     const latest = await latestAfterHours(tenantId, afterHours);
-    if (watchEnded(latest, areas)) {
+    if (watchEnded(latest, watchAreas)) {
       // Left the work area: the watch is over.
       reason = "checked_out";
     } else if (
       latest[0] &&
-      pointInside(latest[0], areas) === true &&
+      pointInside(latest[0], watchAreas) === true &&
       now.getTime() >= afterHours.from.getTime() + afterHours.reminderMinutes * 60_000
     ) {
       await remindOvertimeOnce(session, afterHours.recordId, now);

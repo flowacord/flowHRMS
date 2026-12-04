@@ -15,6 +15,7 @@ import {
   readWorkPolicy,
   shiftLengthMinutes,
   watchEnded,
+  watchLeftAt,
   workPolicyRefusal,
   type PresenceArea,
   type PresencePoint,
@@ -346,6 +347,27 @@ describe("presence", () => {
     expect(watchEnded([outside(ist(12, 20)), outside(ist(12, 20, 5))], [AREA])).toBe(true);
     expect(watchEnded([outside(ist(12, 20)), inside(ist(12, 20, 5))], [AREA])).toBe(false);
     expect(watchEnded([outside(ist(12, 20))], [AREA])).toBe(false);
+  });
+
+  it("watchLeftAt is the second of the first two consecutive outside points", () => {
+    const pts = [
+      inside(ist(12, 20)),
+      outside(ist(12, 21)),
+      inside(ist(12, 22)),
+      outside(ist(12, 23)),
+      outside(ist(12, 24)),
+      outside(ist(12, 25)),
+    ];
+    // Given in any order.
+    expect(watchLeftAt([...pts].reverse(), [AREA])).toEqual(ist(12, 24));
+    expect(watchLeftAt(pts.slice(0, 4), [AREA])).toBeNull();
+  });
+
+  it("watchLeftAt: unknown points break a pair, and one point sent twice is one point", () => {
+    const vague = { ...outside(ist(12, 22)), accuracyM: 500 };
+    expect(watchLeftAt([outside(ist(12, 21)), vague, outside(ist(12, 23))], [AREA])).toBeNull();
+    expect(watchLeftAt([outside(ist(12, 21)), outside(ist(12, 21))], [AREA])).toBeNull();
+    expect(watchLeftAt([outside(ist(12, 21)), outside(ist(12, 22))], [])).toBeNull();
   });
 });
 

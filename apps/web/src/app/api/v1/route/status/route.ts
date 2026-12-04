@@ -26,10 +26,13 @@ export async function GET(req: NextRequest) {
         consented: standing.consented,
         dayOpen: Boolean(standing.day),
         checkInAt: standing.day?.checkInAt.toISOString() ?? null,
-        record: standing.stopReason === null,
+        // Only with a day open. After hours (the watch) it is false, so app
+        // builds that know nothing of the watch stop recording; newer ones
+        // read `watch` and only keep a recording already running.
+        record: standing.stopReason === null && standing.day != null,
         stopReason: standing.stopReason,
         // After an automatic check-out, while the day can still get overtime:
-        // keep recording until this time (overtime spec §6.9).
+        // keep a running recording going until this time (overtime spec §6.9).
         watch: standing.watch ? { until: standing.watch.until.toISOString() } : null,
         canViewTeam: standing.companyOn && scope !== null,
         retentionDays: ROUTE_RETENTION_DAYS,

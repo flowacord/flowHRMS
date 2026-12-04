@@ -49,6 +49,8 @@ const h = vi.hoisted(() => ({
   points: [] as Point[],
   trips: [] as Array<{ startedAt: Date; endedAt: Date | null }>,
   upserts: [] as Array<Record<string, unknown>>,
+  steps: [] as Array<{ recordId: string; at: Date }>,
+  signals: [] as Array<{ recordId: string | null; at: Date }>,
   reminder: vi.fn(),
   companyOn: true,
 }));
@@ -68,6 +70,11 @@ vi.mock("@/lib/notifications", () => ({ notify: { overtimeReminder: h.reminder }
 vi.mock("@/lib/route/switch", () => ({
   routeTrackingOn: vi.fn(async () => h.companyOn),
   trackedRole: (roleKey: string) => roleKey !== "OWNER",
+}));
+vi.mock("@/lib/field-visits/team", () => ({ loadTeam: vi.fn(async () => []), loadTeamScope: vi.fn(async () => null) }));
+vi.mock("@/lib/auth/api-auth", () => ({
+  resolveApiAuth: vi.fn(async () => ({ ok: true, session: session() })),
+  apiAuthError: vi.fn(),
 }));
 vi.mock("@/lib/consent/record", () => ({
   consentStandings: vi.fn(async () => [
@@ -119,8 +126,22 @@ vi.mock("@/lib/db", () => {
       }),
       deleteMany: vi.fn(),
     },
-    routeStep: { findMany: vi.fn(async () => []), createMany: vi.fn(), deleteMany: vi.fn() },
-    routeSignal: { findMany: vi.fn(async () => []), createMany: vi.fn(), deleteMany: vi.fn() },
+    routeStep: {
+      findMany: vi.fn(async () => []),
+      createMany: vi.fn(async ({ data }: { data: Array<{ recordId: string; at: Date }> }) => {
+        h.steps.push(...data);
+        return { count: data.length };
+      }),
+      deleteMany: vi.fn(),
+    },
+    routeSignal: {
+      findMany: vi.fn(async () => []),
+      createMany: vi.fn(async ({ data }: { data: Array<{ recordId: string | null; at: Date }> }) => {
+        h.signals.push(...data);
+        return { count: data.length };
+      }),
+      deleteMany: vi.fn(),
+    },
     fieldVisit: { findMany: vi.fn(async () => []) },
     fieldTrip: { findMany: vi.fn(async () => h.trips) },
     branch: { findMany: vi.fn(async () => []) },
@@ -137,6 +158,7 @@ vi.mock("@/lib/db", () => {
 
 import { ingestRoute, refreshRouteDay, routeStanding, type PointInput } from "@/lib/route/service";
 import { storedOutsideAreaMinutes } from "@/lib/route/analyse";
+import { GET as routeStatus } from "@/app/api/v1/route/status/route";
 
 const IST = "Asia/Kolkata";
 /** 5 Dec 2026 at hh:mm in IST. */
@@ -193,6 +215,8 @@ beforeEach(() => {
   h.points = [];
   h.trips = [];
   h.upserts = [];
+  h.steps = [];
+  h.signals = [];
   h.companyOn = true;
   h.reminder.mockReset();
   h.reminder.mockResolvedValue(undefined);
@@ -273,6 +297,44 @@ describe("routeStanding after an automatic check-out", () => {
   });
 });
 
+describe("GET /api/v1/route/status during the watch", () => {
+  async function status(at: Date) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(at);
+    try {
+      const res = await routeStatus({} as never);
+      return ((await res.json()) as { data: Record<string, unknown> }).data;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("says record: false after hours, so installed older builds stop, and gives the watch", async () => {
+    const data = await status(ist(19, 15));
+    expect(data).toMatchObject({
+      record: false,
+      dayOpen: false,
+      stopReason: null,
+      watch: { until: ist(22).toISOString() },
+    });
+  });
+
+  it("says record: true while a day is open", async () => {
+    h.record = {
+      ...h.record!,
+      checkOutAt: null,
+      punches: [{ recordId: "r1", sequence: 1, kind: "REGULAR", checkInAt: ist(10), checkOutAt: null }],
+    };
+    const data = await status(ist(15));
+    expect(data).toMatchObject({ record: true, dayOpen: true, watch: null });
+  });
+
+  it("still tells a recording phone to continue during the watch", async () => {
+    const result = await ingestRoute(session(), { points: [inside(ist(19, 10))], signals: [] }, ist(19, 10));
+    expect(result.tracking).toBe("continue");
+  });
+});
+
 describe("ingestRoute during the watch", () => {
   it("stores a point from the window on the day", async () => {
     const result = await ingestRoute(session(), { points: [inside(ist(19, 10))], signals: [] }, ist(19, 10));
@@ -322,6 +384,100 @@ describe("ingestRoute during the watch", () => {
     expect(result.accepted).toBe(2);
     expect(result.tracking).toBe("stop");
     expect(result.reason).toBe("checked_out");
+  });
+});
+
+describe("ingestRoute keeps nothing after the person has left (spec §4)", () => {
+  const times = () => h.points.map((p) => p.at.toISOString()).sort();
+  const walkHome = [
+    inside(ist(19, 20)),
+    outside(ist(19, 25)),
+    outside(ist(19, 26)),
+    outside(ist(19, 27)),
+    outside(ist(19, 30)),
+    outside(ist(19, 45)),
+  ];
+
+  it("stores a walk home up to the first two outside points, and no further", async () => {
+    h.points = [stored(inside(ist(19, 10)))];
+    const result = await ingestRoute(session(), { points: walkHome, signals: [] }, ist(19, 46));
+    expect(times()).toEqual(
+      [ist(19, 10), ist(19, 20), ist(19, 25), ist(19, 26)].map((d) => d.toISOString()),
+    );
+    expect(result.accepted).toBe(2 + 1);
+    expect(result.tracking).toBe("stop");
+  });
+
+  it("stores no after-hours point from a later batch once the watch has ended", async () => {
+    h.points = [stored(inside(ist(19, 10))), stored(outside(ist(19, 20))), stored(outside(ist(19, 22)))];
+    const result = await ingestRoute(
+      session(),
+      { points: [outside(ist(19, 30)), inside(ist(19, 40))], signals: [] },
+      ist(19, 41),
+    );
+    expect(result.accepted).toBe(0);
+    expect(h.points).toHaveLength(3);
+  });
+
+  it("drops everything after the pair even when uploaded hours later, offline", async () => {
+    const offline = [inside(ist(19, 5)), outside(ist(19, 10)), outside(ist(19, 11))];
+    for (let m = 15; m < 170; m += 5) offline.push(outside(new Date(ist(19).getTime() + m * 60_000)));
+    const result = await ingestRoute(session(), { points: offline, signals: [] }, ist(22, 30));
+    expect(times()).toEqual([ist(19, 5), ist(19, 10), ist(19, 11)].map((d) => d.toISOString()));
+    expect(result.accepted).toBe(3);
+  });
+
+  it("does not let points of unknown place end the watch", async () => {
+    const vague = (at: Date): PointInput => ({ ...outside(at), accuracyM: 500 });
+    const result = await ingestRoute(
+      session(),
+      { points: [outside(ist(19, 20)), vague(ist(19, 21)), outside(ist(19, 22)), inside(ist(19, 30))], signals: [] },
+      ist(19, 31),
+    );
+    expect(result.accepted).toBe(4);
+    expect(result.tracking).toBe("continue");
+  });
+
+  it("drops the steps after the pair and leaves later signals off the day", async () => {
+    h.points = [stored(inside(ist(19, 10)))];
+    await ingestRoute(
+      session(),
+      {
+        points: walkHome,
+        steps: [
+          { at: ist(19, 24), steps: 10, headingDeg: null },
+          { at: ist(19, 28), steps: 12, headingDeg: 90 },
+        ],
+        signals: [
+          { at: ist(19, 24), kind: "RESUMED", detail: null },
+          { at: ist(19, 40), kind: "LOCATION_OFF", detail: null },
+        ],
+      },
+      ist(19, 46),
+    );
+    expect(h.steps.map((s) => s.at)).toEqual([ist(19, 24)]);
+    expect(h.signals.map((s) => [s.at.toISOString(), s.recordId])).toEqual([
+      [ist(19, 24).toISOString(), "r1"],
+      [ist(19, 40).toISOString(), null],
+    ]);
+  });
+
+  it("keeps the points before an overtime start as before", async () => {
+    h.record = {
+      ...h.record!,
+      overtimeRequest: { id: "ot1", fromAt: ist(19), punchInAt: ist(19, 30) },
+      punches: [
+        ...h.record!.punches,
+        { recordId: "r1", sequence: 2, kind: "OVERTIME", checkInAt: ist(19, 30), checkOutAt: null },
+      ],
+      checkOutAt: null,
+    };
+    const result = await ingestRoute(
+      session(),
+      { points: [outside(ist(19, 10)), outside(ist(19, 11)), inside(ist(19, 20))], signals: [] },
+      ist(19, 41),
+    );
+    expect(result.accepted).toBe(3);
   });
 });
 
