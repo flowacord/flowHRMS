@@ -13,7 +13,10 @@ const h = vi.hoisted(() => ({
   listOvertime: vi.fn(),
   overtimeMonthSummary: vi.fn(),
   decideOvertime: vi.fn(),
+  settle: vi.fn(async () => {}),
 }));
+
+vi.mock("@/lib/overtime/settle", () => ({ settleOvertimeQuietly: h.settle }));
 
 vi.mock("@/lib/auth/api-auth", () => ({
   resolveApiAuth: vi.fn(async () => ({ ok: true, session: h.session })),
@@ -47,6 +50,16 @@ beforeEach(() => {
 });
 
 describe("GET /api/v1/overtime", () => {
+  it("settles the company's open visits before the team and summary views, not for mine (I4)", async () => {
+    await get("?view=team&month=2026-12");
+    await get("?view=summary&month=2026-12");
+    expect(h.settle).toHaveBeenCalledTimes(2);
+    expect(h.settle).toHaveBeenCalledWith("t1", "Asia/Kolkata");
+    h.settle.mockClear();
+    await get("?view=mine&month=2026-12");
+    expect(h.settle).not.toHaveBeenCalled();
+  });
+
   it("refuses a bad month with 400", async () => {
     for (const month of ["2026-13", "nope", "2026-1"]) {
       const res = await get(`?view=mine&month=${month}`);

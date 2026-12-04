@@ -85,7 +85,13 @@ function memberRow(m: Member): Row {
     ...m,
     department,
     branch,
-    role: { key: m.roleKey },
+    // The admin.access grant, as overtimeApprovers selects it.
+    role: {
+      key: m.roleKey,
+      permissions: ["OWNER", "SUPER_ADMIN", "ADMIN", "HR", "MANAGER"].includes(m.roleKey)
+        ? [{ permissionId: "perm-admin" }]
+        : [],
+    },
     user: { displayName: m.displayName },
   };
 }
@@ -271,9 +277,31 @@ describe("startOvertime", () => {
     expect(new Set(raised.recipients!.map((r) => r.userId))).toEqual(new Set(["u-mgr", "u-hr", "u-own"]));
 
     expect(notify.overtimeStarted).toHaveBeenCalledTimes(1);
-    const [, userIds, name] = vi.mocked(notify.overtimeStarted).mock.calls[0];
-    expect(new Set(userIds)).toEqual(new Set(["u-mgr", "u-hr", "u-own"]));
+    const [, recipients, name] = vi.mocked(notify.overtimeStarted).mock.calls[0];
+    expect(new Set(recipients.map((r) => r.userId))).toEqual(new Set(["u-mgr", "u-hr", "u-own"]));
     expect(name).toBe("Ravi Kumar");
+    // The tile is stored with the admin page's link (each viewer's is chosen when tiles are read).
+    expect(raised.href).toBe("/admin/attendance/overtime?request=ot-new");
+  });
+
+  it("links each approver to a page they can open (final review I8)", async () => {
+    // The reporting manager is a Team Leader: no admin area.
+    h.members = h.members.map((m) => (m.id === "mgr" ? { ...m, roleKey: "TEAM_LEADER" } : m));
+    await svc.startOvertime(session("emp", "EMPLOYEE", "u-emp"), {
+      recordId: "rec1",
+      at: at("20:30"),
+      clientAt: null,
+      offline: false,
+      coords: { lat: 26.9, lng: 75.8, accuracyM: 12 },
+      distanceM: 5,
+      branchId: "b1",
+      from: at("19:00"),
+    });
+    const [, recipients] = vi.mocked(notify.overtimeStarted).mock.calls[0];
+    const href = (userId: string) => recipients.find((r) => r.userId === userId)?.href;
+    expect(href("u-mgr")).toBe("/attendance?overtime=ot-new#team-overtime");
+    expect(href("u-hr")).toBe("/admin/attendance/overtime?request=ot-new");
+    expect(href("u-own")).toBe("/admin/attendance/overtime?request=ot-new");
   });
 });
 
@@ -443,11 +471,62 @@ describe("listOvertime", () => {
     expect(asManager[0]).toMatchObject({ id: "ot1", name: "Ravi Kumar", workDate: "2026-12-05", amount: null, ratePerHour: null, running: false });
     const where = h.findManyWhere.at(-1) as Row;
     expect(where.membership).toBeDefined();
-    expect(where.fromAt).toEqual({ gte: new Date("2026-11-30T18:30:00.000Z"), lt: new Date("2026-12-31T18:30:00.000Z") });
+    // The month's requests, plus every one still waiting from any month (I3).
+    expect(where.OR).toEqual([
+      { fromAt: { gte: new Date("2026-11-30T18:30:00.000Z"), lt: new Date("2026-12-31T18:30:00.000Z") } },
+      { status: "PENDING" },
+      { status: "APPROVED", approvedMinutes: null },
+    ]);
 
     const asHr = await svc.listOvertime(session("hr", "HR"), { view: "team", month: "2026-12" });
     expect(asHr[0]).toMatchObject({ amount: 300, ratePerHour: 200 });
     expect((h.findManyWhere.at(-1) as Row).membership).toBeUndefined();
+  });
+
+  it("marks what still needs action, and keeps 'mine' to the month (final review I3)", async () => {
+    const base = {
+      tenantId: "t1", membershipId: "emp", recordId: "rec1", punchInAt: at("19:05"),
+      insideMinutes: 90, outsideMinutes: 0, unknownMinutes: 0, ratePerHour: null, amount: null, decisionReason: null,
+    };
+    h.requests = [
+      { ...base, id: "pending-old", fromAt: new Date("2026-11-28T13:30:00.000Z"), toAt: at("21:00"), status: "PENDING", approvedMinutes: null },
+      { ...base, id: "approved-running", fromAt: at("19:00"), toAt: null, status: "APPROVED", approvedMinutes: null },
+      { ...base, id: "decided", fromAt: at("19:00"), toAt: at("21:00"), status: "APPROVED", approvedMinutes: 90 },
+      { ...base, id: "rejected", fromAt: at("19:00"), toAt: at("21:00"), status: "REJECTED", approvedMinutes: null },
+    ];
+    const rows = await svc.listOvertime(session("hr", "HR"), { view: "team", month: "2026-12" });
+    const by = (id: string) => rows.find((r) => r.id === id)!;
+    expect(by("pending-old")).toMatchObject({ needsAction: true, canDecide: true });
+    expect(by("approved-running")).toMatchObject({ needsAction: true, canDecide: false });
+    expect(by("decided").needsAction).toBe(false);
+    expect(by("rejected").needsAction).toBe(false);
+
+    await svc.listOvertime(session("emp", "EMPLOYEE"), { view: "mine", month: "2026-12" });
+    const mine = h.findManyWhere.at(-1) as Row;
+    expect(mine.OR).toBeUndefined();
+    expect(mine.fromAt).toEqual({ gte: new Date("2026-11-30T18:30:00.000Z"), lt: new Date("2026-12-31T18:30:00.000Z") });
+  });
+});
+
+describe("overtimeTabVisible (final review T9)", () => {
+  it("shows the tab while overtime is on, and while anything still waits once it is off", async () => {
+    const db = (await import("@/lib/db")).getDb() as unknown as { overtimeRequest: Row };
+    const counts: Row[] = [];
+    let waiting = 0;
+    db.overtimeRequest.count = async (args: Row) => {
+      counts.push(args);
+      return waiting;
+    };
+    const on = await svc.loadWorkPolicy("t1");
+    expect(await svc.overtimeTabVisible("t1", on)).toBe(true);
+    expect(counts).toHaveLength(0);
+    const off = { ...on, overtimeEnabled: false };
+    expect(await svc.overtimeTabVisible("t1", off)).toBe(false);
+    waiting = 2;
+    expect(await svc.overtimeTabVisible("t1", off)).toBe(true);
+    expect(counts[0]).toEqual({
+      where: { tenantId: "t1", OR: [{ status: "PENDING" }, { status: "APPROVED", approvedMinutes: null }] },
+    });
   });
 });
 

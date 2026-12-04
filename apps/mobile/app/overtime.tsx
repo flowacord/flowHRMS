@@ -159,8 +159,12 @@ export default function OvertimeScreen() {
     [team.length, companyWide, teamError]
   );
   const shown: Tab = tabs.includes(tab) ? tab : 'mine';
-  const waiting = useMemo(() => team.filter((r) => r.canDecide), [team]);
-  const decided = useMemo(() => team.filter((r) => !r.canDecide), [team]);
+  // Waiting: everything still needing something, from any month (the
+  // server sends those with the chosen month's decided ones); decided: the
+  // month's. needsAction is absent from older servers: canDecide then.
+  const needsAction = (r: OvertimeRow) => r.needsAction ?? r.canDecide;
+  const waiting = useMemo(() => team.filter(needsAction), [team]);
+  const decided = useMemo(() => team.filter((r) => !needsAction(r)), [team]);
   const label = monthLabel(month);
 
   // ---- Deciding ---------------------------------------------------------
@@ -275,19 +279,26 @@ export default function OvertimeScreen() {
         {fact('Outside', minutesLabel(r.outsideMinutes))}
         {fact('No location', minutesLabel(r.unknownMinutes))}
       </View>
-      {r.running ? (
+      {!r.canDecide ? (
+        <Text style={[t.typography.caption, muted]}>
+          Approved while running{r.decidedByName ? ` by ${r.decidedByName}` : ''}. The minutes are counted when it
+          ends.
+        </Text>
+      ) : r.running ? (
         <Text style={[t.typography.caption, { color: t.colors.status.warning.text }]}>
           Still running. Approving now counts the time inside when it ends.
         </Text>
       ) : null}
-      <View style={styles.actionRow}>
-        <Button variant="dangerSubtle" size="sm" style={{ flex: 1 }} onPress={() => openDecision(r, 'REJECTED')}>
-          Reject
-        </Button>
-        <Button variant="primary" size="sm" style={{ flex: 1.5 }} onPress={() => openDecision(r, 'APPROVED')}>
-          Approve
-        </Button>
-      </View>
+      {r.canDecide ? (
+        <View style={styles.actionRow}>
+          <Button variant="dangerSubtle" size="sm" style={{ flex: 1 }} onPress={() => openDecision(r, 'REJECTED')}>
+            Reject
+          </Button>
+          <Button variant="primary" size="sm" style={{ flex: 1.5 }} onPress={() => openDecision(r, 'APPROVED')}>
+            Approve
+          </Button>
+        </View>
+      ) : null}
     </Card>
   );
 
@@ -429,12 +440,9 @@ export default function OvertimeScreen() {
                   </Text>
                 </Alert>
               )}
-              <Text style={[t.typography.h3, strong]}>To decide ({waiting.length})</Text>
+              <Text style={[t.typography.h3, strong]}>Waiting ({waiting.length})</Text>
               {waiting.length === 0
-                ? emptyCard(
-                    `No overtime to decide for ${label}.`,
-                    'New requests appear here as soon as someone starts overtime.'
-                  )
+                ? emptyCard('No overtime waiting.', 'New requests appear here as soon as someone starts overtime.')
                 : waiting.map(waitingCard)}
               {decided.length > 0 && (
                 <>

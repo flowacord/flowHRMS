@@ -13,6 +13,7 @@ import { seesWholeCompany } from "@/lib/authz/scope";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { isFeatureOn } from "@/lib/authz/flags";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
+import { overtimeHref, overtimeNeedsAction } from "./screens";
 import {
   candidateBranches,
   effectiveRadiusM,
@@ -169,7 +170,7 @@ const ASKED_ROLES = ["HR", "OWNER"];
 export async function overtimeApprovers(
   tenantId: string,
   membershipId: string,
-): Promise<Array<{ membershipId: string; userId: string }>> {
+): Promise<Array<{ membershipId: string; userId: string; adminAccess: boolean }>> {
   const db = getDb();
   const subject = await db.tenantMembership.findFirst({
     where: { id: membershipId, tenantId },
@@ -192,16 +193,25 @@ export async function overtimeApprovers(
       status: "ACTIVE",
       OR: [{ id: { in: line } }, { role: { key: { in: ASKED_ROLES } } }],
     },
-    select: { id: true, userId: true },
+    select: {
+      id: true,
+      userId: true,
+      // Whether their role opens the admin area: where their link leads.
+      role: { select: { permissions: { where: { permission: { key: "admin.access" } }, select: { permissionId: true } } } },
+    },
   });
 
   const seen = new Set<string>();
-  const result: Array<{ membershipId: string; userId: string }> = [];
+  const result: Array<{ membershipId: string; userId: string; adminAccess: boolean }> = [];
   for (const row of rows) {
     if (row.id === membershipId || row.userId === subject.userId) continue;
     if (seen.has(row.id)) continue;
     seen.add(row.id);
-    result.push({ membershipId: row.id, userId: row.userId });
+    result.push({
+      membershipId: row.id,
+      userId: row.userId,
+      adminAccess: (row.role?.permissions.length ?? 0) > 0,
+    });
   }
   return result;
 }
@@ -340,7 +350,9 @@ export async function startOvertime(
     aboutMembershipId: membershipId,
     title: `${name} — overtime to approve`,
     body: `Started at ${formatClockTime(i.at, timezone)}. Overtime counts from ${formatClockTime(i.from, timezone)}.`,
-    href: `${PAGE}?request=${requestId}`,
+    // Stored once for every recipient; each viewer's tile is pointed at a
+    // page they can open when tiles are read (loadActionTiles → overtimeHref).
+    href: overtimeHref(requestId, true),
     actorUserId: session.user.id,
     recipients: approvers.map((a) => ({
       userId: a.userId,
@@ -349,7 +361,7 @@ export async function startOvertime(
   });
   await notify.overtimeStarted(
     tenantId,
-    approvers.map((a) => a.userId),
+    approvers.map((a) => ({ userId: a.userId, href: overtimeHref(requestId, a.adminAccess) })),
     name,
     i.at,
     timezone,
@@ -553,6 +565,8 @@ export async function decideOvertime(
   );
 
   revalidatePath(PAGE);
+  // The Team overtime section of the approver's own Attendance page.
+  revalidatePath("/attendance");
 
   const name = request.membership.user.displayName;
   if (i.decision === "REJECTED") return { ok: true, message: `Rejected. ${name} has been told why.` };
@@ -585,6 +599,22 @@ export interface OvertimeView {
   decidedByName: string | null;
   decisionReason: string | null;
   canDecide: boolean;
+  /** Still waiting on something before payroll: a decision, or minutes (overtimeNeedsAction). */
+  needsAction: boolean;
+}
+
+/**
+ * Is the Overtime tab shown on Attendance? While overtime is on, and —
+ * once it is switched off — while any request still waits on a decision
+ * or on its minutes, so those can still be found and settled before
+ * payroll (final review T9).
+ */
+export async function overtimeTabVisible(tenantId: string, policy: WorkPolicy | null): Promise<boolean> {
+  if (policy?.overtimeEnabled) return true;
+  const waiting = await getDb().overtimeRequest.count({
+    where: { tenantId, OR: [{ status: "PENDING" }, { status: "APPROVED", approvedMinutes: null }] },
+  });
+  return waiting > 0;
 }
 
 const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
@@ -606,7 +636,9 @@ export function monthRange(month: string, timezone: string): { gte: Date; lt: Da
  * The session's own overtime ("mine"), or the overtime they may decide
  * ("team": everyone else's for company-wide roles, otherwise the people
  * who report to them directly or whose department they head), for one
- * month. Money is shown on their own and to company-wide roles only.
+ * month — the team view adds every request still waiting on something
+ * from any month (needsAction). Money is shown on their own and to
+ * company-wide roles only.
  */
 export async function listOvertime(
   session: AppSession,
@@ -629,8 +661,15 @@ export async function listOvertime(
             },
           };
 
+  // The team view also carries every request still waiting on something,
+  // whatever month it began in: last month's pending requests must not
+  // vanish on the 1st, exactly when payroll is blocked by them.
+  const when =
+    i.view === "team"
+      ? { OR: [{ fromAt: range }, { status: "PENDING" as const }, { status: "APPROVED" as const, approvedMinutes: null }] }
+      : { fromAt: range };
   const rows = await getDb().overtimeRequest.findMany({
-    where: { tenantId: session.tenant.id, fromAt: range, ...who },
+    where: { tenantId: session.tenant.id, ...when, ...who },
     include: {
       membership: { select: { user: { select: { displayName: true } } } },
       decidedBy: { select: { user: { select: { displayName: true } } } },
@@ -659,6 +698,7 @@ export async function listOvertime(
     decidedByName: r.decidedBy?.user.displayName ?? null,
     decisionReason: r.decisionReason,
     canDecide: i.view === "team" && r.status === "PENDING" && r.membershipId !== me,
+    needsAction: overtimeNeedsAction(r),
   }));
 }
 

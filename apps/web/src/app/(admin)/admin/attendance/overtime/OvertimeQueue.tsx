@@ -45,7 +45,7 @@ export function OvertimeQueue({
   return (
     <ul className="flex flex-col gap-4">
       {items.map((item) => (
-        <li key={item.id}>
+        <li key={item.id} data-overtime-request={item.id}>
           <OvertimeCard item={item} minimumMinutes={minimumMinutes} />
         </li>
       ))}

@@ -13,6 +13,10 @@ const h = vi.hoisted(() => ({
   punchUpdates: [] as Array<{ id: string; at: Date }>,
   recordUpdates: [] as Array<{ id: string; data: Row }>,
   finish: vi.fn(),
+  /** Overtime requests whose visit is closed but never finished. */
+  stuck: [] as Row[],
+  findArgs: [] as Row[],
+  requestArgs: [] as Row[],
 }));
 
 vi.mock("@/lib/policies", () => ({
@@ -37,7 +41,18 @@ vi.mock("@/lib/db", () => {
     },
   };
   const db = {
-    attendancePunch: { findMany: vi.fn(async () => h.open) },
+    attendancePunch: {
+      findMany: vi.fn(async (args: Row) => {
+        h.findArgs.push(args);
+        return h.open;
+      }),
+    },
+    overtimeRequest: {
+      findMany: vi.fn(async (args: Row) => {
+        h.requestArgs.push(args);
+        return h.stuck;
+      }),
+    },
     shift: { findFirst: vi.fn(async () => null) },
     $transaction: async (cb: (t: typeof tx) => unknown) => cb(tx),
   };
@@ -76,6 +91,9 @@ beforeEach(() => {
   h.open = [];
   h.punchUpdates = [];
   h.recordUpdates = [];
+  h.stuck = [];
+  h.findArgs = [];
+  h.requestArgs = [];
   h.finish.mockReset();
   h.finish.mockResolvedValue(undefined);
 });
@@ -104,8 +122,21 @@ describe("settleAutoCheckOuts", () => {
         },
       }),
     ];
-    await run(ist(21));
+    const closed = await run(ist(21));
     expect(h.punchUpdates).toEqual([{ id: "p1", at: ist(19, 30) }]);
+    // Marked as ended by the company's last check-out time, for the screens' words.
+    expect(closed[0].byCutoff).toBe(true);
+    expect(h.recordUpdates[0].data.policySnapshot).toMatchObject({
+      autoCheckOut: { at: ist(19, 30).toISOString(), byCutoff: true },
+    });
+  });
+
+  it("does not mark a shift-end auto check-out as the cut-off", async () => {
+    h.policy = { autoCheckOut: true, autoCheckOutAfterMinutes: 0, lastCheckOutMinutes: 22 * 60 };
+    h.open = [punch({ checkInAt: ist(10) })];
+    const closed = await run(ist(21));
+    expect(closed[0].byCutoff).toBe(false);
+    expect((h.recordUpdates[0].data.policySnapshot as Row).autoCheckOut).not.toHaveProperty("byCutoff");
   });
 
   it("uses the day's first check-in for the cut-off of a later visit", async () => {
@@ -209,6 +240,72 @@ describe("settleAutoCheckOuts", () => {
       expect(closed).toHaveLength(1);
       expect(h.punchUpdates.map((u) => u.id)).toEqual(["o1", "p9"]);
       expect(spy).toHaveBeenCalled();
+      spy.mockRestore();
+    });
+  });
+
+  describe("with Auto check-out switched off (final review I5)", () => {
+    const overtime = (checkInAt = ist(18, 30)) =>
+      punch({ id: "o1", sequence: 2, kind: "OVERTIME", checkInAt, overtimeRequest: { id: "req1" } });
+
+    it("still closes an open overtime visit at the day's cut-off, and only looks at overtime", async () => {
+      h.policy = { autoCheckOut: false, lastCheckOutMinutes: 22 * 60 };
+      h.open = [overtime(), punch({ id: "p9", checkInAt: ist(10) })];
+      const closed = await run(ist(22, 5));
+      expect(h.findArgs[0]).toMatchObject({ where: { kind: "OVERTIME", checkOutAt: null } });
+      // The regular visit is not closed: the auto check-out rule is off.
+      expect(h.punchUpdates).toEqual([{ id: "o1", at: ist(22) }]);
+      expect(h.finish).toHaveBeenCalledWith("t1", "req1", ist(22), "CUTOFF");
+      expect(closed).toEqual([]);
+    });
+
+    it("closes one with no cut-off once older than a working stretch can be", async () => {
+      h.policy = { autoCheckOut: false };
+      h.open = [overtime()];
+      // In at 18:30; 18 hours on is 12:30 the next day.
+      const later = new Date(ist(18, 30).getTime() + 19 * 3_600_000);
+      await run(later);
+      const end = new Date(ist(18, 30).getTime() + 18 * 3_600_000);
+      expect(h.punchUpdates).toEqual([{ id: "o1", at: end }]);
+      expect(h.finish).toHaveBeenCalledWith("t1", "req1", end, "CUTOFF");
+    });
+
+    it("leaves one with no cut-off open while it could still be a working stretch", async () => {
+      h.policy = { autoCheckOut: false };
+      h.open = [overtime()];
+      await run(ist(23, 30));
+      expect(h.punchUpdates).toEqual([]);
+    });
+
+    it("also closes an overtime visit without a policy at all", async () => {
+      h.policy = null as unknown as Row;
+      h.open = [overtime()];
+      await run(new Date(ist(18, 30).getTime() + 19 * 3_600_000));
+      expect(h.punchUpdates).toHaveLength(1);
+    });
+  });
+
+  describe("unfinished overtime (final review I5: self-heal)", () => {
+    it("finishes a request whose visit is closed but toAt is still empty", async () => {
+      h.stuck = [
+        { id: "req7", punch: { checkOutAt: ist(20), checkOutOutcome: "INSIDE" } },
+        { id: "req8", punch: { checkOutAt: ist(22), checkOutOutcome: null } },
+      ];
+      await settleAutoCheckOuts({ tenantId: "t1", timezone: IST, now: ist(23), membershipId: "m1" });
+      expect(h.requestArgs[0]).toMatchObject({
+        where: { tenantId: "t1", toAt: null, membershipId: "m1", punch: { checkOutAt: { not: null } } },
+      });
+      expect(h.finish).toHaveBeenCalledWith("t1", "req7", ist(20), "PERSON");
+      expect(h.finish).toHaveBeenCalledWith("t1", "req8", ist(22), "CUTOFF");
+    });
+
+    it("runs with Auto check-out off too, and a failure is logged, not thrown", async () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      h.policy = { autoCheckOut: false };
+      h.stuck = [{ id: "req7", punch: { checkOutAt: ist(20), checkOutOutcome: "INSIDE" } }];
+      h.finish.mockRejectedValue(new Error("boom"));
+      await expect(run(ist(23))).resolves.toEqual([]);
+      expect(spy.mock.calls[0][0]).toContain("[overtime]");
       spy.mockRestore();
     });
   });

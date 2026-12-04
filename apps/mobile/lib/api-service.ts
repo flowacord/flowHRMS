@@ -231,6 +231,8 @@ export interface OvertimeRow {
   decidedByName: string | null;
   decisionReason: string | null;
   canDecide: boolean;
+  /** Still waiting on a decision or on its minutes, from any month; absent from older servers. */
+  needsAction?: boolean;
 }
 
 /** One person's month (company-wide roles only). */

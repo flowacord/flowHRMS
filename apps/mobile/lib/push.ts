@@ -103,6 +103,9 @@ export function appPathFor(href: unknown): string {
   // Overtime waiting for a decision: the Overtime screen opens on Team, or
   // on Mine for someone with no team list to decide (app/overtime.tsx).
   if (under('/admin/attendance/overtime')) return '/overtime?tab=team';
+  // The same request for an approver without the admin area: the web sends
+  // them to Team overtime on their Attendance page (overtimeHref).
+  if (path === '/attendance' && /[?&]overtime=/.test(href)) return '/overtime?tab=team';
   if (under('/attendance') || under('/admin/attendance')) return '/(tabs)/attendance';
   if (under('/leave') || under('/admin/leave')) return '/(tabs)/leave';
   if (under('/tasks') || under('/admin/tasks')) return '/(tabs)/tasks';

@@ -22,7 +22,7 @@ import {
 } from "@/lib/attendance/policy";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
-import { loadWorkPolicy } from "@/lib/overtime/service";
+import { loadWorkPolicy, overtimeTabVisible } from "@/lib/overtime/service";
 import { closedDayStatus, dayStatusChip, outsideAreaChip } from "@/lib/overtime/screens";
 import { AttendanceTabs } from "@/components/attendance/AttendanceTabs";
 import { ExceptionQueue } from "./ExceptionQueue";
@@ -125,6 +125,9 @@ export default async function AdminAttendancePage({
         loadWorkPolicy(session.tenant.id),
       ]);
 
+  // The Overtime tab: while overtime is on, or any request still waits (T9).
+  const showOvertimeTab = devFixtureOffline() ? false : await overtimeTabVisible(session.tenant.id, workPolicy);
+
   // Short days (hours-counted companies) and time outside the area over
   // the company's limit, as chips beside the day's status.
   const defaultShift =
@@ -177,7 +180,7 @@ export default async function AdminAttendancePage({
         <BranchFilter options={branchOptions} selected={branchFilter} />
       </div>
 
-      {workPolicy?.overtimeEnabled && <AttendanceTabs current="today" />}
+      {showOvertimeTab && <AttendanceTabs current="today" />}
 
       <section aria-label="Attendance today">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

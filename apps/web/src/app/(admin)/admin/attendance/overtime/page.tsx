@@ -13,7 +13,6 @@ import { ParamSelect } from "@/components/filters/ParamSelect";
 import { AttendanceTabs } from "@/components/attendance/AttendanceTabs";
 import { formatDuration } from "@/lib/attendance/policy";
 import { formatRupees } from "@/lib/payroll/engine";
-import { effectiveRate } from "@/lib/overtime/policy";
 import {
   listOvertime,
   loadWorkPolicy,
@@ -23,30 +22,26 @@ import {
 import {
   monthLabel,
   monthOptions,
-  overtimeLastedMinutes,
+  overtimeDayLabel,
+  overtimeNeedsAction,
   overtimeStatusChip,
   overtimeTimeRange,
+  readOvertimeRequestParam,
   resolveMonth,
 } from "@/lib/overtime/screens";
+import { overtimeQueueItems } from "@/lib/overtime/queue";
+import { settleOvertimeQuietly } from "@/lib/overtime/settle";
+import { OvertimeHighlight } from "@/components/overtime/OvertimeHighlight";
 import { OvertimeQueue } from "./OvertimeQueue";
 
 export const metadata: Metadata = { title: "Overtime" };
-
-/** "Fri, 4 Dec" for a stored work date (date-only, so read in UTC). */
-function dayLabel(workDate: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  }).format(new Date(`${workDate}T00:00:00.000Z`));
-}
 
 const money = (value: number | null) => (value == null ? "—" : formatRupees(value));
 
 /**
  * Attendance → Overtime (spec 2026-12-05-overtime-design §6.12): the
- * requests waiting for a decision, the ones already decided this month,
+ * requests still waiting (from any month — decisions, and ones approved
+ * while running), the ones decided in the chosen month,
  * and — for company-wide roles — the month per person with the CSV.
  * Who may decide whose overtime is the service's rule (manager,
  * department head, HR, admins; never your own), so the list here is
@@ -55,7 +50,7 @@ const money = (value: number | null) => (value == null ? "—" : formatRupees(va
 export default async function AdminOvertimePage({
   searchParams,
 }: {
-  searchParams: Promise<{ month?: string | string[] }>;
+  searchParams: Promise<{ month?: string | string[]; request?: string | string[] }>;
 }) {
   const { session, decision } = await checkAccess({ module: "ATTENDANCE" });
   if (!decision.allowed) redirect("/unauthorized");
@@ -63,11 +58,27 @@ export default async function AdminOvertimePage({
   const tz = session.tenant.timezone;
   const now = new Date();
   const params = await searchParams;
-  const month = resolveMonth(params.month, now, tz);
+  const requested = readOvertimeRequestParam(params.request);
+  const offline = devFixtureOffline();
+
+  // Overtime past its cut-off shows as finished, not Running, and one
+  // never finished is finished now (lib/overtime/settle.ts).
+  if (!offline) await settleOvertimeQuietly(session.tenant.id, tz, now);
+
+  // A link to one request that was decided in another month opens that
+  // month, so the row is there to see. Waiting ones show in any month.
+  let monthParam = params.month;
+  if (requested && monthParam === undefined && !offline) {
+    const target = await getDb().overtimeRequest.findFirst({
+      where: { id: requested, tenantId: session.tenant.id },
+      select: { fromAt: true, status: true, approvedMinutes: true },
+    });
+    if (target && !overtimeNeedsAction(target)) monthParam = resolveMonth(undefined, target.fromAt, tz);
+  }
+  const month = resolveMonth(monthParam, now, tz);
   const current = resolveMonth(undefined, now, tz);
   const wide = seesWholeCompany(session.membership.roleKey);
 
-  const offline = devFixtureOffline();
   const [policy, team, summary] = offline
     ? [null, [] as OvertimeView[], { rows: [], totalAmount: 0 }]
     : await Promise.all([
@@ -76,27 +87,19 @@ export default async function AdminOvertimePage({
         overtimeMonthSummary(session, month),
       ]);
 
-  const waiting = team.filter((r) => r.canDecide);
-  const decided = team.filter((r) => !r.canDecide);
-
-  // What approving would pay: the rate approving uses (the person's own,
-  // else the company's). Money is shown to company-wide roles only.
-  const rates = new Map<string, number>();
-  if (wide && policy && waiting.length > 0) {
-    const members = await getDb().tenantMembership.findMany({
-      where: { tenantId: session.tenant.id, id: { in: [...new Set(waiting.map((r) => r.membershipId))] } },
-      select: { id: true, overtimeRatePerHour: true },
-    });
-    for (const m of members) {
-      const own = m.overtimeRatePerHour == null ? null : Number(m.overtimeRatePerHour);
-      rates.set(m.id, effectiveRate(policy, Number.isFinite(own) ? own : null));
-    }
-  }
+  // Waiting: everything still needing something, whatever its month —
+  // decisions first (the cards), then ones approved while running, whose
+  // minutes are counted when they end. Decided: this month's.
+  const waiting = team.filter((r) => r.needsAction);
+  const queue = await overtimeQueueItems(session, waiting, policy);
+  const approvedRunning = waiting.filter((r) => !r.canDecide);
+  const decided = team.filter((r) => !r.needsAction);
 
   const label = monthLabel(month);
 
   return (
     <div className="flex flex-col gap-5">
+      <OvertimeHighlight requestId={requested} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h1 className="font-heading text-h1 text-text-primary">Attendance</h1>
         <ParamSelect param="month" label="Month" options={monthOptions(current, month)} selected={month} />
@@ -112,31 +115,42 @@ export default async function AdminOvertimePage({
 
       <section aria-labelledby="overtime-waiting">
         <h2 id="overtime-waiting" className="mb-3 font-heading text-h2 text-text-primary">
-          To decide ({waiting.length})
+          Waiting ({waiting.length})
         </h2>
         {waiting.length === 0 ? (
           <Card flush>
             <EmptyState
-              title={`No overtime to decide for ${label}.`}
+              title="No overtime waiting."
               body="New requests appear here as soon as someone starts overtime."
             />
           </Card>
         ) : (
-          <OvertimeQueue
-            minimumMinutes={policy?.overtimeMinimumMinutes ?? 0}
-            items={waiting.map((r) => ({
-              id: r.id,
-              name: r.name,
-              date: dayLabel(r.workDate),
-              timeRange: overtimeTimeRange(r, tz),
-              running: r.running,
-              insideMinutes: r.insideMinutes,
-              outsideMinutes: r.outsideMinutes,
-              unknownMinutes: r.unknownMinutes,
-              lastedMinutes: overtimeLastedMinutes(r),
-              ratePerHour: rates.get(r.membershipId) ?? null,
-            }))}
-          />
+          <div className="flex flex-col gap-4">
+            {queue.length > 0 && (
+              <OvertimeQueue minimumMinutes={policy?.overtimeMinimumMinutes ?? 0} items={queue} />
+            )}
+            {approvedRunning.length > 0 && (
+              <ul className="flex flex-col gap-3" aria-label="Approved while running">
+                {approvedRunning.map((r) => (
+                  <li key={r.id} data-overtime-request={r.id}>
+                    <Card>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-body font-semibold text-text-primary">{r.name}</p>
+                        <StatusChip status={overtimeStatusChip(r.status)} size="sm" />
+                      </div>
+                      <p className="mt-1 font-mono text-data text-text-secondary tabular-nums">
+                        {overtimeDayLabel(r.workDate)} · {overtimeTimeRange(r, tz)}
+                      </p>
+                      <p className="mt-1 text-secondary text-text-secondary">
+                        Approved while running{r.decidedByName ? ` by ${r.decidedByName}` : ""}. The minutes
+                        are counted when it ends.
+                      </p>
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
       </section>
 
@@ -150,8 +164,13 @@ export default async function AdminOvertimePage({
             rows={decided}
             rowKey={(r) => r.id}
             columns={[
-              { key: "name", header: "Employee", rowHeader: true, render: (r) => r.name },
-              { key: "date", header: "Date", render: (r) => dayLabel(r.workDate) },
+              {
+                key: "name",
+                header: "Employee",
+                rowHeader: true,
+                render: (r) => <span data-overtime-request={r.id}>{r.name}</span>,
+              },
+              { key: "date", header: "Date", render: (r) => overtimeDayLabel(r.workDate) },
               { key: "time", header: "Time", numeric: true, render: (r) => overtimeTimeRange(r, tz) },
               { key: "inside", header: "Inside", numeric: true, render: (r) => minutes(r.insideMinutes) },
               { key: "outside", header: "Outside", numeric: true, render: (r) => minutes(r.outsideMinutes) },
@@ -175,11 +194,13 @@ export default async function AdminOvertimePage({
             renderMobileCard={(r) => (
               <Card>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-body font-semibold text-text-primary">{r.name}</p>
+                  <p className="text-body font-semibold text-text-primary" data-overtime-request={r.id}>
+                    {r.name}
+                  </p>
                   <StatusChip status={overtimeStatusChip(r.status)} size="sm" />
                 </div>
                 <p className="mt-1 font-mono text-data text-text-secondary tabular-nums">
-                  {dayLabel(r.workDate)} · {overtimeTimeRange(r, tz)}
+                  {overtimeDayLabel(r.workDate)} · {overtimeTimeRange(r, tz)}
                 </p>
                 <p className="mt-1 font-mono text-data text-text-secondary tabular-nums">
                   Inside {minutes(r.insideMinutes)} · Outside {minutes(r.outsideMinutes)} · No location{" "}

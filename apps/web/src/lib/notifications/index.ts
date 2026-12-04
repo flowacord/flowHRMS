@@ -299,21 +299,23 @@ async function passwordChanged(session: AppSession, at: Date): Promise<void> {
  */
 async function overtimeStarted(
   tenantId: string,
-  userIds: readonly string[],
+  /** Each approver, with the link that opens a page they can decide it on (overtimeHref). */
+  recipients: ReadonlyArray<{ userId: string; href: string }>,
   name: string,
   at: Date,
   timezone: string,
 ): Promise<void> {
   const title = overtimeStartedTitle(name, formatClockTime(at, timezone));
+  const byUser = new Map(recipients.map((r) => [r.userId, r.href]));
   await Promise.all(
-    [...new Set(userIds)].map((userId) =>
+    [...byUser].map(([userId, href]) =>
       create(
         {
           tenantId,
           userId,
           title,
           body: "Approve or reject it on the Overtime page.",
-          href: "/admin/attendance/overtime",
+          href,
         },
         { event: "overtime_requested" },
       ),

@@ -258,3 +258,30 @@ describe("overtime CSV", () => {
     expect(overtimeCsvFilename("2026-12")).toBe("overtime-2026-12.csv");
   });
 });
+
+import {
+  overtimeDayLabel,
+  overtimeNeedsAction,
+  readOvertimeRequestParam,
+} from "@/lib/overtime/screens";
+
+describe("final review I3/I8 helpers", () => {
+  it("overtimeNeedsAction: pending, or approved without minutes", () => {
+    expect(overtimeNeedsAction({ status: "PENDING", approvedMinutes: null })).toBe(true);
+    expect(overtimeNeedsAction({ status: "APPROVED", approvedMinutes: null })).toBe(true);
+    expect(overtimeNeedsAction({ status: "APPROVED", approvedMinutes: 60 })).toBe(false);
+    expect(overtimeNeedsAction({ status: "REJECTED", approvedMinutes: null })).toBe(false);
+  });
+
+  it("readOvertimeRequestParam takes only a request id", () => {
+    const id = "6f1c1a5e-0000-4000-8000-000000000001";
+    expect(readOvertimeRequestParam(id)).toBe(id);
+    expect(readOvertimeRequestParam([id, "x"])).toBe(id);
+    expect(readOvertimeRequestParam("1 OR 1=1")).toBeNull();
+    expect(readOvertimeRequestParam(undefined)).toBeNull();
+  });
+
+  it("overtimeDayLabel reads the stored date as a date", () => {
+    expect(overtimeDayLabel("2026-12-04")).toMatch(/^Fri,? 4 Dec$/);
+  });
+});

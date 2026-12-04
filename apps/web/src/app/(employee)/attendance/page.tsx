@@ -25,8 +25,12 @@ import {
   monthLabel,
   overtimeStatusChip,
   overtimeTimeRange,
+  readOvertimeRequestParam,
   resolveMonth,
 } from "@/lib/overtime/screens";
+import { overtimeQueueItems } from "@/lib/overtime/queue";
+import { OvertimeHighlight } from "@/components/overtime/OvertimeHighlight";
+import { OvertimeQueue } from "@/app/(admin)/admin/attendance/overtime/OvertimeQueue";
 import {
   AttendanceCalendar,
   type CalendarDay,
@@ -35,9 +39,14 @@ import {
 export const metadata: Metadata = { title: "Attendance" };
 
 /** Attendance calendar + history (screens E8 / E9) — own records only. */
-export default async function EmployeeAttendancePage() {
+export default async function EmployeeAttendancePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ overtime?: string | string[] }>;
+}) {
   const { session, decision } = await checkAccess({ module: "ATTENDANCE" });
   if (!decision.allowed) redirect("/unauthorized");
+  const requested = readOvertimeRequestParam((await searchParams).overtime);
 
   const tz = session.tenant.timezone;
   const today = workDateInTimezone(new Date(), tz);
@@ -69,12 +78,18 @@ export default async function EmployeeAttendancePage() {
   // This month's overtime and, where days are counted by hours, whether
   // each finished day was full (spec 2026-12-05-overtime §6.10, §6.12).
   const overtimeMonth = resolveMonth(undefined, new Date(), tz);
-  const [workPolicy, myOvertime] = devFixtureOffline()
-    ? [null, [] as OvertimeView[]]
+  const [workPolicy, myOvertime, teamOvertime] = devFixtureOffline()
+    ? [null, [] as OvertimeView[], [] as OvertimeView[]]
     : await Promise.all([
         loadWorkPolicy(session.tenant.id),
         listOvertime(session, { view: "mine", month: overtimeMonth }),
+        listOvertime(session, { view: "team", month: overtimeMonth }),
       ]);
+  // Team overtime (final review I8): an approver without the admin area —
+  // a Team Leader, or an Employee heading a department — decides their
+  // team's overtime here, exactly as on the Overtime page (approve with
+  // minutes, reject with a reason). Shown only when there is one to decide.
+  const teamQueue = await overtimeQueueItems(session, teamOvertime, workPolicy);
   const hoursMode = workPolicy?.dayCountedBy === "HOURS";
   const fallbackShift = hoursMode
     ? ((
@@ -130,6 +145,22 @@ export default async function EmployeeAttendancePage() {
         month={monthStart.toISOString().slice(0, 10)}
         days={calendarDays}
       />
+
+      {teamQueue.length > 0 && (
+        <section id="team-overtime" aria-labelledby="team-overtime-heading" className="scroll-mt-4">
+          <OvertimeHighlight requestId={requested} />
+          <h2
+            id="team-overtime-heading"
+            className="mb-3 font-heading text-h2 text-text-primary"
+          >
+            Team overtime ({teamQueue.length})
+          </h2>
+          <OvertimeQueue
+            minimumMinutes={workPolicy?.overtimeMinimumMinutes ?? 0}
+            items={teamQueue}
+          />
+        </section>
+      )}
 
       {showOvertime && (
         <section aria-labelledby="my-overtime">

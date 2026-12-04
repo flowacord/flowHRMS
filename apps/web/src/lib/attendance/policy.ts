@@ -715,7 +715,13 @@ export interface AttendanceSnapshot {
    * Set when the company's auto check-out rule closed the day, not the
    * person (lib/attendance/auto-checkout.ts). `at` is the check-out it wrote.
    */
-  autoCheckOut?: { at: string; afterMinutes: number; policyVersion: number };
+  autoCheckOut?: {
+    at: string;
+    afterMinutes: number;
+    policyVersion: number;
+    /** The company's last check-out time ended it, not the shift end. Unset on older rows. */
+    byCutoff?: boolean;
+  };
   /**
    * When the "still at work? start overtime" reminder was sent for this
    * day (lib/route/service.ts), so it goes once. Unset on older rows.
@@ -728,6 +734,15 @@ export interface AttendanceSnapshot {
  * while the check-out it wrote is still the record's: a later visit and a
  * real check-out (multiple punch) make the day the person's own again.
  */
+/**
+ * Did the company's last check-out time (rather than the shift end) end
+ * this auto check-out? Only rows written since the mark was kept say so.
+ */
+export function autoClosedByCutoff(record: { checkOutAt: Date | null; policySnapshot?: unknown }): boolean {
+  if (!isAutoCheckedOut(record)) return false;
+  return (record.policySnapshot as AttendanceSnapshot | null | undefined)?.autoCheckOut?.byCutoff === true;
+}
+
 export function isAutoCheckedOut(record: {
   checkOutAt: Date | null;
   policySnapshot?: unknown;

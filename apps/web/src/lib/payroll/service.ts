@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getDb } from "@/lib/db";
+import { settleOvertimeQuietly } from "@/lib/overtime/settle";
 import type { PrismaClient } from "@/generated/prisma/client";
 import type { AppSession } from "@/lib/auth/types";
 import { getPolicy } from "@/lib/policies";
@@ -130,9 +131,15 @@ export type PreviewReader = Pick<
 export async function buildPayrollPreview(
   session: AppSession,
   periodMonth: Date,
-  db: PreviewReader = getDb(),
+  /** Inside a payroll transaction, its client; the caller settles first then. */
+  reader?: PreviewReader,
 ): Promise<PayrollPreview> {
   const tenantId = session.tenant.id;
+  // Read on its own: settle the company's open visits first, so overtime
+  // past its cut-off — or never finished — isn't counted as still running
+  // (lib/overtime/settle.ts). Never fails the preview.
+  if (!reader) await settleOvertimeQuietly(tenantId, session.tenant.timezone);
+  const db: PreviewReader = reader ?? getDb();
   const calendarDays = daysInPeriod(periodMonth);
   const periodEnd = new Date(
     Date.UTC(

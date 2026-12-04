@@ -22,7 +22,10 @@ import { summariseAttendance } from "@/lib/payroll/summary";
 
 const h = vi.hoisted(() => ({
   policies: {} as Record<string, unknown>,
+  settle: vi.fn(async () => {}),
 }));
+
+vi.mock("@/lib/overtime/settle", () => ({ settleOvertimeQuietly: h.settle }));
 
 vi.mock("@/lib/db", () => ({
   getDb: () => {
@@ -304,6 +307,16 @@ async function preview(f: Fake) {
 describe("buildPayrollPreview with overtime", () => {
   beforeEach(() => {
     h.policies = { payroll: { latesPerDeductedDay: 1, deductAbsentDays: false } };
+    h.settle.mockClear();
+  });
+
+  it("settles the company's open visits first when read on its own, not inside a payroll transaction (I4/I5)", async () => {
+    await preview(fake());
+    expect(h.settle).not.toHaveBeenCalled();
+    // On its own it reads through getDb, which this test leaves unusable:
+    // the settle has already been asked for by then.
+    await expect(buildPayrollPreview(session, DEC)).rejects.toThrow("the test passes its own reader");
+    expect(h.settle).toHaveBeenCalledWith("t1", expect.any(String));
   });
 
   it("reads overtime that started in the period on the company's clock", async () => {

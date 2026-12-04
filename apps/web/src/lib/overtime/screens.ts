@@ -146,6 +146,48 @@ export function overtimeLastedMinutes(row: { fromAt: string; toAt: string | null
   return Math.max(0, Math.floor((Date.parse(row.toAt) - Date.parse(row.fromAt)) / 60_000));
 }
 
+/**
+ * Does this request still need something done before payroll — a decision
+ * (PENDING), or minutes on one approved while it ran? Such requests are
+ * shown in "Waiting" whatever month they began in.
+ */
+export function overtimeNeedsAction(row: { status: "PENDING" | "APPROVED" | "REJECTED"; approvedMinutes: number | null }): boolean {
+  return row.status === "PENDING" || (row.status === "APPROVED" && row.approvedMinutes == null);
+}
+
+/** "Fri, 4 Dec" for a stored work date (date-only, so read in UTC). */
+export function overtimeDayLabel(workDate: string): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  }).format(new Date(`${workDate}T00:00:00.000Z`));
+}
+
+/** The admin Overtime page (Attendance → Overtime). */
+export const OVERTIME_ADMIN_PAGE = "/admin/attendance/overtime";
+
+/**
+ * Where an approver's tile and notification for one overtime request
+ * lead: the admin Overtime page for those with admin access, otherwise
+ * the Team overtime section of their own Attendance page — a Team Leader
+ * or an Employee who heads a department has no admin area to open.
+ */
+export function overtimeHref(requestId: string, adminAccess: boolean): string {
+  return adminAccess
+    ? `${OVERTIME_ADMIN_PAGE}?request=${requestId}`
+    : `/attendance?overtime=${requestId}#team-overtime`;
+}
+
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A `?request=` / `?overtime=` value worth looking up (a request id), else null. */
+export function readOvertimeRequestParam(value: string | string[] | undefined): string | null {
+  const v = Array.isArray(value) ? value[0] : value;
+  return typeof v === "string" && REQUEST_ID.test(v) ? v : null;
+}
+
 /* ------------------------------------------------------------------------
  * CSV export
  * --------------------------------------------------------------------- */

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { settleOvertimeQuietly } from "@/lib/overtime/settle";
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
 import { seesWholeCompany } from "@/lib/authz/scope";
 import { decideOvertime, listOvertime, monthRange, overtimeMonthSummary } from "@/lib/overtime/service";
@@ -50,6 +51,9 @@ export async function GET(req: NextRequest) {
       return bad("The month must look like 2026-12.");
     }
 
+    // Approvers and payroll read the company's overtime: settle it first,
+    // so overtime past its cut-off isn't shown as Running (lib/overtime/settle.ts).
+    if (view !== "mine") await settleOvertimeQuietly(session.tenant.id, session.tenant.timezone);
     const data =
       view === "summary" ? await overtimeMonthSummary(session, month) : await listOvertime(session, { view, month });
     return NextResponse.json(

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildPayrollPreview, periodStart, currentPeriod } from "@/lib/payroll/service";
+import { settleOvertimeQuietly } from "@/lib/overtime/settle";
 import { periodLabel } from "@/lib/payroll/engine";
 import { lineFigures, planLineWrites, type LineFigures } from "@/lib/payroll/lines";
 import { lockPayrollRun } from "@/lib/payroll/lock";
@@ -327,6 +328,9 @@ export async function POST(req: NextRequest) {
     // step — one transaction under the run's row lock, so it can't race an
     // approval or an adjustment (lib/payroll/lock.ts).
     const policyVersion = await getPolicyVersion(tenantId, "payroll");
+    // As on the web: overtime past its cut-off, or never finished, is
+    // settled before the figures are read (lib/overtime/settle.ts).
+    await settleOvertimeQuietly(tenantId, session.tenant.timezone);
     type CalcOutcome =
       | { ok: false; status: number; error: string }
       | { ok: true; gross: number; deductions: number; net: number; payable: number };
