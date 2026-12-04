@@ -454,7 +454,12 @@ export async function finishOvertime(
  * Deciding
  * --------------------------------------------------------------------- */
 
-export type DecideResult = { ok: true; message: string } | { ok: false; error: string };
+/** What kind of no: lets the phone API pick a status without reading the words. */
+export type DecideRefusalCode = "INVALID" | "FORBIDDEN" | "CONFLICT" | "NOT_FOUND";
+
+export type DecideResult =
+  | { ok: true; message: string }
+  | { ok: false; error: string; code?: DecideRefusalCode };
 
 /** "5 Dec" for a stored work date (a date-only column, so read in UTC). */
 function dateLabel(workDate: Date): string {
@@ -475,7 +480,7 @@ export async function decideOvertime(
 ): Promise<DecideResult> {
   const reason = i.reason?.trim() || undefined;
   if (i.decision === "REJECTED" && !reason) {
-    return { ok: false, error: "Rejecting needs a reason." };
+    return { ok: false, error: "Rejecting needs a reason.", code: "INVALID" };
   }
 
   const db = getDb();
@@ -487,11 +492,11 @@ export async function decideOvertime(
       record: { select: { workDate: true } },
     },
   });
-  if (!request) return { ok: false, error: "That overtime is no longer available." };
+  if (!request) return { ok: false, error: "That overtime is no longer available.", code: "NOT_FOUND" };
 
   const refusal = await overtimeDecisionRefusal(session, request.membershipId);
-  if (refusal) return { ok: false, error: refusal };
-  if (request.status !== "PENDING") return { ok: false, error: ALREADY_DECIDED };
+  if (refusal) return { ok: false, error: refusal, code: "FORBIDDEN" };
+  if (request.status !== "PENDING") return { ok: false, error: ALREADY_DECIDED, code: "CONFLICT" };
 
   let approved: Pay | null = null;
   if (i.decision === "APPROVED" && request.toAt) {
@@ -506,7 +511,7 @@ export async function decideOvertime(
       toAt: request.toAt,
       minimum: policy.overtimeMinimumMinutes,
     });
-    if (wrong) return { ok: false, error: wrong };
+    if (wrong) return { ok: false, error: wrong, code: "INVALID" };
     approved = await pay(tenantId, request.membershipId, minutes, policy);
   }
 
@@ -522,7 +527,7 @@ export async function decideOvertime(
       ...(approved ?? {}),
     },
   });
-  if (written.count === 0) return { ok: false, error: ALREADY_DECIDED };
+  if (written.count === 0) return { ok: false, error: ALREADY_DECIDED, code: "CONFLICT" };
 
   // Approved while running: if it finished meanwhile, the minutes come now.
   if (i.decision === "APPROVED" && !request.toAt) await fillApprovedMinutes(tenantId, request.id);

@@ -56,6 +56,10 @@ describe("GET /api/v1/overtime", () => {
     expect(h.listOvertime).not.toHaveBeenCalled();
   });
 
+  it("refuses an explicit empty month with 400", async () => {
+    expect((await get("?view=mine&month=")).status).toBe(400);
+  });
+
   it("refuses an unknown view with 400", async () => {
     expect((await get("?view=all&month=2026-12")).status).toBe(400);
   });
@@ -111,11 +115,15 @@ describe("PATCH /api/v1/overtime", () => {
     expect(h.decideOvertime).not.toHaveBeenCalled();
   });
 
-  it("turns a refusal into a 4xx with the service's words", async () => {
-    h.decideOvertime.mockResolvedValue({ ok: false, error: "Rejecting needs a reason." });
-    const res = await patch({ requestId: "r1", decision: "REJECTED" });
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(res.status).toBeLessThan(500);
-    expect(await res.json()).toEqual({ ok: false, error: "Rejecting needs a reason." });
+  it.each([
+    ["INVALID", 400],
+    ["FORBIDDEN", 403],
+    ["NOT_FOUND", 404],
+    ["CONFLICT", 409],
+  ])("maps a %s refusal to %i with the service's words", async (code, status) => {
+    h.decideOvertime.mockResolvedValue({ ok: false, error: "Some words.", code });
+    const res = await patch({ requestId: "r1", decision: "REJECTED", reason: "x" });
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual({ ok: false, error: "Some words." });
   });
 });

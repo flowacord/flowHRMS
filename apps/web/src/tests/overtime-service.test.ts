@@ -344,7 +344,7 @@ describe("decideOvertime", () => {
   it("refuses a decision on your own overtime", async () => {
     finished();
     const r = await svc.decideOvertime(session("emp", "EMPLOYEE", "u-emp"), { requestId: "ot1", decision: "APPROVED" });
-    expect(r.ok).toBe(false);
+    expect(r).toMatchObject({ ok: false, code: "FORBIDDEN" });
     expect(write("overtimeRequest.updateMany")).toHaveLength(0);
   });
 
@@ -356,7 +356,7 @@ describe("decideOvertime", () => {
   it("refuses a manager who is neither the person's manager nor their head", async () => {
     finished();
     const r = await svc.decideOvertime(session("other", "MANAGER"), { requestId: "ot1", decision: "APPROVED" });
-    expect(r.ok).toBe(false);
+    expect(r).toMatchObject({ ok: false, code: "FORBIDDEN" });
     expect(write("overtimeRequest.updateMany")).toHaveLength(0);
   });
 
@@ -370,14 +370,14 @@ describe("decideOvertime", () => {
   it("refuses a rejection without a reason", async () => {
     finished();
     const r = await svc.decideOvertime(session("mgr", "MANAGER"), { requestId: "ot1", decision: "REJECTED", reason: "  " });
-    expect(r).toEqual({ ok: false, error: expect.stringMatching(/reason/i) });
+    expect(r).toEqual({ ok: false, error: expect.stringMatching(/reason/i), code: "INVALID" });
     expect(write("overtimeRequest.updateMany")).toHaveLength(0);
   });
 
   it("refuses more minutes than the overtime lasted", async () => {
     finished();
     const r = await svc.decideOvertime(session("mgr", "MANAGER"), { requestId: "ot1", decision: "APPROVED", minutes: 200 });
-    expect(r).toEqual({ ok: false, error: expect.stringMatching(/more than/) });
+    expect(r).toEqual({ ok: false, error: expect.stringMatching(/more than/), code: "INVALID" });
     expect(write("overtimeRequest.updateMany")).toHaveLength(0);
   });
 
@@ -385,7 +385,7 @@ describe("decideOvertime", () => {
     finished();
     h.raceLost = true;
     const r = await svc.decideOvertime(session("mgr", "MANAGER"), { requestId: "ot1", decision: "REJECTED", reason: "Not agreed" });
-    expect(r).toEqual({ ok: false, error: ALREADY_DECIDED });
+    expect(r).toEqual({ ok: false, error: ALREADY_DECIDED, code: "CONFLICT" });
     expect(notify.overtimeDecision).not.toHaveBeenCalled();
   });
 
@@ -417,10 +417,16 @@ describe("decideOvertime", () => {
     expect(data.approvedMinutes).toBeUndefined();
   });
 
+  it("says NOT_FOUND for a request that is not in the company", async () => {
+    finished();
+    const r = await svc.decideOvertime(session("mgr", "MANAGER"), { requestId: "nope", decision: "APPROVED" });
+    expect(r).toMatchObject({ ok: false, code: "NOT_FOUND" });
+  });
+
   it("refuses a request that is already decided", async () => {
     finished({ status: "APPROVED", approvedMinutes: 90 });
     const r = await svc.decideOvertime(session("mgr", "MANAGER"), { requestId: "ot1", decision: "REJECTED", reason: "x" });
-    expect(r).toEqual({ ok: false, error: ALREADY_DECIDED });
+    expect(r).toEqual({ ok: false, error: ALREADY_DECIDED, code: "CONFLICT" });
   });
 });
 

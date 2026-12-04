@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
-import { ALREADY_DECIDED } from "@/lib/authz/approvals";
 import { decideOvertime, listOvertime, monthRange, overtimeMonthSummary } from "@/lib/overtime/service";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +18,8 @@ function currentMonth(timezone: string): string {
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
   return `${get("year")}-${get("month")}`;
 }
+
+const REFUSAL_STATUS = { INVALID: 400, FORBIDDEN: 403, NOT_FOUND: 404, CONFLICT: 409 } as const;
 
 function bad(error: string, status = 400) {
   return NextResponse.json({ ok: false, error }, { status });
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
     if (view !== "mine" && view !== "team" && view !== "summary") {
       return bad("Choose mine, team or summary.");
     }
-    const month = params.get("month") || currentMonth(session.tenant.timezone);
+    const month = params.get("month") ?? currentMonth(session.tenant.timezone);
     if (!monthRange(month, session.tenant.timezone)) {
       return bad("The month must look like 2026-12.");
     }
@@ -80,9 +81,8 @@ export async function PATCH(req: NextRequest) {
       ...(reason !== undefined ? { reason } : {}),
     });
     if (!result.ok) {
-      // Same words the web shows; the status tells the app what kind of no.
-      const status = result.error === ALREADY_DECIDED ? 409 : /no longer available/i.test(result.error) ? 404 : 403;
-      return bad(result.error, status);
+      // Same words the web shows; the code tells the app what kind of no.
+      return bad(result.error, REFUSAL_STATUS[result.code ?? "INVALID"]);
     }
     return NextResponse.json({ ok: true, message: result.message });
   } catch (err: unknown) {
