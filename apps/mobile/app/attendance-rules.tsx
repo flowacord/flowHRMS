@@ -120,6 +120,7 @@ export default function AttendanceRulesScreen() {
   const [autoCheckOut, setAutoCheckOut] = useState(false);
   const [autoCheckOutAfter, setAutoCheckOutAfter] = useState(0);
   const [rulesLoaded, setRulesLoaded] = useState(false);
+  const [geofenceOn, setGeofenceOn] = useState(true);
   /** The server's refusal of the last save, shown as it said it. */
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -200,6 +201,7 @@ export default function AttendanceRulesScreen() {
         setReminderText(String(data.overtimeReminderMinutes ?? 30));
         setRateText(String(data.overtimeRatePerHour ?? 0));
         setOutsideText(String(data.outsideAlertMinutes ?? 30));
+        setGeofenceOn(data.geofenceOn !== false);
         setRulesLoaded(true);
       }
       setHasChanges(false);
@@ -538,7 +540,10 @@ export default function AttendanceRulesScreen() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => fetchRules(true)}
+            onRefresh={() => {
+              fetchRules(true);
+              fetchRates();
+            }}
             tintColor={t.colors.brandPrimary}
             colors={[t.colors.brandPrimary]}
           />
@@ -768,6 +773,17 @@ export default function AttendanceRulesScreen() {
                     Overtime and working hours
                   </Text>
                 </View>
+
+                {!geofenceOn && (
+                  <Notice tone="info" style={{ marginBottom: 12 }}>
+                    <Text style={[styles.switchLabel, { color: t.colors.status.info.text }]}>
+                      Overtime needs the Permitted-area check
+                    </Text>
+                    <Text style={[styles.hintText, { color: t.colors.status.info.text }]}>
+                      Switch it on in Module Management to use overtime.
+                    </Text>
+                  </Notice>
+                )}
 
                 {/* How a day is counted */}
                 <View style={styles.subFieldBlock}>

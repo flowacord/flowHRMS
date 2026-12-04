@@ -70,7 +70,7 @@ vi.mock("@/lib/db", () => ({ getDb: () => dbMock() }));
 
 import { saveAttendancePolicyAction } from "@/lib/policies/actions";
 import { saveOvertimeRatesAction } from "@/lib/overtime/rate-actions";
-import { PUT } from "@/app/api/v1/attendance/rules/route";
+import { GET, PUT } from "@/app/api/v1/attendance/rules/route";
 
 const STORED = {
   graceMinutes: 15,
@@ -215,6 +215,19 @@ describe("PUT /api/v1/attendance/rules", () => {
     const res = await put({ shiftStart: "09:00 AM", shiftEnd: "06:00 PM", overtimeEnabled: true });
     expect(res.status).toBe(400);
     expect(h.saved).toHaveLength(0);
+  });
+});
+
+describe("GET /api/v1/attendance/rules", () => {
+  const get = () => GET(new NextRequest("http://x/api/v1/attendance/rules"));
+
+  it.each([true, false])("tells the phone whether the Permitted-area check is on (%s)", async (on) => {
+    h.geofenceOn = on;
+    const res = await get();
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.geofenceOn).toBe(on);
+    expect(body.data.overtimeEnabled).toBe(true);
   });
 });
 

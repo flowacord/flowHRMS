@@ -105,6 +105,8 @@ export interface AttendanceRules extends WorkPolicyFields {
   requireReasonOutsideArea: boolean;
   autoCheckOut: boolean;
   autoCheckOutAfterMinutes: number;
+  /** The Permitted-area check (geofence feature) is on: overtime needs it. */
+  geofenceOn?: boolean;
   branches: Array<{
     id: string;
     name: string;

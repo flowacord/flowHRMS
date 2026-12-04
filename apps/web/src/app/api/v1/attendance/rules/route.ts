@@ -91,12 +91,14 @@ export async function GET(req: NextRequest) {
     });
 
     // 3. Fetch versioned policies
-    const [attendancePolicyRaw, workCalendarRaw, payrollPolicyRaw, attendanceVersion] =
+    const [attendancePolicyRaw, workCalendarRaw, payrollPolicyRaw, attendanceVersion, geofenceOn] =
       await Promise.all([
         getPolicy<AttendancePolicy>(tenantId, "attendance").catch(() => null),
         getPolicy<WorkCalendarPolicy>(tenantId, "work_calendar").catch(() => null),
         getPolicy<LatePayrollPolicy>(tenantId, "payroll").catch(() => null),
         getPolicyVersion(tenantId, "attendance").catch(() => 1),
+        // The phone's settings card says overtime needs it, as the web's does.
+        geofenceIsOn(auth.session),
       ]);
 
     const attendancePolicy = attendancePolicyRaw || DEFAULT_ATTENDANCE;
@@ -151,6 +153,7 @@ export async function GET(req: NextRequest) {
         overtimeReminderMinutes: work.overtimeReminderMinutes,
         overtimeRatePerHour: work.overtimeRatePerHour,
         outsideAlertMinutes: work.outsideAlertMinutes,
+        geofenceOn,
         branches: branches.map((b) => ({
           id: b.id,
           name: b.name,

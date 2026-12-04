@@ -21,6 +21,7 @@ import { Sheet } from '@/components/ui/Sheet';
 import { Alert } from '@/components/ui/Alert';
 import { useToast } from '@/components/ui/Toast';
 import {
+  attendanceService,
   overtimeService,
   type OvertimeRow,
   type OvertimeSummaryRow,
@@ -86,6 +87,11 @@ export default function OvertimeScreen() {
     totalAmount: 0,
   });
   const [companyWide, setCompanyWide] = useState(false);
+  // Each list's own refusal, shown on its tab as the server worded it.
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  /** The company has overtime switched off (asked only for people who decide). */
+  const [overtimeOff, setOvertimeOff] = useState(false);
 
   // A month switched while the last one is still loading: only the newest answer counts.
   const latest = useRef(0);
@@ -95,24 +101,39 @@ export default function OvertimeScreen() {
       if (pull) setRefreshing(true);
       else setLoading(true);
       try {
-        const [m, tm, s] = await Promise.all([
+        const [m, tm] = await Promise.all([
           overtimeService.list('mine', month),
           overtimeService.list('team', month),
-          overtimeService.summary(month),
         ]);
         if (ask !== latest.current) return;
         if (!m.ok) {
           setLoadError(m.error);
           setMine([]);
           setTeam([]);
+          setTeamError(null);
           setSummary({ rows: [], totalAmount: 0 });
+          setSummaryError(null);
+          setOvertimeOff(false);
           return;
         }
+        const wide = m.companyWide;
+        // A failed team list is a real error (it never refuses people with no team): keep its tab.
+        const decides = wide || !tm.ok || tm.data.length > 0;
+        // The summary is only ever filled for company-wide roles; "is overtime on"
+        // comes with today's attendance, asked only for people who decide.
+        const [s, today] = await Promise.all([
+          wide ? overtimeService.summary(month) : Promise.resolve(null),
+          decides ? attendanceService.getToday().catch(() => null) : Promise.resolve(null),
+        ]);
+        if (ask !== latest.current) return;
         setLoadError(null);
         setMine(m.data);
-        setCompanyWide(m.companyWide);
+        setCompanyWide(wide);
         setTeam(tm.ok ? tm.data : []);
-        setSummary(s.ok ? s.data : { rows: [], totalAmount: 0 });
+        setTeamError(tm.ok ? null : tm.error);
+        setSummary(s?.ok ? s.data : { rows: [], totalAmount: 0 });
+        setSummaryError(s && !s.ok ? s.error : null);
+        setOvertimeOff(today?.overtime?.enabled === false);
       } finally {
         if (ask === latest.current) {
           setLoading(false);
@@ -130,8 +151,12 @@ export default function OvertimeScreen() {
   );
 
   const tabs = useMemo<Tab[]>(
-    () => ['mine', ...(team.length > 0 || companyWide ? (['team'] as Tab[]) : []), ...(companyWide ? (['summary'] as Tab[]) : [])],
-    [team.length, companyWide]
+    () => [
+      'mine',
+      ...(team.length > 0 || companyWide || teamError ? (['team'] as Tab[]) : []),
+      ...(companyWide ? (['summary'] as Tab[]) : []),
+    ],
+    [team.length, companyWide, teamError]
   );
   const shown: Tab = tabs.includes(tab) ? tab : 'mine';
   const waiting = useMemo(() => team.filter((r) => r.canDecide), [team]);
@@ -190,6 +215,7 @@ export default function OvertimeScreen() {
   };
 
   const downloadCsv = async () => {
+    if (summaryError) return;
     const res = await deliverFileToDevice({
       filename: overtimeCsvFilename(month),
       content: overtimeSummaryCsv(summary.rows),
@@ -391,21 +417,35 @@ export default function OvertimeScreen() {
             mine.map(mineCard)
           )
         ) : shown === 'team' ? (
-          <>
-            <Text style={[t.typography.h3, strong]}>To decide ({waiting.length})</Text>
-            {waiting.length === 0
-              ? emptyCard(
-                  `No overtime to decide for ${label}.`,
-                  'New requests appear here as soon as someone starts overtime.'
-                )
-              : waiting.map(waitingCard)}
-            {decided.length > 0 && (
-              <>
-                <Text style={[t.typography.h3, strong, { marginTop: 8 }]}>Decided in {label}</Text>
-                {decided.map(decidedCard)}
-              </>
-            )}
-          </>
+          teamError ? (
+            <Alert tone="error">{teamError}</Alert>
+          ) : (
+            <>
+              {overtimeOff && (
+                <Alert tone="info">
+                  <Text style={[t.typography.label, { color: t.colors.status.info.text }]}>Overtime is switched off.</Text>
+                  <Text style={[t.typography.secondary, { color: t.colors.status.info.text }]}>
+                    Nobody can start overtime now. Requests already made can still be decided here.
+                  </Text>
+                </Alert>
+              )}
+              <Text style={[t.typography.h3, strong]}>To decide ({waiting.length})</Text>
+              {waiting.length === 0
+                ? emptyCard(
+                    `No overtime to decide for ${label}.`,
+                    'New requests appear here as soon as someone starts overtime.'
+                  )
+                : waiting.map(waitingCard)}
+              {decided.length > 0 && (
+                <>
+                  <Text style={[t.typography.h3, strong, { marginTop: 8 }]}>Decided in {label}</Text>
+                  {decided.map(decidedCard)}
+                </>
+              )}
+            </>
+          )
+        ) : summaryError ? (
+          <Alert tone="error">{summaryError}</Alert>
         ) : (
           <>
             <View style={styles.summaryHead}>
