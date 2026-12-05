@@ -75,6 +75,11 @@ function tenantStatus(key: Row["status"]): Status {
  * What a search looks in: the company's own details, and every person in it
  * (not Flowacord's hidden support member). Typed digits also match mobiles
  * however they were typed ("98765 43210", "+91 98765…", "098765…").
+ *
+ * The number match is kept on purpose: this page is for Flowacord platform
+ * admins only, who may Show any owner's number and look companies up by a
+ * caller's number. It is not a company session, so the support-session and
+ * role limits on number search (canSearchByMobile) do not apply here.
  */
 function personWhere(q: string): Prisma.TenantMembershipWhereInput {
   const text = { contains: q, mode: "insensitive" as const };

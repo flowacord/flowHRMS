@@ -4,6 +4,7 @@ import Link from "next/link";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { getAppSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
+import { isHiddenSignInAddress, signedInLabel } from "@/lib/auth/sign-in-identifier";
 import { FlowHRMSLockup } from "@/components/brand/FlowHRMSWordmark";
 import { OnboardingForm } from "./OnboardingForm";
 
@@ -44,8 +45,11 @@ export default async function OnboardingPage({
     where: { authUserId: authUser.id },
   });
 
-  const displayName = dbUser?.displayName || authUser.user_metadata?.name || authUser.email?.split("@")[0] || "User";
-  const email = dbUser?.email || authUser.email || "";
+  // People with no email sign in through a hidden Supabase address
+  // (<id>@no-email.flowhrms.invalid): it is never shown, not even its first part.
+  const realAuthEmail = authUser.email && !isHiddenSignInAddress(authUser.email) ? authUser.email : null;
+  const displayName = dbUser?.displayName || authUser.user_metadata?.name || realAuthEmail?.split("@")[0] || "User";
+  const email = signedInLabel({ email: dbUser?.email, authEmail: authUser.email, phone: dbUser?.phone });
 
   return (
     <div className="flex min-h-dvh flex-col bg-slate-50">

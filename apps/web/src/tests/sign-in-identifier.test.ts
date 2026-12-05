@@ -6,7 +6,7 @@
  * and every kind of failure looks and costs the same.
  */
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   users: [] as Array<{ id: string; phone: string | null; status: string; authUserId: string | null }>,
@@ -48,6 +48,8 @@ import {
   hiddenSignInAddress,
   isHiddenSignInAddress,
   resolveSignInAddress,
+  signedInLabel,
+  signInTiming,
 } from "@/lib/auth/sign-in-identifier";
 import { signInAction } from "@/app/(auth)/sign-in/actions";
 import { POST as signInRoute } from "@/app/api/v1/auth/sign-in/route";
@@ -58,8 +60,12 @@ const DUMMY = "nobody@no-email.flowhrms.invalid";
 const allowed = { allowed: true, limit: 10, remaining: 9, resetAt: 0, retryAfter: 0 };
 const blocked = { allowed: false, limit: 10, remaining: 0, resetAt: 0, retryAfter: 60 };
 
+const realTiming = { ...signInTiming };
+
 beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
+  // Failures are padded to a floor (tested below); no padding elsewhere.
+  Object.assign(signInTiming, realTiming, { failureFloorMs: 0, failureJitterMs: 0 });
   state.users = [
     { id: "user-hidden", phone: "+919876543210", status: "ACTIVE", authUserId: "auth-hidden" },
     { id: "user-real", phone: "+918765432109", status: "ACTIVE", authUserId: "auth-real" },
@@ -98,6 +104,26 @@ describe("hidden sign-in address", () => {
     expect(isHiddenSignInAddress("abc@no-email.flowhrms.invalid")).toBe(true);
     expect(isHiddenSignInAddress("ABC@No-Email.FlowHRMS.invalid")).toBe(true);
     expect(isHiddenSignInAddress("priya@example.com")).toBe(false);
+  });
+});
+
+describe("signedInLabel (\"Signed in as …\")", () => {
+  it("shows the person's real email", () => {
+    expect(signedInLabel({ email: "priya@example.com", authEmail: "priya@example.com", phone: "+919876543210" })).toBe(
+      "priya@example.com",
+    );
+  });
+  it("never shows the hidden sign-in address: the masked mobile instead", () => {
+    const hidden = hiddenSignInAddress("user-hidden");
+    expect(signedInLabel({ email: null, authEmail: hidden, phone: "+919876543210" })).toBe("+91 XXXXXXXX10");
+    expect(signedInLabel({ email: hidden, authEmail: hidden, phone: "+919876543210" })).toBe("+91 XXXXXXXX10");
+  });
+  it("falls back to the sign-in email only when it is a real one", () => {
+    expect(signedInLabel({ email: null, authEmail: "new@example.com", phone: null })).toBe("new@example.com");
+  });
+  it("is empty when there is nothing safe to show", () => {
+    expect(signedInLabel({ email: null, authEmail: hiddenSignInAddress("x"), phone: null })).toBe("");
+    expect(signedInLabel({ email: null, authEmail: undefined, phone: undefined })).toBe("");
   });
 });
 
@@ -317,5 +343,100 @@ describe("POST /api/v1/auth/sign-in", () => {
     expect((await call({ password: "x" })).status).toBe(400);
     expect((await call({ identifier: "9876543210" })).status).toBe(400);
     expect(state.signIn).not.toHaveBeenCalled();
+  });
+});
+
+describe("failure timing", () => {
+  // GoTrue runs bcrypt only for addresses that exist, so a registered number
+  // fails slower than an unknown one. Every failure is padded to a floor.
+  const TOO_MANY = "Too many attempts. Try again in a few minutes.";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Object.assign(signInTiming, { failureFloorMs: 700, failureJitterMs: 100, random: () => 0.5 });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function track<T>(p: Promise<T>) {
+    const box = { settled: false, value: undefined as T | undefined };
+    p.then((v) => {
+      box.settled = true;
+      box.value = v;
+    });
+    return box;
+  }
+
+  it("the defaults are a 700 ms floor plus up to 100 ms of jitter", () => {
+    expect(realTiming.failureFloorMs).toBe(700);
+    expect(realTiming.failureJitterMs).toBe(100);
+  });
+
+  it("an unknown number waits out the floor (+ jitter) from the start of the attempt", async () => {
+    const r = track(signInAction({ identifier: "9000000000", password: "nope" }));
+    await vi.advanceTimersByTimeAsync(749);
+    expect(r.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.settled).toBe(true);
+    expect(r.value).toEqual({ ok: false, error: GENERIC });
+  });
+
+  it("a slow wrong password waits only what is left of the floor", async () => {
+    state.signIn.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ data: { user: null, session: null }, error: { message: "Invalid login credentials" } }), 600),
+        ),
+    );
+    const r = track(signInAction({ identifier: "9876543210", password: "nope" }));
+    await vi.advanceTimersByTimeAsync(749);
+    expect(r.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.value).toEqual({ ok: false, error: GENERIC });
+  });
+
+  it("a success is not padded", async () => {
+    const r = track(signInAction({ identifier: "9876543210", password: "right-pass" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.settled).toBe(true);
+    expect(r.value).toMatchObject({ ok: true });
+  });
+
+  it("Supabase's own rate limit (429) is 'too many', not 'wrong password'", async () => {
+    state.signIn.mockResolvedValue({
+      data: { user: null, session: null },
+      error: { message: "Request rate limit reached", status: 429, code: "over_request_rate_limit" },
+    });
+    const r = track(signInAction({ identifier: "9876543210", password: "right-pass" }));
+    await vi.advanceTimersByTimeAsync(800);
+    expect(r.value).toEqual({ ok: false, error: TOO_MANY });
+  });
+
+  it("Supabase not answering within 5 s is 'too many', not 'wrong password'", async () => {
+    state.signIn.mockImplementation(() => new Promise(() => {}));
+    const r = track(signInAction({ identifier: "9876543210", password: "right-pass" }));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(r.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.value).toEqual({ ok: false, error: TOO_MANY });
+  });
+
+  it("the phone API answers Supabase's 429 with its own 429", async () => {
+    state.signIn.mockResolvedValue({
+      data: { user: null, session: null },
+      error: { message: "Request rate limit reached", status: 429 },
+    });
+    const res = track(
+      signInRoute(
+        new NextRequest("http://localhost:3000/api/v1/auth/sign-in", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ identifier: "9876543210", password: "x" }),
+        }),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(800);
+    expect(res.value?.status).toBe(429);
   });
 });

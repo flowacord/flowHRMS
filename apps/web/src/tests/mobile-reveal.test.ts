@@ -31,7 +31,7 @@ vi.mock("@/lib/db", () => ({
   }),
 }));
 
-import { canRevealMobile, revealMobile, showMobileButton } from "@/lib/users/mobile-reveal";
+import { canRevealMobile, canSearchByMobile, revealMobile, showMobileButton } from "@/lib/users/mobile-reveal";
 import { buildRevealRequest } from "@/components/users/MaskedMobile";
 import type { AppSession } from "@/lib/auth/types";
 
@@ -217,6 +217,25 @@ describe("showMobileButton", () => {
     const args = { session: session("HR"), targetUserId: "t", screen: "employee" as const, sameCompany: true };
     expect(showMobileButton({ ...args, hasPhone: true })).toBe(true);
     expect(showMobileButton({ ...args, hasPhone: false })).toBe(false);
+  });
+});
+
+describe("canSearchByMobile", () => {
+  // Searching by number rebuilds the number digit by digit, so it is allowed
+  // only to someone who could Show everyone they can list.
+  for (const roleKey of ["OWNER", "SUPER_ADMIN", "ADMIN", "HR", "MANAGER", "TEAM_LEADER"]) {
+    it(`${roleKey} may search by number`, () => {
+      expect(canSearchByMobile(session(roleKey))).toBe(true);
+    });
+  }
+  for (const roleKey of ["VIEWER", "EMPLOYEE", "PAYROLL_CLERK"]) {
+    it(`${roleKey} may not (name, email and code only)`, () => {
+      expect(canSearchByMobile(session(roleKey))).toBe(false);
+    });
+  }
+  it("a support session may not, even as Owner", () => {
+    const support = { ...session("OWNER"), source: "support", support: { sessionId: "s" } } as unknown as AppSession;
+    expect(canSearchByMobile(support)).toBe(false);
   });
 });
 

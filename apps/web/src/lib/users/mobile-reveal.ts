@@ -87,6 +87,33 @@ export function showMobileButton(input: {
 }
 
 /**
+ * Whether a person's search box may match on mobile numbers. A number search
+ * is an oracle: walking digit prefixes (the mask already gives the last two)
+ * rebuilds the full number with no Show press and no audit. So it is allowed
+ * only to someone who could Show every person they can list: the company-wide
+ * Show roles, and a Manager/Team Leader, whose list is their reporting line
+ * (record scope). Viewers, Employees, custom roles and support sessions search
+ * by name, email and employee code only. Decided by canRevealMobile, so the
+ * two rules cannot drift apart.
+ */
+export function canSearchByMobile(session: AppSession): boolean {
+  if (isSupportSession(session)) return false;
+  return canRevealMobile({
+    viewer: {
+      userId: session.user.id,
+      roleKey: session.membership.roleKey,
+      isPlatformAdmin: session.user.isPlatformAdmin,
+    },
+    // Anyone on their list: the list is already cut to their record scope,
+    // so everyone on it is "in the line" for a team role.
+    targetUserId: "",
+    screen: "employee",
+    inReportingLine: true,
+    sameCompany: true,
+  });
+}
+
+/**
  * Everything is worked out here from who is signed in; nothing comes from the
  * client but the screen (and, for "platform", which company's page it is).
  *

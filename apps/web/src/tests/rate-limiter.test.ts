@@ -68,6 +68,12 @@ vi.mock("@/lib/media/urls", () => ({ mediaUrl: vi.fn(async () => null) }));
 
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/security/rate-limiter";
 import { POST as signInRoute } from "@/app/api/v1/auth/sign-in/route";
+import { signInTiming } from "@/lib/auth/sign-in-identifier";
+
+// Failed sign-ins are padded to a floor (tested in sign-in-identifier.test.ts);
+// these tests count attempts, not time.
+signInTiming.failureFloorMs = 0;
+signInTiming.failureJitterMs = 0;
 
 const sha = (s: string) => createHash("sha256").update(s.toLowerCase()).digest("hex");
 

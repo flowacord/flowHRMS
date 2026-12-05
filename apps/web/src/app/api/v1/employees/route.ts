@@ -7,9 +7,10 @@ import { visibleIds } from "@/lib/authz/scope";
 import { workDateInTimezone } from "@/lib/attendance/policy";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { deliverInvite, type InviteDelivery } from "@/lib/invites/deliver";
-import { showMobileButton } from "@/lib/users/mobile-reveal";
+import { canSearchByMobile, showMobileButton } from "@/lib/users/mobile-reveal";
 import { resetPasswordRefusal } from "@/lib/auth/password-reset";
 import { mayRaiseMobileChange } from "@/lib/users/mobile-change/policy";
+import { logFailure } from "@/lib/security/log-failure";
 
 export const dynamic = "force-dynamic";
 
@@ -32,14 +33,18 @@ export async function GET(req: NextRequest) {
     const includeLeft = req.nextUrl.searchParams.get("includeLeft") === "true";
     // Search runs here, never on the phone: the phone only ever has masked
     // numbers. The same fields as the website's directory (admin/employees).
+    // The number is searched only for someone who could Show everyone on
+    // their list (canSearchByMobile); otherwise digit-by-digit searches would
+    // rebuild numbers they may never see.
     const query = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 100);
     const phoneQuery = query.replace(/[\s\-.()]/g, "");
+    const searchPhone = canSearchByMobile(session) && /^\+?\d+$/.test(phoneQuery);
     const searchWhere =
       query.length >= 2
         ? {
             OR: [
               { user: { displayName: { contains: query, mode: "insensitive" as const } } },
-              ...(/^\+?\d+$/.test(phoneQuery) ? [{ user: { phone: { contains: phoneQuery } } }] : []),
+              ...(searchPhone ? [{ user: { phone: { contains: phoneQuery } } }] : []),
               { user: { email: { contains: query, mode: "insensitive" as const } } },
               { employeeCode: { contains: query, mode: "insensitive" as const } },
             ],
@@ -201,7 +206,7 @@ export async function GET(req: NextRequest) {
       data: employees,
     });
   } catch (err: unknown) {
-    console.error("[api/v1/employees GET]", err);
+    logFailure("[api/v1/employees GET]", err);
     return NextResponse.json(
       { ok: false, error: "We couldn't load your team. Try again." },
       { status: 500 }
@@ -317,7 +322,7 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
-      console.error("[api/v1/employees POST] auth account", created.error);
+      logFailure("[api/v1/employees POST] auth account", created.error);
       return NextResponse.json(
         { ok: false, error: "The sign-in account couldn't be created. Try again." },
         { status: 500 }
@@ -379,7 +384,7 @@ export async function POST(req: NextRequest) {
               { membershipId: membership.id, employeeName: name, email, isResend: false }
             );
     } catch (err) {
-      console.error("[api/v1/employees POST] invite delivery", err);
+      logFailure("[api/v1/employees POST] invite delivery", err);
       delivery = {
         sent: false,
         link: null,
@@ -415,7 +420,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    console.error("[api/v1/employees POST]", err);
+    logFailure("[api/v1/employees POST]", err);
     return NextResponse.json(
       { ok: false, error: "We couldn't add this person. Try again." },
       { status: 500 }

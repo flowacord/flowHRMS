@@ -493,6 +493,33 @@ describe("GET /api/v1/employees — flags and search", () => {
     );
   });
 
+  it("a Viewer's digits search name, email and code only, never the number", async () => {
+    h.session.membership.roleKey = "VIEWER";
+    h.session.permissions = new Set(["employees.view"]);
+    h.scope = new Set(["m2"]);
+    await employeesGET(new NextRequest("http://localhost/api/v1/employees?q=9829011"));
+    const where = h.db.tenantMembership.findMany.mock.calls[0][0].where;
+    expect(JSON.stringify(where.OR)).not.toContain("phone");
+    expect(where.OR).toEqual(
+      expect.arrayContaining([
+        { user: { displayName: { contains: "9829011", mode: "insensitive" } } },
+        { employeeCode: { contains: "9829011", mode: "insensitive" } },
+      ]),
+    );
+  });
+
+  it("a support session never searches the number, even as Owner", async () => {
+    h.session.membership.roleKey = "OWNER";
+    (h.session as { source: string }).source = "support";
+    try {
+      await employeesGET(new NextRequest("http://localhost/api/v1/employees?q=9829011"));
+      const where = h.db.tenantMembership.findMany.mock.calls[0][0].where;
+      expect(JSON.stringify(where.OR)).not.toContain("phone");
+    } finally {
+      (h.session as { source: string }).source = "supabase";
+    }
+  });
+
   it("a one-letter query does not filter", async () => {
     await employeesGET(new NextRequest("http://localhost/api/v1/employees?q=a"));
     const where = h.db.tenantMembership.findMany.mock.calls[0][0].where;

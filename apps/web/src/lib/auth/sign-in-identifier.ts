@@ -2,7 +2,7 @@ import "server-only";
 
 import type { NextRequest } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { parseSignInIdentifier } from "@flowhrms/validation";
+import { maskMobile, parseSignInIdentifier } from "@flowhrms/validation";
 import { getDb } from "@/lib/db";
 import { checkRateLimit, type RateLimitResult } from "@/lib/security/rate-limiter";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
@@ -31,6 +31,24 @@ export const SIGN_IN_TOO_MANY = "Too many attempts. Try again in a few minutes."
 
 export function isHiddenSignInAddress(email: string): boolean {
   return email.trim().toLowerCase().endsWith(`@${HIDDEN_DOMAIN}`);
+}
+
+/**
+ * What "Signed in as …" may show: the person's own email, never the hidden
+ * sign-in address. With no real email, their masked mobile; with neither,
+ * nothing. `authEmail` (the Supabase address) counts only when it is real,
+ * e.g. before their FlowHRMS record exists.
+ */
+export function signedInLabel(input: {
+  email: string | null | undefined;
+  authEmail: string | null | undefined;
+  phone: string | null | undefined;
+}): string {
+  for (const candidate of [input.email, input.authEmail]) {
+    if (candidate && candidate.trim() && !isHiddenSignInAddress(candidate)) return candidate;
+  }
+  const masked = maskMobile(input.phone);
+  return masked === "Not set" ? "" : masked;
 }
 
 /**
@@ -80,6 +98,48 @@ export type SignInAttempt =
 
 const WINDOW_SECONDS = 10 * 60;
 const SUPABASE_TIMEOUT_MS = 5000;
+/** What the phone API tells the caller when Supabase itself is limiting or not answering. */
+const SUPABASE_RETRY_SECONDS = 60;
+
+/**
+ * Every failed attempt takes at least this long, measured from its start.
+ * Supabase runs its password hash only for addresses that exist, so without
+ * a floor a registered number fails measurably slower than an unknown one.
+ * Successes are not padded (they reveal the account anyway: you're in).
+ * Mutable so tests can shrink it or drive it with fake timers.
+ */
+export const signInTiming = {
+  failureFloorMs: 700,
+  failureJitterMs: 100,
+  random: Math.random,
+};
+
+async function padFailure(startedAt: number): Promise<void> {
+  const target = signInTiming.failureFloorMs + Math.floor(signInTiming.random() * signInTiming.failureJitterMs);
+  const wait = target - (Date.now() - startedAt);
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+}
+
+/** Supabase's own limiter (HTTP 429, "over_request_rate_limit"): says nothing about the account. */
+function isSupabaseRateLimit(error: { status?: number; code?: string; message?: string }): boolean {
+  return (
+    error.status === 429 ||
+    error.code === "over_request_rate_limit" ||
+    /rate limit/i.test(error.message ?? "")
+  );
+}
+
+class SignInTimeout extends Error {}
+
+function supabaseBusy(): RateLimitResult {
+  return {
+    allowed: false,
+    limit: 0,
+    remaining: 0,
+    resetAt: Math.floor(Date.now() / 1000) + SUPABASE_RETRY_SECONDS,
+    retryAfter: SUPABASE_RETRY_SECONDS,
+  };
+}
 
 /**
  * The one sign-in check, for the website and the phone API.
@@ -87,11 +147,25 @@ const SUPABASE_TIMEOUT_MS = 5000;
  * Rate limits (10 per 10 minutes per identifier, 30 per 10 minutes per
  * address, separate buckets), then resolve the address, then Supabase's own
  * password check. Every failure is the same message and the same work: with
- * no address, Supabase is still asked with a dummy one. Nothing here logs
- * the identifier. On success the server Supabase client has set the session
- * cookies (when the caller is a server action or route with cookies).
+ * no address, Supabase is still asked with a dummy one, and every failure is
+ * padded to the same floor (signInTiming). Supabase's own rate limit and a
+ * Supabase that doesn't answer in 5 s are "too many attempts" — that says
+ * nothing about the account. Nothing here logs the identifier. On success
+ * the server Supabase client has set the session cookies (when the caller is
+ * a server action or route with cookies).
  */
 export async function attemptSignIn(
+  identifier: string,
+  password: string,
+  req: NextRequest,
+): Promise<SignInAttempt> {
+  const startedAt = Date.now();
+  const result = await checkCredentials(identifier, password, req);
+  if (!result.ok) await padFailure(startedAt);
+  return result;
+}
+
+async function checkCredentials(
   identifier: string,
   password: string,
   req: NextRequest,
@@ -123,12 +197,16 @@ export async function attemptSignIn(
     const attempt = supabase.auth.signInWithPassword({ email: address ?? DUMMY_SIGN_IN_ADDRESS, password });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("timeout")), SUPABASE_TIMEOUT_MS);
+      timer = setTimeout(() => reject(new SignInTimeout("timeout")), SUPABASE_TIMEOUT_MS);
     });
     const { data, error } = await Promise.race([attempt, timeout]).finally(() => clearTimeout(timer));
+    if (error && isSupabaseRateLimit(error)) {
+      return { ok: false, error: SIGN_IN_TOO_MANY, limited: supabaseBusy() };
+    }
     if (error || !address || !data?.user) return { ok: false, error: SIGN_IN_WRONG };
     return { ok: true, data };
-  } catch {
+  } catch (err) {
+    if (err instanceof SignInTimeout) return { ok: false, error: SIGN_IN_TOO_MANY, limited: supabaseBusy() };
     return { ok: false, error: SIGN_IN_WRONG };
   }
 }
