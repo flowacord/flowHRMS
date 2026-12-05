@@ -30,4 +30,12 @@ describe("invitation on WhatsApp", () => {
   it("falls back to a neutral greeting without a name", () => {
     expect(inviteWhatsAppText({ ...base, employeeName: "  " }).startsWith("Hi there,")).toBe(true);
   });
+
+  it("for a person with no email the number appears only inside the wa.me address, never in the message", () => {
+    const url = whatsappInviteUrl({ ...base, phone: "+919876543210" })!;
+    const text = inviteWhatsAppText(base);
+    expect(text).not.toContain("9876543210");
+    expect(text).not.toContain(".invalid");
+    expect(url.match(/9876543210/g)).toHaveLength(1);
+  });
 });

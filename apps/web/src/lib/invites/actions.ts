@@ -11,9 +11,11 @@ import { privilegeRank } from "@/lib/catalog";
 import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
-import { deliverInvite, type InviteDelivery } from "./deliver";
+import { deliverInvite, issueLinkInvite, type InviteDelivery, type InviteFrom } from "./deliver";
 import { BULK_RESEND_LIMIT, expiredInvites } from "./expired";
 import { whatsappInviteUrl } from "./whatsapp";
+import { hiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
+import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { statusChangeRefusal } from "@/lib/employees/guard";
@@ -154,11 +156,11 @@ export async function inviteEmployeeAction(
   }
 
   // ---- the auth account -------------------------------------------------
-  // Created up front so the person exists to be signed in later. Without an
-  // email there is nothing for Supabase to key on, so the employee record
-  // is created anyway and the screen says plainly that they cannot sign in
-  // yet — an SME hires people who have no email address, and their
-  // attendance still has to be recorded.
+  // With an email, the account is created up front so the person exists to
+  // be signed in later. Without one, the mobile is their identity: the
+  // account is made INSIDE the records' transaction below, under a hidden
+  // address nobody sees, so a failure leaves nothing behind.
+  const inviter = { invited_by: session.user.displayName, tenant: session.tenant.name };
   let authUserId: string | null = null;
   if (email) {
     const admin = getSupabaseAdmin();
@@ -171,7 +173,7 @@ export async function inviteEmployeeAction(
       email_confirm: true,
       // Unguessable and never shown. Replaced when they accept.
       password: randomBytes(24).toString("base64url"),
-      user_metadata: { invited_by: session.user.displayName, tenant: session.tenant.name },
+      user_metadata: inviter,
     });
 
     if (created.error) {
@@ -188,37 +190,67 @@ export async function inviteEmployeeAction(
   }
 
   // ---- the records ------------------------------------------------------
-  const membership = await db.$transaction(async (tx) => {
-    const user = await tx.user.create({
-      data: {
-        authUserId,
-        email,
-        phone: mobile,
-        displayName: data.displayName,
-        status: "INVITED",
-      },
-    });
-    return tx.tenantMembership.create({
-      data: {
-        tenantId,
-        userId: user.id,
-        roleId: role.id,
-        status: "INVITED",
-        employeeCode,
-        departmentId: data.departmentId ?? null,
-        designation: designation.name,
-        designationId: designation.id,
-        photoPath: data.photoPath ?? null,
-        bloodGroup: data.bloodGroup ?? null,
-        reportingToId: data.reportingToId ?? null,
-        joinedOn: data.joinedOn ? new Date(`${data.joinedOn}T00:00:00.000Z`) : null,
-        employmentType: data.employmentType,
-        branchId: data.branchId ?? null,
-        shiftId: data.shiftId ?? null,
-      },
-      include: { user: true },
-    });
-  });
+  const made: { authId: string | null } = { authId: null };
+  let membership;
+  try {
+    membership = await db.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          authUserId,
+          email,
+          phone: mobile,
+          displayName: data.displayName,
+          status: "INVITED",
+        },
+      });
+      if (!email) {
+        const admin = getSupabaseAdmin();
+        if (!admin) throw new SignInSetupError(ADMIN_KEY_MISSING);
+        const created = await admin.auth.admin.createUser({
+          email: hiddenSignInAddress(user.id),
+          email_confirm: true,
+          password: randomBytes(24).toString("base64url"),
+          user_metadata: inviter,
+        });
+        if (created.error || !created.data.user) {
+          throw new SignInSetupError("The sign-in account couldn't be created. Try again.");
+        }
+        made.authId = created.data.user.id;
+        await tx.user.update({ where: { id: user.id }, data: { authUserId: made.authId } });
+      }
+      return tx.tenantMembership.create({
+        data: {
+          tenantId,
+          userId: user.id,
+          roleId: role.id,
+          status: "INVITED",
+          employeeCode,
+          departmentId: data.departmentId ?? null,
+          designation: designation.name,
+          designationId: designation.id,
+          photoPath: data.photoPath ?? null,
+          bloodGroup: data.bloodGroup ?? null,
+          reportingToId: data.reportingToId ?? null,
+          joinedOn: data.joinedOn ? new Date(`${data.joinedOn}T00:00:00.000Z`) : null,
+          employmentType: data.employmentType,
+          branchId: data.branchId ?? null,
+          shiftId: data.shiftId ?? null,
+        },
+        include: { user: true },
+      });
+    }, { timeout: 15_000, maxWait: 10_000 });
+  } catch (err) {
+    // The rows rolled back; do not leave the sign-in account we just made.
+    if (made.authId) {
+      try {
+        await getSupabaseAdmin()?.auth.admin.deleteUser(made.authId);
+      } catch {
+        console.error("[INVITE_AUTH_CLEANUP_FAILED] A sign-in account made for a failed invitation could not be deleted.");
+      }
+    }
+    if (err instanceof SignInSetupError) return { ok: false, error: err.message };
+    throw err;
+  }
 
   await recordAuditEvent(session, {
     action: "employee.invited",
@@ -238,12 +270,27 @@ export async function inviteEmployeeAction(
   revalidatePath("/admin/employees");
 
   if (!email) {
-    return {
-      ok: true,
-      message: `${data.displayName} is on your team.`,
-      detail:
-        "No email address, so no invitation was sent. Add an email on their profile when you have one, and they'll be able to sign in.",
-    };
+    // Nothing is emailed: the admin gets the link, and WhatsApp on their page.
+    try {
+      const { link } = await issueLinkInvite(fromSession(session), {
+        membershipId: membership.id,
+        isResend: false,
+      });
+      return {
+        ok: true,
+        message: `${data.displayName} is on your team.`,
+        detail:
+          "No email address, so nothing was emailed. Send them the invitation on WhatsApp from their page, or copy the link. They'll sign in with their mobile number.",
+        inviteLink: link,
+      };
+    } catch {
+      return {
+        ok: true,
+        message: `${data.displayName} is on your team.`,
+        detail:
+          "The invitation couldn't be made just now. Open their page and press Send invitation.",
+      };
+    }
   }
 
   const delivery = await issueInvite({
@@ -270,6 +317,19 @@ export async function inviteEmployeeAction(
 }
 
 // ------------------------------------------------------- issue / resend
+
+/** The sign-in account step failed; its message is safe to show. */
+class SignInSetupError extends Error {}
+
+function fromSession(session: IssueInput["session"]): InviteFrom {
+  return {
+    tenantId: session.tenant.id,
+    companyName: session.tenant.name,
+    timeZone: session.tenant.timezone,
+    invitedByUserId: session.user.id,
+    invitedByName: session.user.displayName,
+  };
+}
 
 interface IssueInput {
   session: Awaited<ReturnType<typeof checkAccess>>["session"];
@@ -331,13 +391,6 @@ export async function resendInviteAction(input: {
     },
   });
   if (!membership) return { ok: false, error: "That employee is no longer available." };
-  if (!membership.user.email) {
-    return {
-      ok: false,
-      error: "No email address on file. Add one on their profile first.",
-    };
-  }
-
   const latest = membership.invites[0];
   if (latest) {
     const gate = canResendInvite(
@@ -349,6 +402,31 @@ export async function resendInviteAction(input: {
       new Date(),
     );
     if (!gate.allowed) return { ok: false, error: gate.reason };
+  }
+
+  // No email: a fresh LINK invitation, passed on by the admin (WhatsApp).
+  if (!membership.user.email) {
+    if (membership.status !== "INVITED") {
+      return { ok: false, error: `${membership.user.displayName} has already joined.` };
+    }
+    const issued = await issueLinkInvite(fromSession(session), {
+      membershipId: membership.id,
+      isResend: true,
+    });
+    await recordAuditEvent(session, {
+      action: "employee.invite_resent",
+      entityType: "membership",
+      entityId: membership.id,
+      metadata: { channel: "LINK", attempt: (latest?.resendCount ?? 0) + 1, delivered: false },
+    });
+    revalidatePath("/admin/employees");
+    revalidatePath(`/admin/employees/${membership.id}`);
+    return {
+      ok: true,
+      message: "New invitation link ready.",
+      detail: "Send it on WhatsApp or copy it. The previous link no longer works.",
+      inviteLink: issued.link,
+    };
   }
 
   const delivery = await issueInvite({
@@ -398,6 +476,94 @@ export async function resendInviteAction(input: {
       };
 }
 
+// ----------------------------------------------- invitation on WhatsApp
+
+export type WhatsAppInviteResult = { ok: true; url: string } | { ok: false; error: string };
+
+/**
+ * "Send invitation on WhatsApp" for someone with no email. Makes a fresh
+ * LINK invitation (the old link stops working) and returns the wa.me
+ * address that opens WhatsApp with the message typed out.
+ *
+ * The URL carries the FULL mobile number, so it is only given to someone
+ * who may both invite and see that number on the employee screen: the same
+ * rule as the Show button. Anyone else is refused before anything is made
+ * or logged. The audit record names the membership and invitation, never
+ * the number or the link.
+ */
+export async function sendInviteOnWhatsAppAction(
+  membershipId: string,
+): Promise<WhatsAppInviteResult> {
+  const { session, decision } = await checkAccess({
+    module: "EMPLOYEES",
+    permission: "employees.manage",
+  });
+  if (!decision.allowed) {
+    return { ok: false, error: decision.message ?? "You don't have access to this." };
+  }
+
+  const db = getDb();
+  const membership = await db.tenantMembership.findFirst({
+    where: { id: membershipId, tenantId: session.tenant.id },
+    include: { user: true, invites: { orderBy: { createdAt: "desc" }, take: 1 } },
+  });
+  if (!membership) return { ok: false, error: "That employee is no longer available." };
+
+  const scope = await loadRecordScope(session);
+  const mayReadNumber = showMobileButton({
+    session,
+    targetUserId: membership.userId,
+    hasPhone: Boolean(membership.user.phone),
+    screen: "employee",
+    sameCompany: true,
+    inReportingLine: scope === "all" || scope.has(membership.id),
+  });
+  if (!mayReadNumber) return { ok: false, error: "You can't send this invitation on WhatsApp." };
+
+  if (membership.user.email) {
+    return { ok: false, error: "They have an email address, so their invitation goes by email. Use Send again." };
+  }
+  if (membership.status !== "INVITED") {
+    return { ok: false, error: `${membership.user.displayName} has already joined.` };
+  }
+
+  const latest = membership.invites[0];
+  if (latest) {
+    const gate = canResendInvite(
+      { status: latest.status, resendCount: latest.resendCount, lastResendAt: latest.lastResendAt },
+      new Date(),
+    );
+    if (!gate.allowed) return { ok: false, error: gate.reason };
+  }
+
+  const message = {
+    phone: membership.user.phone,
+    employeeName: membership.user.displayName,
+    companyName: session.tenant.name,
+  };
+  // Check the number is one WhatsApp can use before a link is made for it.
+  if (!whatsappInviteUrl({ ...message, link: "https://invalid.example/" })) {
+    return { ok: false, error: "There's no valid mobile number on file for them." };
+  }
+
+  const issued = await issueLinkInvite(fromSession(session), {
+    membershipId: membership.id,
+    isResend: Boolean(latest),
+  });
+  const url = whatsappInviteUrl({ ...message, link: issued.link })!;
+
+  await recordAuditEvent(session, {
+    action: "employee.invite_whatsapp_sent",
+    entityType: "membership",
+    entityId: membership.id,
+    metadata: { membershipId: membership.id, inviteId: issued.inviteId },
+  });
+
+  revalidatePath("/admin/employees");
+  revalidatePath(`/admin/employees/${membership.id}`);
+  return { ok: true, url };
+}
+
 // ------------------------------------------------- resend every expired
 
 export interface BulkResendRow {
@@ -411,6 +577,12 @@ export interface BulkResendRow {
   link?: string;
   /** Opens WhatsApp with the invitation typed out, when the mobile allows. */
   whatsappUrl?: string;
+  /**
+   * No email, so nothing was sent from here: the viewer may press "Send
+   * invitation on WhatsApp" for this person (sendInviteOnWhatsAppAction).
+   * Never carries the number.
+   */
+  whatsappAvailable?: boolean;
 }
 
 export type BulkResendResult =
@@ -449,7 +621,19 @@ export async function resendExpiredInvitesAction(): Promise<BulkResendResult> {
     const row: BulkResendRow = { membershipId: person.membershipId, name: person.name, email: person.email, sent: false };
     results.push(row);
     if (!person.email) {
-      row.reason = "No email address. Add one on their profile.";
+      // Their invitation goes by WhatsApp, made when the admin presses it.
+      // The list is already limited to people this viewer can see.
+      row.whatsappAvailable = showMobileButton({
+        session,
+        targetUserId: person.userId,
+        hasPhone: Boolean(person.phone),
+        screen: "employee",
+        sameCompany: true,
+        inReportingLine: true,
+      });
+      row.reason = row.whatsappAvailable
+        ? "No email address. Send the invitation on WhatsApp."
+        : "No email address, and you can't send on WhatsApp for them. Ask an admin.";
       continue;
     }
     const gate = canResendInvite(

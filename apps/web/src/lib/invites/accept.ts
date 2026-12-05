@@ -10,6 +10,7 @@ import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { ACTIVE_TENANT_COOKIE } from "@/lib/auth/session";
 import { hashInviteToken } from "./token";
+import { hiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 import { isInviteRedeemable, normaliseEmail } from "./policy";
 import { CURRENT_DOCUMENTS, type DocumentKey } from "@/lib/consent/documents";
 import { choicesFor, requiredNoticeKeys, type PurposeChoice } from "@/lib/consent/chain";
@@ -111,6 +112,24 @@ async function isUnusedInviteAccount(
   return !data.user.last_sign_in_at && normaliseEmail(data.user.email ?? "") === targetEmail;
 }
 
+/**
+ * An invitation for someone with no email: a LINK invitation, no recipient
+ * address, and a person whose record has no email either. They are bound to
+ * the person (the token is the proof), and sign in with their mobile through
+ * a hidden address (lib/auth/sign-in-identifier.ts) that is never shown.
+ */
+function isLinkOnlyInvite(invite: {
+  channel: string;
+  sentToEmail: string | null;
+  membership: { user: { email: string | null } };
+}): boolean {
+  return (
+    invite.channel === "LINK" &&
+    !invite.sentToEmail?.trim() &&
+    !invite.membership.user.email?.trim()
+  );
+}
+
 async function findInvite(token: string) {
   if (!token || token.length < 20) return null;
   const db = getDb();
@@ -139,6 +158,15 @@ export async function previewInviteAction(token: string): Promise<InvitePreview>
       ok: false,
       reason:
         "This account has been closed. If that's a mistake, speak to your admin.",
+    };
+  }
+
+  if (isLinkOnlyInvite(invite)) {
+    return {
+      ok: true,
+      companyName: invite.tenant.name,
+      employeeName: invite.membership.user.displayName,
+      consentKeys: await outstandingFor(invite.membership.role.key, invite.membership.userId),
     };
   }
 
@@ -210,8 +238,11 @@ export async function acceptInviteAction(
     return { ok: false, error: "This account has been closed. Speak to your admin." };
   }
 
-  // 1. Recipient Binding: Acceptance is strictly bound to the immutable sentToEmail
-  if (!invite.sentToEmail || !invite.sentToEmail.trim()) {
+  // 1. Recipient Binding: Acceptance is strictly bound to the immutable sentToEmail.
+  // The one exception is a person with no email at all (see isLinkOnlyInvite):
+  // their sign-in address is the hidden one made from their user id.
+  const linkOnly = isLinkOnlyInvite(invite);
+  if (!linkOnly && (!invite.sentToEmail || !invite.sentToEmail.trim())) {
     return {
       ok: false,
       error:
@@ -219,13 +250,16 @@ export async function acceptInviteAction(
     };
   }
 
-  const targetEmail = normaliseEmail(invite.sentToEmail);
+  const targetEmail = linkOnly
+    ? hiddenSignInAddress(invite.membership.userId)
+    : normaliseEmail(invite.sentToEmail!);
 
   // If the profile email was changed after the invite was issued or is missing, reject the old invite!
   if (
-    !invite.membership.user.email ||
-    !invite.membership.user.email.trim() ||
-    targetEmail !== normaliseEmail(invite.membership.user.email)
+    !linkOnly &&
+    (!invite.membership.user.email ||
+      !invite.membership.user.email.trim() ||
+      targetEmail !== normaliseEmail(invite.membership.user.email))
   ) {
     return {
       ok: false,
@@ -492,7 +526,8 @@ export async function acceptInviteAction(
     action: "GRANTED" as const,
     purposes: choices,
     userId: invite.membership.userId,
-    email: targetEmail,
+    // The hidden address is never written to a record; consent is tied to the user id.
+    email: linkOnly ? "" : targetEmail,
     tenantId: invite.tenantId,
     tenantName: invite.tenant.name,
     method: "checkbox+submit:/invite",
@@ -536,12 +571,19 @@ export async function acceptInviteAction(
 
       // 1. Fail-closed recipient validation inside the final transaction
       // Reject currentInvite.sentToEmail when it is null, empty, or whitespace-only
-      if (!currentInvite.sentToEmail || !currentInvite.sentToEmail.trim()) {
-        throw new Error("RECIPIENT_MISSING: Invitation has no valid recipient recorded.");
-      }
+      // (a person with no email has none by design: they must have none still).
+      if (linkOnly) {
+        if (currentInvite.channel !== "LINK" || currentInvite.sentToEmail?.trim()) {
+          throw new Error("RECIPIENT_MISMATCH: Invitation recipient mismatch.");
+        }
+      } else {
+        if (!currentInvite.sentToEmail || !currentInvite.sentToEmail.trim()) {
+          throw new Error("RECIPIENT_MISSING: Invitation has no valid recipient recorded.");
+        }
 
-      if (normaliseEmail(currentInvite.sentToEmail) !== targetEmail) {
-        throw new Error("RECIPIENT_MISMATCH: Invitation recipient mismatch.");
+        if (normaliseEmail(currentInvite.sentToEmail) !== targetEmail) {
+          throw new Error("RECIPIENT_MISMATCH: Invitation recipient mismatch.");
+        }
       }
 
       // 5b. Revalidate CURRENT membership status inside transaction (prevent deactivation races)
@@ -589,13 +631,25 @@ export async function acceptInviteAction(
       }
 
       // 2. Fail-closed user-email validation
-      // Reject currentUser.email when it is null, empty, or whitespace-only
-      if (!currentUser.email || !currentUser.email.trim()) {
-        throw new Error("USER_EMAIL_MISSING: User record has no valid email address.");
-      }
+      // Reject currentUser.email when it is null, empty, or whitespace-only.
+      // For a person with no email it must STILL be empty: an email added
+      // since the invitation was issued means the invitation is stale.
+      if (linkOnly) {
+        // TODO(mobile-identity): no email-add feature exists yet. When one does, it must
+        // swap this person's Supabase address from hiddenSignInAddress(user.id) to the
+        // real email (and re-issue the invitation as EMAIL); until then an email added
+        // after a LINK invitation makes that invitation stale, as below.
+        if (currentUser.email && currentUser.email.trim()) {
+          throw new Error("USER_EMAIL_CHANGED: Employee email was modified after invitation was issued.");
+        }
+      } else {
+        if (!currentUser.email || !currentUser.email.trim()) {
+          throw new Error("USER_EMAIL_MISSING: User record has no valid email address.");
+        }
 
-      if (normaliseEmail(currentUser.email) !== targetEmail) {
-        throw new Error("USER_EMAIL_CHANGED: Employee email was modified after invitation was issued.");
+        if (normaliseEmail(currentUser.email) !== targetEmail) {
+          throw new Error("USER_EMAIL_CHANGED: Employee email was modified after invitation was issued.");
+        }
       }
 
       // Enforce identity-linking preconditions on user:
@@ -794,7 +848,7 @@ export async function acceptInviteAction(
     entityType: "membership",
     entityId: invite.membershipId,
     metadata: {
-      email: targetEmail,
+      ...(linkOnly ? {} : { email: targetEmail }),
       role: invite.membership.role.name,
       invitedAt: invite.createdAt.toISOString(),
       acceptedAt: acceptedAt.toISOString(),

@@ -1,4 +1,3 @@
-import { INDIAN_MOBILE_MESSAGE, normaliseIndianMobile } from "@flowhrms/validation";
 import { STATUS, type Status } from "@/lib/status";
 
 /**
@@ -143,23 +142,6 @@ export function canResendInvite(
 
 // ------------------------------------------------------------ identifiers
 
-/**
- * Normalise an Indian mobile number to E.164 for duplicate detection.
- * "+91 98765 43210", "098765-43210" and "9876543210" are the same person,
- * and a workforce app that lets them be three records is broken.
- */
-export function normaliseMobile(
-  raw: string,
-): { ok: true; value: string } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: false, error: "Enter a mobile number." };
-  // Indian mobiles only (owner's rule): the shared check in
-  // @flowhrms/validation, the same one every form and API route uses.
-  const local = normaliseIndianMobile(trimmed);
-  if (!local) return { ok: false, error: INDIAN_MOBILE_MESSAGE };
-  return { ok: true, value: `+91${local}` };
-}
-
 export function normaliseEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }
@@ -217,8 +199,8 @@ export function describeClash(input: ClashInput): string | null {
  *
  * Being honest about this is the whole point: an SME hires people who have
  * no email address, and FlowHRMS should still hold their attendance and pay.
- * What it must NOT do is imply they can sign in when no invitation can
- * reach them (phone sign-in is still blocked on D-P1-05).
+ * Without an email they sign in with their mobile number; the admin sends
+ * the invitation link on WhatsApp (lib/invites/actions.ts).
  */
 export function describeSignInReadiness(email: string | null | undefined): {
   canInvite: boolean;
@@ -231,7 +213,7 @@ export function describeSignInReadiness(email: string | null | undefined): {
     };
   }
   return {
-    canInvite: false,
-    note: "No email, so we can't send an invitation. Their record is saved — add an email later, or copy the invitation link and send it to them yourself.",
+    canInvite: true,
+    note: "No email is fine. They sign in with their mobile number, and you send the invitation on WhatsApp from their page.",
   };
 }

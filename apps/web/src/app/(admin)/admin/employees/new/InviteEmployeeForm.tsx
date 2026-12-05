@@ -95,11 +95,12 @@ export function InviteEmployeeForm({
   const name = form.displayName.trim() || "This person";
   const designation = opts.designations.find((d) => d.value === form.designationId);
 
-  const consequence = readiness.canInvite
-    ? emailConfigured
+  const hasEmail = form.email.trim().length > 0;
+  const consequence = !hasEmail
+    ? `${name} will be added with their mobile number as their sign-in. You'll get a link to send them on WhatsApp.`
+    : emailConfigured
       ? `${name} will get an email at ${form.email.trim()} to set their own password.`
-      : `${name} will be added. Email isn't set up, so you'll get a link to send them yourself.`
-    : `${name} will be added without a sign-in. You can add an email later.`;
+      : `${name} will be added. Email isn't set up, so you'll get a link to send them yourself.`;
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -149,7 +150,7 @@ export function InviteEmployeeForm({
         variant: "success",
         message: result.detail ? `${result.message} ${result.detail}` : result.message,
       });
-      if (result.inviteLink && !emailConfigured) {
+      if (result.inviteLink && (!emailConfigured || !form.email.trim())) {
         setLink(result.inviteLink);
         setError(null);
       } else {

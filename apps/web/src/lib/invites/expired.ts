@@ -9,6 +9,7 @@ export const BULK_RESEND_LIMIT = 50;
 
 export interface ExpiredInvite {
   membershipId: string;
+  userId: string;
   name: string;
   email: string | null;
   phone: string | null;
@@ -33,6 +34,7 @@ export async function expiredInvites(
     orderBy: { createdAt: "asc" },
     select: {
       id: true,
+      userId: true,
       user: { select: { displayName: true, email: true, phone: true } },
       invites: {
         orderBy: { createdAt: "desc" },
@@ -45,6 +47,7 @@ export async function expiredInvites(
     .filter((m) => m.invites[0] && computeInviteStatus(m.invites[0], now).key === STATUS.inviteExpired.key)
     .map((m) => ({
       membershipId: m.id,
+      userId: m.userId,
       name: m.user.displayName,
       email: m.user.email || null,
       phone: m.user.phone,

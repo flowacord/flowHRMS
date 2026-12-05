@@ -15,6 +15,7 @@ import { INVITE_HELD_REASON } from "@/lib/invites/policy";
 import {
   deactivateEmployeeAction,
   resendInviteAction,
+  sendInviteOnWhatsAppAction,
   revokeInviteAction,
 } from "@/lib/invites/actions";
 
@@ -38,6 +39,7 @@ export function InvitePanel({
   isDeactivated,
   canManage,
   held = false,
+  whatsAppAllowed = false,
   deactivateLock = null,
 }: {
   membershipId: string;
@@ -51,6 +53,8 @@ export function InvitePanel({
   canManage: boolean;
   /** Waiting for the owner to confirm their email; it sends itself then. */
   held?: boolean;
+  /** No email, and this viewer may invite AND see the number (the server checks again). */
+  whatsAppAllowed?: boolean;
   /** Why this viewer can't deactivate them (themselves, above them, last owner). */
   deactivateLock?: string | null;
 }) {
@@ -59,6 +63,8 @@ export function InvitePanel({
   const [pending, startTransition] = useTransition();
   const [link, setLink] = useState<string | null>(null);
   const [whatsappUrl, setWhatsappUrl] = useState<string | null>(null);
+  // From "Send invitation on WhatsApp": the wa.me address, opened for them.
+  const [waOpenUrl, setWaOpenUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmOff, setConfirmOff] = useState(false);
@@ -98,13 +104,29 @@ export function InvitePanel({
     });
   }
 
+  function sendOnWhatsApp() {
+    setError(null);
+    setWaOpenUrl(null);
+    startTransition(async () => {
+      const result = await sendInviteOnWhatsAppAction(membershipId);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setWaOpenUrl(result.url);
+      // Browsers may block a window opened after a wait; the link below is the fallback.
+      window.open(result.url, "_blank", "noopener,noreferrer");
+      router.refresh();
+    });
+  }
+
   return (
     <Card>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="font-heading text-h3 text-text-primary">Sign-in</h2>
           <p className="mt-1 text-secondary text-text-secondary">
-            {email ?? "No email address — they can't sign in yet."}
+            {email ?? "No email address. They sign in with their mobile number."}
           </p>
         </div>
         <StatusChip status={inviteStatus} size="sm" />
@@ -185,6 +207,21 @@ export function InvitePanel({
         </div>
       )}
 
+      {waOpenUrl && (
+        <p className="mt-4 text-secondary text-text-secondary">
+          WhatsApp should have opened with the invitation ready; press send there.{" "}
+          <a
+            href={waOpenUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-brand-primary underline-offset-2 hover:underline"
+          >
+            Open WhatsApp again
+          </a>{" "}
+          (that link keeps the same invitation).
+        </p>
+      )}
+
       {(showInviteControls || (canManage && !isDeactivated)) && (
         <div className="mt-5 flex flex-wrap gap-3">
           {showInviteControls && (
@@ -192,10 +229,6 @@ export function InvitePanel({
               <Button
                 variant="outline"
                 loading={pending}
-                disabled={!email}
-                disabledReason={
-                  !email ? "Add an email address first." : undefined
-                }
                 leadingIcon={<Mail aria-hidden="true" />}
                 onClick={() => run(() => resendInviteAction({ membershipId }))}
               >
@@ -203,6 +236,16 @@ export function InvitePanel({
                   ? "Send invitation"
                   : "Send again"}
               </Button>
+              {whatsAppAllowed && !email && (
+                <Button
+                  variant="outline"
+                  loading={pending}
+                  leadingIcon={<MessageCircle aria-hidden="true" />}
+                  onClick={sendOnWhatsApp}
+                >
+                  Send invitation on WhatsApp
+                </Button>
+              )}
               {inviteStatus.key === "invite-pending" && (
                 <Button
                   variant="tertiary"

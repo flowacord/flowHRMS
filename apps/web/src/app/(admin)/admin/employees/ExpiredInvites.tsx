@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import {
   resendExpiredInvitesAction,
+  sendInviteOnWhatsAppAction,
   type BulkResendRow,
 } from "@/lib/invites/actions";
 
@@ -47,6 +48,20 @@ export function ExpiredInvites({ count }: { count: number }) {
       }
       setResults(result.results);
       setRemaining(result.remaining);
+    });
+  }
+
+  /** No-email people: make a fresh link and open WhatsApp with it. */
+  function sendOnWhatsApp(membershipId: string) {
+    setError(null);
+    startTransition(async () => {
+      const result = await sendInviteOnWhatsAppAction(membershipId);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setOpened((s) => new Set(s).add(membershipId));
+      window.open(result.url, "_blank", "noopener,noreferrer");
     });
   }
 
@@ -188,6 +203,23 @@ export function ExpiredInvites({ count }: { count: number }) {
                         )}
                         WhatsApp
                       </a>
+                    )}
+                    {r.whatsappAvailable && !r.whatsappUrl && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={pending}
+                        leadingIcon={
+                          opened.has(r.membershipId) ? (
+                            <Check aria-hidden="true" />
+                          ) : (
+                            <MessageCircle aria-hidden="true" />
+                          )
+                        }
+                        onClick={() => sendOnWhatsApp(r.membershipId)}
+                      >
+                        Send invitation on WhatsApp
+                      </Button>
                     )}
                     {r.link && (
                       <Button

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   generateInviteToken,
   hashInviteToken,
@@ -18,7 +18,6 @@ import {
   MAX_RESENDS,
   normaliseEmail,
   normaliseEmployeeCode,
-  normaliseMobile,
   RESEND_COOLDOWN_MS,
 } from "@/lib/invites/policy";
 import {
@@ -28,6 +27,88 @@ import {
   PRIVILEGE_RANK,
   privilegeRank,
 } from "@/lib/catalog";
+
+const h = vi.hoisted(() => ({
+  calls: [] as string[],
+  audit: vi.fn(async (..._a: unknown[]) => {}),
+  createAuthUser: vi.fn(async (..._a: unknown[]) => ({ data: { user: { id: "auth-1" } }, error: null }) as { data: { user: { id: string } | null }; error: { message: string } | null }),
+  deleteAuthUser: vi.fn(async (..._a: unknown[]) => ({ error: null })),
+  updateAuthUser: vi.fn(async (..._a: unknown[]) => ({ error: null })),
+  issueLinkInvite: vi.fn(async (..._a: unknown[]) => ({ link: "https://hrms.example/invite/TOKEN123", inviteId: "inv-1" })),
+  userCreate: vi.fn(async (..._a: unknown[]) => ({ id: "u1" })),
+  userUpdate: vi.fn(async (..._a: unknown[]) => ({})),
+  membershipCreate: vi.fn(async (..._a: unknown[]) => ({ id: "mem-1", user: { displayName: "Ravi Kumar" } })),
+  txFail: false,
+  scope: "all" as "all" | Set<string>,
+  roleKey: "ADMIN",
+  membership: null as unknown,
+  invite: null as unknown,
+  txError: null as Error | null,
+}));
+
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/headers", () => ({ cookies: async () => ({ set: vi.fn() }), headers: async () => new Headers() }));
+vi.mock("@/lib/audit", () => ({ recordAuditEvent: h.audit, recordSystemAuditEvent: vi.fn(async () => {}) }));
+vi.mock("@/lib/authz/record-scope", () => ({ loadRecordScope: vi.fn(async () => h.scope) }));
+vi.mock("@/lib/authz/scope", () => ({ visibleIds: vi.fn(() => null) }));
+vi.mock("@/lib/authz/guard", () => ({
+  checkAccess: vi.fn(async () => ({
+    decision: { allowed: true },
+    session: {
+      source: "db",
+      user: { id: "actor", displayName: "Asha Admin", isPlatformAdmin: false },
+      tenant: { id: "t1", name: "Brightway", timezone: "Asia/Kolkata" },
+      membership: { id: "m-actor", roleKey: h.roleKey },
+      permissions: new Set(["employees.manage"]),
+    },
+  })),
+}));
+vi.mock("@/lib/supabase/admin", () => ({
+  ADMIN_KEY_MISSING: "missing",
+  getSupabaseAdmin: () => ({
+    auth: { admin: { createUser: h.createAuthUser, deleteUser: h.deleteAuthUser, updateUserById: h.updateAuthUser, getUserById: vi.fn(async () => ({ data: { user: null }, error: null })) } },
+  }),
+}));
+vi.mock("@/lib/supabase/server", () => ({ createSupabaseServerClient: vi.fn(async () => null) }));
+vi.mock("@/lib/auth/session", () => ({ ACTIVE_TENANT_COOKIE: "tenant" }));
+vi.mock("@/lib/media/urls", () => ({ mediaExists: vi.fn(async () => true) }));
+vi.mock("@/lib/employees/leaving", () => ({ applyLeaving: vi.fn(), endSessions: vi.fn(), otherActiveOwners: vi.fn() }));
+vi.mock("@/lib/employees/guard", () => ({ statusChangeRefusal: vi.fn() }));
+vi.mock("@/lib/invites/deliver", () => ({ deliverInvite: vi.fn(), issueLinkInvite: h.issueLinkInvite }));
+vi.mock("@/lib/consent/record", () => ({
+  appendConsents: vi.fn(),
+  consentStandings: vi.fn(async () => []),
+  requestMeta: vi.fn(async () => ({ ipAddress: null, userAgent: null })),
+  NoticeNotPublished: class extends Error {},
+}));
+vi.mock("@/lib/db", () => {
+  const tx = {
+    user: { create: (a: unknown) => { h.calls.push("user.create"); return h.userCreate(a); }, update: (a: unknown) => { h.calls.push("user.update"); return h.userUpdate(a); } },
+    tenantMembership: { create: (a: unknown) => { h.calls.push("membership.create"); return h.membershipCreate(a); } },
+  };
+  return {
+    getDb: () => ({
+      designation: { findFirst: async () => ({ id: "d1", name: "Driver", role: { id: "r1", key: "EMPLOYEE", name: "Employee" } }) },
+      department: { count: async () => 1 }, branch: { count: async () => 1 }, shift: { count: async () => 1 },
+      user: { findFirst: async () => null },
+      tenantMembership: { findFirst: async () => h.membership, count: async () => 1 },
+      employeeInvite: {
+        findUnique: async () => h.invite,
+        updateMany: async () => ({ count: 1 }),
+      },
+      identityProvisioningOperation: { create: async () => ({}), updateMany: async () => ({ count: 1 }) },
+      $transaction: async (fn: (t: unknown) => Promise<unknown>) => {
+        const out = await fn(tx);
+        if (h.txError) throw h.txError;
+        return out;
+      },
+    }),
+  };
+});
+
+import { acceptInviteAction } from "@/lib/invites/accept";
+import { inviteEmployeeAction, resendInviteAction, sendInviteOnWhatsAppAction } from "@/lib/invites/actions";
+import { hiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 
 const NOW = new Date("2026-08-10T10:00:00.000Z");
 const later = (ms: number) => new Date(NOW.getTime() + ms);
@@ -259,45 +340,6 @@ describe("resending", () => {
   });
 });
 
-describe("mobile numbers", () => {
-  it("treats the same number written four ways as one person", () => {
-    const forms = [
-      "9876543210",
-      "+91 98765 43210",
-      "098765-43210",
-      " 919876543210 ",
-    ];
-    const values = forms.map((f) => {
-      const r = normaliseMobile(f);
-      return r.ok ? r.value : `FAILED:${f}`;
-    });
-    expect(new Set(values).size).toBe(1);
-    expect(values[0]).toBe("+919876543210");
-  });
-
-  it("rejects a landline-length number with a usable message", () => {
-    const r = normaliseMobile("22334455");
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toMatch(/10-digit/);
-  });
-
-  it("rejects an Indian number starting with 5", () => {
-    const r = normaliseMobile("5876543210");
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toMatch(/6, 7, 8 or 9/);
-  });
-
-  it("refuses a non-Indian number: Indian mobiles only", () => {
-    const r = normaliseMobile("+1 415 555 0132");
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toMatch(/Indian mobile/);
-  });
-
-  it("rejects an empty entry", () => {
-    expect(normaliseMobile("   ").ok).toBe(false);
-  });
-});
-
 describe("other identifiers", () => {
   it("lowercases and trims email", () => {
     expect(normaliseEmail("  Ravi.Kumar@Example.COM ")).toBe(
@@ -358,15 +400,15 @@ describe("sign-in readiness is stated, not implied", () => {
     expect(r.note).toMatch(/set their password/i);
   });
 
-  it("says plainly that no email means no invitation, and the record is still saved", () => {
+  it("says plainly that no email means a mobile sign-in and a WhatsApp invitation", () => {
     const r = describeSignInReadiness(null);
-    expect(r.canInvite).toBe(false);
-    expect(r.note).toMatch(/record is saved/i);
-    expect(r.note).toMatch(/copy the invitation link/i);
+    expect(r.canInvite).toBe(true);
+    expect(r.note).toMatch(/mobile number/i);
+    expect(r.note).toMatch(/WhatsApp/);
   });
 
   it("treats whitespace as no email", () => {
-    expect(describeSignInReadiness("   ").canInvite).toBe(false);
+    expect(describeSignInReadiness("   ").note).toMatch(/WhatsApp/);
   });
 });
 
@@ -458,5 +500,164 @@ describe("nobody may grant more authority than they hold", () => {
 
   it("gives an unknown role the lowest rank rather than trusting it", () => {
     expect(privilegeRank("NOT_A_REAL_ROLE")).toBe(0);
+  });
+});
+
+// ---------------------------------------------------- people without email
+
+const HIDDEN = "no-email.flowhrms.invalid";
+const NO_EMAIL_INPUT = {
+  displayName: "Ravi Kumar",
+  mobile: "9876543210",
+  employmentType: "FULL_TIME" as const,
+  designationId: "11111111-1111-4111-8111-111111111111",
+};
+
+function resetMocks() {
+  h.calls.length = 0;
+  h.roleKey = "ADMIN";
+  h.scope = "all";
+  h.txError = null;
+  for (const m of [h.audit, h.createAuthUser, h.deleteAuthUser, h.updateAuthUser, h.issueLinkInvite, h.userCreate, h.userUpdate, h.membershipCreate]) m.mockClear();
+  h.createAuthUser.mockImplementation(async () => ({ data: { user: { id: "auth-1" } }, error: null }));
+  h.membership = {
+    id: "mem-1",
+    status: "INVITED",
+    user: { id: "u1", email: null, phone: "+919876543210", displayName: "Ravi Kumar" },
+    invites: [],
+  };
+}
+
+describe("invite without email", () => {
+  beforeEach(resetMocks);
+
+  it("invite without email creates a hidden-address sign-in and a LINK invitation", async () => {
+    const result = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(result.ok).toBe(true);
+    // users row first, then the auth user, then authUserId set.
+    expect(h.calls).toEqual(["user.create", "user.update", "membership.create"]);
+    expect((h.userCreate.mock.calls[0]![0] as { data: { email: unknown; authUserId: unknown } }).data).toMatchObject({ email: null, authUserId: null });
+    const auth = h.createAuthUser.mock.calls[0]![0] as { email: string; email_confirm: boolean; password: string };
+    expect(auth.email).toBe(hiddenSignInAddress("u1"));
+    expect(auth.email_confirm).toBe(true);
+    expect(auth.password.length).toBeGreaterThanOrEqual(24);
+    expect(h.userUpdate.mock.calls[0]![0]).toMatchObject({ where: { id: "u1" }, data: { authUserId: "auth-1" } });
+    expect(h.issueLinkInvite).toHaveBeenCalledTimes(1);
+  });
+
+  it("the hidden address is never returned by the action", async () => {
+    const result = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(JSON.stringify(result)).not.toContain(HIDDEN);
+    expect(JSON.stringify(h.audit.mock.calls)).not.toContain(HIDDEN);
+    expect(JSON.stringify(h.userUpdate.mock.calls)).not.toContain(HIDDEN);
+
+    h.createAuthUser.mockImplementation(async () => ({ data: { user: null }, error: { message: "boom" } }));
+    const failed = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(failed.ok).toBe(false);
+    expect(JSON.stringify(failed)).not.toContain(HIDDEN);
+  });
+
+  it("rolls the people rows back when the sign-in account cannot be created", async () => {
+    h.createAuthUser.mockImplementation(async () => ({ data: { user: null }, error: { message: "boom" } }));
+    const result = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(result.ok).toBe(false);
+    expect(h.membershipCreate).not.toHaveBeenCalled();
+    expect(h.deleteAuthUser).not.toHaveBeenCalled();
+  });
+
+  it("deletes the new sign-in account when the database step fails afterwards", async () => {
+    h.membershipCreate.mockImplementationOnce(async () => { throw new Error("db down"); });
+    await expect(inviteEmployeeAction(NO_EMAIL_INPUT)).rejects.toThrow("db down");
+    expect(h.deleteAuthUser).toHaveBeenCalledWith("auth-1");
+  });
+
+  it("resend works for a LINK invitation and never emails", async () => {
+    const result = await resendInviteAction({ membershipId: "mem-1" });
+    expect(result.ok).toBe(true);
+    expect(h.issueLinkInvite).toHaveBeenCalledTimes(1);
+    expect(result.ok && result.inviteLink).toBe("https://hrms.example/invite/TOKEN123");
+  });
+});
+
+describe("accept for a person without email", () => {
+  beforeEach(resetMocks);
+  const PASSWORD = "Correct-Horse-Battery-9";
+  const baseInvite = (over: { channel: string; sentToEmail: string | null; email: string | null; authUserId: string | null }) => ({
+    id: "inv-1", status: "PENDING", expiresAt: new Date(Date.now() + DAY), tenantId: "t1", membershipId: "mem-1",
+    channel: over.channel, sentToEmail: over.sentToEmail, createdAt: new Date(), tenant: { name: "Brightway" },
+    membership: {
+      status: "INVITED", userId: "u1", role: { key: "EMPLOYEE", name: "Employee" },
+      user: { id: "u1", authUserId: over.authUserId, email: over.email, status: "INVITED", displayName: "Ravi Kumar", phone: "+919876543210" },
+    },
+  });
+
+  it("accept creates a sign-in when missing", async () => {
+    h.invite = baseInvite({ channel: "LINK", sentToEmail: null, email: null, authUserId: null });
+    h.txError = new Error("STOP"); // we only need to see the sign-in being made
+    await acceptInviteAction({ token: "t".repeat(43), password: PASSWORD });
+    expect(h.createAuthUser).toHaveBeenCalledTimes(1);
+    expect(h.createAuthUser.mock.calls[0]![0]).toMatchObject({
+      email: hiddenSignInAddress("u1"),
+      email_confirm: true,
+      password: PASSWORD,
+    });
+  });
+
+  it("keeps email invitations exactly as they were", async () => {
+    h.invite = baseInvite({ channel: "EMAIL", sentToEmail: "ravi@example.com", email: "ravi@example.com", authUserId: null });
+    h.txError = new Error("STOP");
+    await acceptInviteAction({ token: "t".repeat(43), password: PASSWORD });
+    expect(h.createAuthUser.mock.calls[0]![0]).toMatchObject({ email: "ravi@example.com", password: PASSWORD });
+  });
+
+  it("still refuses an email invitation that lost its recipient", async () => {
+    h.invite = baseInvite({ channel: "EMAIL", sentToEmail: null, email: null, authUserId: null });
+    const r = await acceptInviteAction({ token: "t".repeat(43), password: PASSWORD });
+    expect(r.ok).toBe(false);
+    expect(h.createAuthUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendInviteOnWhatsAppAction", () => {
+  beforeEach(resetMocks);
+
+  it("sendInviteOnWhatsAppAction returns a wa.me link with the full number and audits without it", async () => {
+    const result = await sendInviteOnWhatsAppAction("mem-1");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.url.startsWith("https://wa.me/919876543210?text=")).toBe(true);
+    expect(decodeURIComponent(result.url)).toContain("https://hrms.example/invite/TOKEN123");
+    expect(h.audit).toHaveBeenCalledTimes(1);
+    const event = h.audit.mock.calls[0]![1] as { action: string; metadata: unknown };
+    expect(event.action).toBe("employee.invite_whatsapp_sent");
+    const logged = JSON.stringify(h.audit.mock.calls);
+    expect(logged).not.toContain("9876543210");
+    expect(logged).not.toContain("wa.me");
+    expect(logged).not.toContain("TOKEN123");
+    expect(event.metadata).toEqual({ membershipId: "mem-1", inviteId: "inv-1" });
+    expect(JSON.stringify(result)).not.toContain(HIDDEN);
+  });
+
+  it("refuses, with no audit and no new link, someone who may not see the number", async () => {
+    h.roleKey = "MANAGER";
+    h.scope = new Set(["someone-else"]);
+    const result = await sendInviteOnWhatsAppAction("mem-1");
+    expect(result.ok).toBe(false);
+    expect(h.audit).not.toHaveBeenCalled();
+    expect(h.issueLinkInvite).not.toHaveBeenCalled();
+  });
+
+  it("refuses a person who has an email (their invitation goes by email)", async () => {
+    h.membership = { ...(h.membership as object), user: { id: "u1", email: "a@b.com", phone: "+919876543210", displayName: "Ravi" } };
+    const result = await sendInviteOnWhatsAppAction("mem-1");
+    expect(result.ok).toBe(false);
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses someone who already joined", async () => {
+    h.membership = { ...(h.membership as object), status: "ACTIVE" };
+    const result = await sendInviteOnWhatsAppAction("mem-1");
+    expect(result.ok).toBe(false);
+    expect(h.issueLinkInvite).not.toHaveBeenCalled();
   });
 });

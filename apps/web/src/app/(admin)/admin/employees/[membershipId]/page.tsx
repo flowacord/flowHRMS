@@ -215,6 +215,7 @@ export default async function EmployeeProfilePage({
               : computeInviteStatus(latestInvite ?? null, new Date(), inviteHeld)
         }
         held={inviteHeld}
+        whatsAppAllowed={canManage && !member.user.email && canShowMobile}
         sentAt={
           latestInvite?.sentAt
             ? formatDay(latestInvite.sentAt, tz)
