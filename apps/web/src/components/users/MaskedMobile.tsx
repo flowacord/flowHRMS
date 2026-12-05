@@ -17,13 +17,36 @@ export interface MaskedMobileProps {
   userId?: string;
   /** Which screen this is: "employee", "account" or "platform". */
   screen?: "employee" | "account" | "platform";
-  /** Worked out on the server with canRevealMobile. */
+  /** Worked out on the server with showMobileButton. */
   canShow?: boolean;
+  /**
+   * The company the page is showing (the web session's, which can differ
+   * from the account's oldest one). Sent as x-tenant-id; on the platform
+   * screen it names the company in the request body instead.
+   */
+  tenantId?: string;
+}
+
+/** The request the Show button makes. */
+export function buildRevealRequest(userId: string, screen: string, tenantId?: string) {
+  const platform = screen === "platform";
+  return {
+    url: `/api/v1/users/${userId}/mobile/reveal`,
+    init: {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(tenantId && !platform ? { "x-tenant-id": tenantId } : {}),
+      } as Record<string, string>,
+      body: JSON.stringify(platform && tenantId ? { screen, tenantId } : { screen }),
+      cache: "no-store" as const,
+    },
+  };
 }
 
 export const SHOW_FOR_MS = 30_000;
 
-export function MaskedMobile({ masked, userId, screen, canShow }: MaskedMobileProps) {
+export function MaskedMobile({ masked, userId, screen, canShow, tenantId }: MaskedMobileProps) {
   const [phone, setPhone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,12 +66,8 @@ export function MaskedMobile({ masked, userId, screen, canShow }: MaskedMobilePr
     setBusy(true);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/users/${userId}/mobile/reveal`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ screen }),
-        cache: "no-store",
-      });
+      const req = buildRevealRequest(userId, screen, tenantId);
+      const res = await fetch(req.url, req.init);
       const data = (await res.json().catch(() => null)) as { phone?: string; error?: string } | null;
       if (!res.ok || !data?.phone) {
         setError(data?.error ?? "Couldn't show the number.");

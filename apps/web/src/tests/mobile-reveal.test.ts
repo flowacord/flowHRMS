@@ -10,6 +10,9 @@ const state = vi.hoisted(() => ({
   targetMembership: { id: "mem-t" } as { id: string } | null,
   scope: "all" as "all" | Set<string>,
   audit: vi.fn(async (..._args: unknown[]) => {}),
+  membershipWhere: vi.fn((_where: unknown) => {}),
+  ownerMembership: { id: "mem-owner" } as { id: string } | null,
+  platformAudit: vi.fn(async (..._args: unknown[]) => {}),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -18,11 +21,18 @@ vi.mock("@/lib/authz/record-scope", () => ({ loadRecordScope: vi.fn(async () => 
 vi.mock("@/lib/db", () => ({
   getDb: () => ({
     user: { findUnique: vi.fn(async () => state.target) },
-    tenantMembership: { findFirst: vi.fn(async () => state.targetMembership) },
+    tenantMembership: {
+      findFirst: vi.fn(async (args: { where: { role?: unknown } }) => {
+        state.membershipWhere(args.where);
+        return args.where.role ? state.ownerMembership : state.targetMembership;
+      }),
+    },
+    auditEvent: { create: state.platformAudit },
   }),
 }));
 
-import { canRevealMobile, revealMobile } from "@/lib/users/mobile-reveal";
+import { canRevealMobile, revealMobile, showMobileButton } from "@/lib/users/mobile-reveal";
+import { buildRevealRequest } from "@/components/users/MaskedMobile";
 import type { AppSession } from "@/lib/auth/types";
 
 const ROLES = ["OWNER", "SUPER_ADMIN", "ADMIN", "HR", "MANAGER", "TEAM_LEADER", "EMPLOYEE", "VIEWER"];
@@ -124,5 +134,101 @@ describe("revealMobile", () => {
   it("account: own number only", async () => {
     expect((await revealMobile(session("EMPLOYEE", "user-t"), "user-t", "account")).ok).toBe(true);
     expect((await revealMobile(session("EMPLOYEE", "someone"), "user-t", "account")).ok).toBe(false);
+  });
+
+  it("looks the target up in the viewer's company, any status but support", async () => {
+    await revealMobile(session("HR"), "user-t", "employee");
+    expect(state.membershipWhere).toHaveBeenCalledWith({
+      userId: "user-t",
+      tenantId: "tenant-1",
+      status: { not: "SUPPORT" },
+    });
+  });
+
+  it("refuses a support session on every screen, without auditing", async () => {
+    const support = { ...session("OWNER"), source: "support", support: { sessionId: "s" } } as unknown as AppSession;
+    for (const screen of SCREENS) {
+      expect((await revealMobile(support, "user-t", screen, { tenantId: "tenant-9" })).ok).toBe(false);
+    }
+    expect(state.audit).not.toHaveBeenCalled();
+    expect(state.platformAudit).not.toHaveBeenCalled();
+  });
+
+  describe("platform screen", () => {
+    const admin = { id: "admin-1", isPlatformAdmin: true };
+    beforeEach(() => {
+      state.platformAudit.mockClear();
+      state.ownerMembership = { id: "mem-owner" };
+    });
+
+    it("refuses a non-admin", async () => {
+      const r = await revealMobile(session("OWNER"), "user-t", "platform", {
+        tenantId: "tenant-9",
+        user: { id: "x", isPlatformAdmin: false },
+      });
+      expect(r.ok).toBe(false);
+      expect(state.platformAudit).not.toHaveBeenCalled();
+    });
+
+    it("refuses someone who is not an Owner of that company", async () => {
+      state.ownerMembership = null;
+      const r = await revealMobile(null, "user-t", "platform", { tenantId: "tenant-9", user: admin });
+      expect(r.ok).toBe(false);
+      expect(state.platformAudit).not.toHaveBeenCalled();
+    });
+
+    it("refuses when no company is named", async () => {
+      expect((await revealMobile(null, "user-t", "platform", { user: admin })).ok).toBe(false);
+    });
+
+    it("lets an admin with no company membership see the owner, audited into the owner's company as PLATFORM", async () => {
+      const r = await revealMobile(null, "user-t", "platform", { tenantId: "tenant-9", user: admin });
+      expect(r).toEqual({ ok: true, phone: "+919876543210" });
+      expect(state.membershipWhere).toHaveBeenLastCalledWith({
+        userId: "user-t",
+        tenantId: "tenant-9",
+        role: { key: "OWNER" },
+        status: { not: "SUPPORT" },
+      });
+      expect(state.platformAudit).toHaveBeenCalledWith({
+        data: {
+          tenantId: "tenant-9",
+          actorType: "PLATFORM",
+          actorUserId: "admin-1",
+          action: "user.mobile_revealed",
+          entityType: "user",
+          entityId: "user-t",
+          metadata: { screen: "platform" },
+        },
+      });
+      expect(state.audit).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("showMobileButton", () => {
+  it("is off for a support session even as Owner", () => {
+    const support = { ...session("OWNER"), source: "support", support: { sessionId: "s" } } as unknown as AppSession;
+    expect(
+      showMobileButton({ session: support, targetUserId: "t", hasPhone: true, screen: "employee", sameCompany: true }),
+    ).toBe(false);
+  });
+  it("is on for HR in the company, off with no number", () => {
+    const args = { session: session("HR"), targetUserId: "t", screen: "employee" as const, sameCompany: true };
+    expect(showMobileButton({ ...args, hasPhone: true })).toBe(true);
+    expect(showMobileButton({ ...args, hasPhone: false })).toBe(false);
+  });
+});
+
+describe("the Show request", () => {
+  it("names the page's company with x-tenant-id, not the account's oldest one", () => {
+    const r = buildRevealRequest("u1", "employee", "tenant-2");
+    expect(r.init.headers["x-tenant-id"]).toBe("tenant-2");
+    expect(JSON.parse(r.init.body)).toEqual({ screen: "employee" });
+  });
+  it("on the platform screen sends the company in the body and no header", () => {
+    const r = buildRevealRequest("u1", "platform", "tenant-9");
+    expect(r.init.headers["x-tenant-id"]).toBeUndefined();
+    expect(JSON.parse(r.init.body)).toEqual({ screen: "platform", tenantId: "tenant-9" });
   });
 });

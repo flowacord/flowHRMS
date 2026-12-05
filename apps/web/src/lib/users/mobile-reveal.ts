@@ -53,13 +53,100 @@ export type RevealResult = { ok: true; phone: string } | { ok: false; error: str
 
 const REFUSED = "You can't view this number.";
 
-/** Everything is worked out here from the session; nothing comes from the client but the screen. */
+/** Flowacord support works as a hidden Owner; it is not a person who may see numbers. */
+function isSupportSession(session: AppSession | null): boolean {
+  return Boolean(session && (session.support || session.source === "support"));
+}
+
+/**
+ * Whether a page should draw the Show button: the same rules the server
+ * applies on the press (canRevealMobile), minus support sessions. Pages use
+ * this so the decision is made in one place; the press is checked again.
+ */
+export function showMobileButton(input: {
+  session: AppSession;
+  targetUserId: string;
+  hasPhone: boolean;
+  screen: RevealScreen;
+  inReportingLine?: boolean;
+  sameCompany?: boolean;
+}): boolean {
+  const { session } = input;
+  if (!input.hasPhone || isSupportSession(session)) return false;
+  return canRevealMobile({
+    viewer: {
+      userId: session.user.id,
+      roleKey: session.membership.roleKey,
+      isPlatformAdmin: session.user.isPlatformAdmin,
+    },
+    targetUserId: input.targetUserId,
+    screen: input.screen,
+    inReportingLine: input.inReportingLine ?? false,
+    sameCompany: input.sameCompany ?? false,
+  });
+}
+
+/**
+ * Everything is worked out here from who is signed in; nothing comes from the
+ * client but the screen (and, for "platform", which company's page it is).
+ *
+ * `session` is the person's company session; it is null for a platform admin
+ * with no company, who can only use the "platform" screen (`opts.user`).
+ */
 export async function revealMobile(
-  session: AppSession,
+  session: AppSession | null,
   targetUserId: string,
   screen: RevealScreen,
+  opts: { tenantId?: string; user?: { id: string; isPlatformAdmin: boolean } } = {},
 ): Promise<RevealResult> {
+  if (isSupportSession(session)) return { ok: false, error: REFUSED };
+  const user = session?.user ?? opts.user;
+  if (!user) return { ok: false, error: REFUSED };
   const db = getDb();
+
+  if (screen === "platform") {
+    // Only the owner's number, on that company's platform page: the target must
+    // be an Owner member of the company named, and the viewer a platform admin.
+    if (
+      !opts.tenantId ||
+      !canRevealMobile({
+        viewer: { userId: user.id, roleKey: session?.membership.roleKey ?? "NONE", isPlatformAdmin: user.isPlatformAdmin },
+        targetUserId,
+        screen,
+        inReportingLine: false,
+        sameCompany: false,
+      })
+    ) {
+      return { ok: false, error: REFUSED };
+    }
+    const owner = await db.tenantMembership.findFirst({
+      where: {
+        userId: targetUserId,
+        tenantId: opts.tenantId,
+        role: { key: "OWNER" },
+        status: { not: "SUPPORT" },
+      },
+      select: { id: true },
+    });
+    if (!owner) return { ok: false, error: REFUSED };
+    const target = await db.user.findUnique({ where: { id: targetUserId }, select: { id: true, phone: true } });
+    if (!target?.phone) return { ok: false, error: "No mobile number is set." };
+    // Written to the company's own log as Flowacord's doing, like every other platform action.
+    await db.auditEvent.create({
+      data: {
+        tenantId: opts.tenantId,
+        actorType: "PLATFORM",
+        actorUserId: user.id,
+        action: "user.mobile_revealed",
+        entityType: "user",
+        entityId: target.id,
+        metadata: { screen },
+      },
+    });
+    return { ok: true, phone: target.phone };
+  }
+
+  if (!session) return { ok: false, error: REFUSED };
   const viewer: RevealViewer = {
     userId: session.user.id,
     roleKey: session.membership.roleKey,
@@ -69,8 +156,10 @@ export async function revealMobile(
   let sameCompany = false;
   let inReportingLine = false;
   if (screen === "employee") {
+    // Anyone in the company whatever their status (invited, suspended, left):
+    // record scope covers them all. Not the hidden support member.
     const membership = await db.tenantMembership.findFirst({
-      where: { userId: targetUserId, tenantId: session.tenant.id, status: "ACTIVE" },
+      where: { userId: targetUserId, tenantId: session.tenant.id, status: { not: "SUPPORT" } },
       select: { id: true },
     });
     if (membership) {

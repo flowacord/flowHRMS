@@ -14,7 +14,7 @@ import { TrialControls, ModuleControls, PaidPlanControl, VerifyEmailControl } fr
 import { SupportControl } from "./SupportControl";
 import { supportRefusal } from "@/lib/platform/support-policy";
 import { MaskedMobile } from "@/components/users/MaskedMobile";
-import { canRevealMobile } from "@/lib/users/mobile-reveal";
+import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { ownerTermsVersion } from "@/lib/platform/support-terms";
 
 export const metadata: Metadata = { title: "Company" };
@@ -199,20 +199,13 @@ export default async function PlatformCompanyPage({
                 masked={maskMobile(owner.user.phone)}
                 userId={owner.user.id}
                 screen="platform"
-                canShow={
-                  Boolean(owner.user.phone) &&
-                  canRevealMobile({
-                    viewer: {
-                      userId: session.user.id,
-                      roleKey: session.membership.roleKey,
-                      isPlatformAdmin: session.user.isPlatformAdmin,
-                    },
-                    targetUserId: owner.user.id,
-                    screen: "platform",
-                    inReportingLine: false,
-                    sameCompany: false,
-                  })
-                }
+                tenantId={tenant.id}
+                canShow={showMobileButton({
+                  session,
+                  targetUserId: owner.user.id,
+                  hasPhone: Boolean(owner.user.phone),
+                  screen: "platform",
+                })}
               />
             ) : (
               "—"

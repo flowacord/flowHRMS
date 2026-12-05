@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { checkAccess } from "@/lib/authz/guard";
 import { canSee } from "@/lib/authz/scope";
-import { canRevealMobile } from "@/lib/users/mobile-reveal";
+import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { getDb } from "@/lib/db";
 import { devFixtureOffline } from "@/lib/auth/fixture";
@@ -82,21 +82,15 @@ export default async function EmployeeProfilePage({
   // answer as a wrong id, so the page reveals nothing (lib/authz/scope.ts).
   const scope = await loadRecordScope(session);
   if (!canSee(scope, session.membership.id, member.id)) notFound();
-  const canShowMobile =
-    Boolean(member.user.phone) &&
-    member.status === "ACTIVE" &&
-    canRevealMobile({
-      viewer: {
-        userId: session.user.id,
-        roleKey: session.membership.roleKey,
-        isPlatformAdmin: session.user.isPlatformAdmin,
-      },
-      targetUserId: member.userId,
-      screen: "employee",
-      // member is already known to be in this company (the page looked it up there).
-      sameCompany: true,
-      inReportingLine: scope === "all" || scope.has(member.id),
-    });
+  const canShowMobile = showMobileButton({
+    session,
+    targetUserId: member.userId,
+    hasPhone: Boolean(member.user.phone),
+    screen: "employee",
+    // Looked up in this company above; the hidden support member is not a person.
+    sameCompany: member.status !== "SUPPORT",
+    inReportingLine: scope === "all" || scope.has(member.id),
+  });
 
   const latestInvite = member.invites[0];
   // Never invited, and the company's invitations wait for its owner to
@@ -265,6 +259,7 @@ export default async function EmployeeProfilePage({
         canManage={canManage}
         statusLock={statusLock}
         canShowMobile={canShowMobile}
+        mobileTenantId={session.tenant.id}
         member={{
           id: member.id,
           userId: member.userId,

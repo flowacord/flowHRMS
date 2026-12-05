@@ -6,7 +6,11 @@ import { revealMobile } from "@/lib/users/mobile-reveal";
 
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({ screen: z.enum(["employee", "account", "platform"]) });
+const bodySchema = z.object({
+  screen: z.enum(["employee", "account", "platform"]),
+  /** Platform screen only: the company whose page the button is on. */
+  tenantId: z.string().uuid().optional(),
+});
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -21,12 +25,27 @@ function json(body: unknown, status = 200) {
  * the phone app (bearer token) both call it. Who may see it is decided on
  * the server from the session (lib/users/mobile-reveal.ts); the client
  * sends only which screen the button was on, for the audit event.
+ *
+ * Company: employee and account calls name it with the x-tenant-id header
+ * (the web page sends the company it is showing, as the phone app does).
+ * The platform screen needs no company membership: a platform admin names
+ * the company in the body, and the audit goes to that company's log.
  */
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ userId: string }> },
 ) {
-  const auth = await resolveApiAuth(req);
+  const { userId } = await params;
+  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
+  if (!isUuid(userId) || !parsed.success) {
+    return json({ ok: false, error: "Bad request." }, 400);
+  }
+
+  const platform = parsed.data.screen === "platform";
+  const auth = await resolveApiAuth(
+    req,
+    platform ? { requireTenant: false, allowPaused: true, allowConsentPending: true } : undefined,
+  );
   if (!auth.ok) return apiAuthError(auth);
 
   const limit = await checkRateLimit(req, {
@@ -41,13 +60,10 @@ export async function POST(
     return res;
   }
 
-  const { userId } = await params;
-  const parsed = bodySchema.safeParse(await req.json().catch(() => null));
-  if (!isUuid(userId) || !parsed.success) {
-    return json({ ok: false, error: "Bad request." }, 400);
-  }
-
-  const result = await revealMobile(auth.session, userId, parsed.data.screen);
+  const result = await revealMobile(auth.session, userId, parsed.data.screen, {
+    tenantId: parsed.data.tenantId,
+    user: auth.user,
+  });
   if (!result.ok) return json({ ok: false, error: result.error }, 403);
   return json({ ok: true, phone: result.phone });
 }

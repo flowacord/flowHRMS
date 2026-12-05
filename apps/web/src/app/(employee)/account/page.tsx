@@ -3,7 +3,7 @@ import Link from "next/link";
 import { maskMobile } from "@flowhrms/validation";
 import { requireSession } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
-import { canRevealMobile } from "@/lib/users/mobile-reveal";
+import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { Alert } from "@/components/ui/Alert";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -25,19 +25,12 @@ export default async function AccountPage() {
   const phone = preview
     ? null
     : (await getDb().user.findUnique({ where: { id: session.user.id }, select: { phone: true } }))?.phone ?? null;
-  const canShowMobile =
-    Boolean(phone) &&
-    canRevealMobile({
-      viewer: {
-        userId: session.user.id,
-        roleKey: session.membership.roleKey,
-        isPlatformAdmin: session.user.isPlatformAdmin,
-      },
-      targetUserId: session.user.id,
-      screen: "account",
-      inReportingLine: false,
-      sameCompany: true,
-    });
+  const canShowMobile = showMobileButton({
+    session,
+    targetUserId: session.user.id,
+    hasPhone: Boolean(phone),
+    screen: "account",
+  });
 
   return (
     <div className="flex flex-col gap-4">
@@ -59,6 +52,7 @@ export default async function AccountPage() {
                 masked={maskMobile(phone)}
                 userId={session.user.id}
                 screen="account"
+                tenantId={session.tenant.id}
                 canShow={canShowMobile}
               />
             </dd>

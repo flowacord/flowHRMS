@@ -55,6 +55,7 @@ export function EmployeeForm({
   canManage,
   statusLock = null,
   canShowMobile = false,
+  mobileTenantId,
 }: {
   member: Member;
   /** Departments, locations and shifts, and which of them may be added here. */
@@ -67,6 +68,8 @@ export function EmployeeForm({
   statusLock?: string | null;
   /** Worked out on the server with canRevealMobile. */
   canShowMobile?: boolean;
+  /** The company shown, sent with the Show request. */
+  mobileTenantId?: string;
 }) {
   const router = useRouter();
   const { show } = useToast();
@@ -155,7 +158,7 @@ export function EmployeeForm({
         <div className="mb-4">
           <p className="mb-1 text-label text-text-primary">Mobile</p>
           <p className="font-mono text-data text-text-secondary">
-            <MaskedMobile masked={form.phone} userId={member.userId} screen="employee" canShow={canShowMobile} />
+            <MaskedMobile masked={form.phone} userId={member.userId} screen="employee" canShow={canShowMobile} tenantId={mobileTenantId} />
           </p>
           <p className="mt-1 text-caption text-text-secondary">
             Sign-in details are managed by the person&apos;s account.
