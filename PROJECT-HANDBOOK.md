@@ -417,7 +417,8 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 05-12-2026 · FlowHRMS · (this) · Handbook only: record the overtime build (branch `attendance/overtime`, not merged), the live migration, the overtime gotchas, and the leaked staging-logins file (Office PC)
+- 05-12-2026 · FlowHRMS · (this) · Add the users' PDF handbook `handbooks/FlowHRMS-Working-Hours-and-Overtime-Handbook.pdf` (working hours, check-in/out, overtime, overtime pay; 11 pages, made-up names) to this branch, at the owner's request (Office PC)
+- 05-12-2026 · FlowHRMS · e1cb7da · Handbook only: record the overtime build (branch `attendance/overtime`, not merged), the live migration, the overtime gotchas, and the leaked staging-logins file (Office PC)
 - 05-12-2026 · FlowHRMS · (no commit, live DB) · Owner's OK: migration `20261205120000_overtime` applied to live from the `attendance/overtime` worktree, and `setup-rls.ts` run (76 of 76 tables). Additive only, and not used by the live code yet (Office PC)
 - 05-12-2026 · FlowHRMS · 8df47fe · Branch `attendance/overtime` (23 local commits from 5de238e, on flowacord/main f3c3d8c): the overtime system (§5). NOT merged, NOT pushed (Office PC)
 - 04-12-2026 · FlowHRMS · 38dd1c9 · Handbook only: iOS release paused on Apple's account migration; Maps key, screenshots, `.easignore`, resume steps (Office PC)
@@ -565,6 +566,6 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
 - Session 05-12-2026 (overtime system):
   - The owner approved the design ("build everything you have suggested… customised provision for overtime per hour rate", and "everything available on the web app should be on the phone app"). It was built with subagent-driven development in worktree `C:\dev\FlowHRMS-overtime` (branch `attendance/overtime`). Scratch files are in its git-ignored `.superpowers/sdd/2026-12-05-overtime/` (ledger with every ruling and deferred minor).
   - That worktree has no `.env` on purpose; tests run offline. The live migration was applied from it by loading the main folder's env inside node (§7).
-  - Still to do: the owner's decision on the 2 open fixes (§5), merge and push with the OK, a browser check with a test company once merged locally, a phone OTA or build, and sharing the users' PDF handbook (made this session, kept outside git at `C:\dev\FlowHRMS\handbooks\`).
+  - Still to do: the owner's decision on the 2 open fixes (§5), merge and push with the OK, a browser check with a test company once merged locally, a phone OTA or build, and sharing the users' PDF handbook (in this branch at `handbooks/FlowHRMS-Working-Hours-and-Overtime-Handbook.pdf`; the repo is public, so the PDF is public too. Its chapter 11 owner box says the phone keeps checking after the automatic check-out until the person leaves; an employee copy without that box is offered, not made).
 
 ### (next computer — add a dated section here)
