@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -34,14 +34,17 @@ import {
   MapPinned,
   Footprints,
   Route,
+  Timer,
 } from 'lucide-react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { buildInfoLines } from '@/lib/build-info';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth-context';
 import { useRouteTracking } from '@/lib/route-context';
 import { useFieldHome } from '@/lib/use-field-home';
+import { overtimeService } from '@/lib/api-service';
+import { currentMonth } from '@/lib/overtime';
 
 interface NavigationHubProps {
   userName?: string;
@@ -86,6 +89,20 @@ export function NavigationHub({
   // Only for people who record field visits (admins included; never owners).
   const { home: fieldHome } = useFieldHome();
   const activePhotoUrl = photoUrl || user?.photoUrl;
+  // Overtime is for everyone with the Attendance module: shown once the
+  // server answers (it refuses when the module is off), like field visits.
+  const [overtimeOn, setOvertimeOn] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      let live = true;
+      void overtimeService.list('mine', currentMonth()).then((res) => {
+        if (live) setOvertimeOn(res.ok);
+      });
+      return () => {
+        live = false;
+      };
+    }, [])
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const isAdmin =
@@ -412,7 +429,20 @@ export function NavigationHub({
       ? [{ title: 'My route', subtitle: 'Your route today, exactly as your manager sees it', icon: Route, route: '/route-day' }]
       : []),
   ];
+  const overtimeItems: MenuItem[] = overtimeOn
+    ? [
+        {
+          title: 'Overtime',
+          subtitle: isAdmin
+            ? 'Approve overtime and see each month’s hours and pay'
+            : 'Your overtime hours and their status',
+          icon: Timer,
+          route: '/overtime',
+        },
+      ]
+    : [];
   const sections = [
+    ...(overtimeItems.length ? [{ title: 'Attendance', items: overtimeItems }] : []),
     ...(routeItems.length ? [{ title: 'Field team', items: routeItems }] : []),
     ...(isAdmin ? adminSections : employeeSections),
   ];

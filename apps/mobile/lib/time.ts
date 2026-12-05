@@ -23,3 +23,9 @@ export function todayKey(): string {
 export function addDays(key: string, days: number): string {
   return new Date(new Date(`${key}T00:00:00.000Z`).getTime() + days * 86_400_000).toISOString().slice(0, 10);
 }
+
+/** A duration in whole minutes as h:mm: 150 -> "2:30", 65 -> "1:05". */
+export function hoursMinutes(totalMinutes: number): string {
+  const safe = Math.max(0, Math.round(totalMinutes));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`;
+}

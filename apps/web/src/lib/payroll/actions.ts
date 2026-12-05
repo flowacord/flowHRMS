@@ -17,6 +17,7 @@ import {
 } from "./lines";
 import { lockPayrollRun } from "./lock";
 import { buildPayrollPreview, type PayrollPreview } from "./service";
+import { settleOvertimeQuietly } from "@/lib/overtime/settle";
 
 /**
  * Payroll server actions (Constitution §6).
@@ -127,6 +128,9 @@ export async function calculatePayrollAction(
   const periodMonth = toPeriodDate(parsed.data.period);
   const label = periodLabel(periodMonth, session.tenant.timezone);
   const policyVersion = await getPolicyVersion(tenantId, "payroll");
+  // Overtime past its cut-off, or never finished, is settled before the
+  // figures are read inside the transaction (lib/overtime/settle.ts).
+  await settleOvertimeQuietly(tenantId, session.tenant.timezone);
 
   let outcome: ActionResult;
   try {
@@ -293,6 +297,9 @@ export async function approvePayrollAction(
   const label = periodLabel(periodMonth, session.tenant.timezone);
   const policyVersion = await getPolicyVersion(tenantId, "payroll");
   const notCalculated = { ok: false as const, error: `Calculate ${label} payroll before approving it.` };
+  // Overtime past its cut-off, or never finished, is settled before the
+  // figures are re-computed inside the transaction (lib/overtime/settle.ts).
+  await settleOvertimeQuietly(tenantId, session.tenant.timezone);
 
   const outcome = await db.$transaction(async (tx): Promise<ActionResult> => {
     const existing = await tx.payrollRun.findUnique({
@@ -316,6 +323,12 @@ export async function approvePayrollAction(
       return {
         ok: false,
         error: `Payroll can't be approved. ${preview.attendanceBlocker} Decide them on the Attendance page first.`,
+      };
+    }
+    if (preview.overtimeBlocker) {
+      return {
+        ok: false,
+        error: `Payroll can't be approved. ${preview.overtimeBlocker} Check them on the Overtime page first.`,
       };
     }
 

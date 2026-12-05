@@ -5,10 +5,22 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import type { AppSession } from "@/lib/auth/types";
 import { consentStandings } from "@/lib/consent/record";
-import { isVisitStale } from "@/lib/attendance/policy";
+import { isAutoCheckedOut, isVisitStale } from "@/lib/attendance/policy";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 import { effectiveRadiusM } from "@/lib/attendance/policy";
+import { notify } from "@/lib/notifications";
+import {
+  classifyPresence,
+  overtimeIsOn,
+  overtimeWindow,
+  pointInside,
+  watchEnded,
+  watchLeftAt,
+  type PresenceArea,
+  type PresencePoint,
+} from "@/lib/overtime/policy";
+import { loadWorkPolicy, presenceAreasFor } from "@/lib/overtime/service";
 import { routeTrackingOn, trackedRole } from "./switch";
 import type { FieldVisitsPolicy } from "@/lib/field-visits/policy";
 import { loadTeam, type TeamMember, type TeamScope } from "@/lib/field-visits/team";
@@ -48,6 +60,13 @@ export interface RouteStanding {
   /** The person agreed (employee notice, `work_route`). */
   consented: boolean;
   day: { recordId: string; checkInAt: Date } | null;
+  /**
+   * After an automatic check-out, with overtime on, the phone keeps
+   * recording until the day's cut-off while the person stays inside the
+   * work area, so overtime can count from the check-out (overtime spec
+   * §6.8). Null when not watching.
+   */
+  watch: { recordId: string; until: Date } | null;
   /** Record now? Null reason means yes. */
   stopReason: StopReason | null;
 }
@@ -73,8 +92,105 @@ async function openPunch(tenantId: string, membershipId: string, at: Date) {
   return punch;
 }
 
+/**
+ * The after-hours window of the person's latest day (overtime spec §6.8):
+ * from the automatic check-out to the day's cut-off, while overtime is on.
+ * Points in it belong to that day even though no punch covers them, so
+ * overtime can count the time inside from the automatic check-out.
+ *
+ * Once overtime has started the window still runs from the automatic
+ * check-out (the request's `fromAt`), but only points before the overtime
+ * punch need it (`acceptUntil`) — the punch covers the rest — so points
+ * queued offline before the start still land.
+ */
+interface AfterHours {
+  recordId: string;
+  /** The automatic check-out. */
+  from: Date;
+  /** The day's cut-off. */
+  until: Date;
+  /** Points before this are accepted onto the day. */
+  acceptUntil: Date;
+  overtimeStarted: boolean;
+  reminderMinutes: number;
+}
+
+async function afterHoursWindow(
+  tenantId: string,
+  membershipId: string,
+  timezone: string,
+  /** The Permitted-area check: overtime — and its watch — is off without it. */
+  geofenceOn: boolean,
+): Promise<AfterHours | null> {
+  const record = await getDb().attendanceRecord.findFirst({
+    where: { tenantId, membershipId, checkInAt: { not: null } },
+    orderBy: { workDate: "desc" },
+    select: {
+      id: true,
+      checkInAt: true,
+      checkOutAt: true,
+      policySnapshot: true,
+      punches: { orderBy: { sequence: "asc" }, select: { checkInAt: true, checkOutAt: true } },
+      overtimeRequest: { select: { fromAt: true, punchInAt: true } },
+    },
+  });
+  if (!record?.checkInAt) return null;
+  const policy = await loadWorkPolicy(tenantId);
+  if (!overtimeIsOn(policy, geofenceOn)) return null;
+  // The cut-off belongs to the working day: it follows the day's first
+  // check-in, as the settle that closes overtime works it out.
+  const checkInAt = record.punches[0]?.checkInAt ?? record.checkInAt;
+  const base = { recordId: record.id, reminderMinutes: policy.overtimeReminderMinutes };
+
+  if (record.overtimeRequest) {
+    const window = overtimeWindow({ autoCheckOutAt: record.overtimeRequest.fromAt, checkInAt, policy, timezone });
+    if (!window) return null;
+    const punchIn = record.overtimeRequest.punchInAt;
+    return {
+      ...base,
+      ...window,
+      acceptUntil: punchIn < window.until ? punchIn : window.until,
+      overtimeStarted: true,
+    };
+  }
+
+  if (!isAutoCheckedOut(record)) return null;
+  const last = record.punches.at(-1);
+  if (last && !last.checkOutAt) return null;
+  const autoCheckOutAt = last?.checkOutAt ?? record.checkOutAt;
+  if (!autoCheckOutAt) return null;
+  const window = overtimeWindow({ autoCheckOutAt, checkInAt, policy, timezone });
+  if (!window) return null;
+  return { ...base, ...window, acceptUntil: window.until, overtimeStarted: false };
+}
+
+/** The latest two points since the automatic check-out, newest first. */
+function latestAfterHours(tenantId: string, window: AfterHours): Promise<PresencePoint[]> {
+  return getDb().routePoint.findMany({
+    where: { tenantId, recordId: window.recordId, at: { gte: window.from } },
+    orderBy: { at: "desc" },
+    take: 2,
+    select: { at: true, lat: true, lng: true, accuracyM: true, isMocked: true },
+  });
+}
+
+interface StandingDetail {
+  standing: RouteStanding;
+  /**
+   * The latest day's after-hours window, watched or not; undefined when it
+   * wasn't looked up (a day is open, or the person isn't recorded).
+   */
+  afterHours: AfterHours | null | undefined;
+  /** The person's work areas, read when the watch was checked. */
+  areas: PresenceArea[];
+}
+
 /** Should this person's phone be recording right now, and if not, why not. */
 export async function routeStanding(session: AppSession, now = new Date()): Promise<RouteStanding> {
+  return (await standingDetail(session, now)).standing;
+}
+
+async function standingDetail(session: AppSession, now: Date): Promise<StandingDetail> {
   const tenantId = session.tenant.id;
   const membershipId = session.membership.id;
   // A day the company closes automatically at the end of the shift closes
@@ -95,16 +211,39 @@ export async function routeStanding(session: AppSession, now = new Date()): Prom
   ]);
   // Everyone but owners, whenever the company has it on (switch.ts).
   const enrolled = companyOn && trackedRole(session.membership.roleKey);
+
+  // Only those already recorded are watched after hours.
+  let afterHours: AfterHours | null | undefined;
+  let areas: PresenceArea[] = [];
+  let watch: RouteStanding["watch"] = null;
+  if (enrolled && consented && !day) {
+    // Recording on means the Permitted-area check is on (routeTrackingOn).
+    afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone, companyOn);
+    if (
+      afterHours &&
+      !afterHours.overtimeStarted &&
+      now.getTime() >= afterHours.from.getTime() &&
+      now.getTime() < afterHours.until.getTime()
+    ) {
+      const [latest, found] = await Promise.all([
+        latestAfterHours(tenantId, afterHours),
+        presenceAreasFor(tenantId, membershipId),
+      ]);
+      areas = found;
+      if (!watchEnded(latest, areas)) watch = { recordId: afterHours.recordId, until: afterHours.until };
+    }
+  }
+
   const stopReason: StopReason | null = !companyOn
     ? "company_off"
     : !enrolled
       ? "not_enrolled"
       : !consented
         ? "no_consent"
-        : !day
+        : !day && !watch
           ? "checked_out"
           : null;
-  return { companyOn, enrolled, consented, day, stopReason };
+  return { standing: { companyOn, enrolled, consented, day, watch, stopReason }, afterHours, areas };
 }
 
 export interface PointInput {
@@ -141,8 +280,9 @@ export interface IngestResult {
 /**
  * Store what the phone sent. Each point goes to the punch whose check-in to
  * check-out contains it — so points queued offline and sent after check-out
- * still land on their own day — and anything outside every punch is
- * dropped. A batch sent twice is stored once.
+ * still land on their own day — or, after an automatic check-out with
+ * overtime on, to the day whose after-hours window contains it; anything
+ * else is dropped. A batch sent twice is stored once.
  */
 export async function ingestRoute(
   session: AppSession,
@@ -152,7 +292,8 @@ export async function ingestRoute(
   const tenantId = session.tenant.id;
   const membershipId = session.membership.id;
   const db = getDb();
-  const standing = await routeStanding(session, now);
+  const detail = await standingDetail(session, now);
+  const { standing, areas } = detail;
   const recording = standing.companyOn && standing.enrolled;
 
   const believable = <T extends { at: Date }>(x: T) => x.at.getTime() <= now.getTime() + CLOCK_AHEAD_MS;
@@ -173,7 +314,7 @@ export async function ingestRoute(
           },
           select: { recordId: true, checkInAt: true, checkOutAt: true },
         });
-  const recordFor = (at: Date): string | null => {
+  const punchFor = (at: Date): string | null => {
     for (const p of punches) {
       const end = p.checkOutAt ?? (isVisitStale(p.checkInAt, now) ? null : now);
       if (end && at.getTime() >= p.checkInAt.getTime() && at.getTime() <= end.getTime() + CLOCK_AHEAD_MS) {
@@ -181,6 +322,73 @@ export async function ingestRoute(
       }
     }
     return null;
+  };
+  // The after-hours window, worked out from the day itself rather than from
+  // whether the watch is still on, so queued points still land. Looked up
+  // here only when a day is open (e.g. overtime running) and something
+  // falls outside every punch.
+  let afterHours = detail.afterHours;
+  if (
+    afterHours === undefined &&
+    recording &&
+    standing.consented &&
+    times.some((t) => punchFor(new Date(t)) === null)
+  ) {
+    afterHours = await afterHoursWindow(tenantId, membershipId, session.tenant.timezone, standing.companyOn);
+  }
+  const dayFor = (at: Date): string | null => {
+    const punched = punchFor(at);
+    if (punched) return punched;
+    if (
+      afterHours &&
+      at.getTime() >= afterHours.from.getTime() &&
+      at.getTime() < afterHours.acceptUntil.getTime()
+    ) {
+      return afterHours.recordId;
+    }
+    return null;
+  };
+
+  // Nothing recorded after the person left is kept (overtime spec §4).
+  // Before overtime starts, the after-hours points, steps and signals
+  // count only up to the moment the watch ended: the first two
+  // consecutive points outside the work area, judged over what is already
+  // stored and this batch together. Once the watch ended before this
+  // batch, none of its after-hours items are kept — so a phone that comes
+  // back online hours later can't hand over the way home.
+  let watchAreas = areas;
+  let keptUntil: Date | null = null;
+  let watchOver = false;
+  const watched = (at: Date, recordId: string | null) =>
+    afterHours != null &&
+    !afterHours.overtimeStarted &&
+    recordId === afterHours.recordId &&
+    at.getTime() >= afterHours.from.getTime();
+  if (afterHours && !afterHours.overtimeStarted && times.some((t) => watched(new Date(t), dayFor(new Date(t))))) {
+    const window = afterHours;
+    const [storedAfter, found] = await Promise.all([
+      db.routePoint.findMany({
+        where: { tenantId, recordId: window.recordId, at: { gte: window.from } },
+        orderBy: { at: "asc" },
+        select: { at: true, lat: true, lng: true, accuracyM: true, isMocked: true },
+      }),
+      areas.length > 0 ? Promise.resolve(areas) : presenceAreasFor(tenantId, membershipId),
+    ]);
+    watchAreas = found;
+    if (watchLeftAt(storedAfter, found)) {
+      watchOver = true;
+    } else {
+      keptUntil = watchLeftAt(
+        [...storedAfter, ...points.filter((p) => watched(p.at, dayFor(p.at)))],
+        found,
+      );
+    }
+  }
+  const recordFor = (at: Date): string | null => {
+    const recordId = dayFor(at);
+    if (!watched(at, recordId)) return recordId;
+    if (watchOver || (keptUntil && at.getTime() > keptUntil.getTime())) return null;
+    return recordId;
   };
 
   const touched = new Set<string>();
@@ -206,11 +414,15 @@ export async function ingestRoute(
   }
 
   let accepted = 0;
+  let afterHoursAccepted = false;
   if (recording && standing.consented && points.length) {
     const rows = points.flatMap((p) => {
       const recordId = recordFor(p.at);
       if (!recordId) return [];
       touched.add(recordId);
+      if (afterHours && recordId === afterHours.recordId && p.at.getTime() >= afterHours.from.getTime()) {
+        afterHoursAccepted = true;
+      }
       return [
         {
           tenantId,
@@ -240,15 +452,64 @@ export async function ingestRoute(
     if (rows.length) await db.routeStep.createMany({ data: rows, skipDuplicates: true });
   }
 
+  let reason = standing.stopReason;
+  // The watch had already ended: nothing of this batch was kept after hours.
+  if (watchOver && standing.watch && !standing.day) reason = "checked_out";
+  if (standing.watch && afterHours && afterHoursAccepted) {
+    const latest = await latestAfterHours(tenantId, afterHours);
+    if (watchEnded(latest, watchAreas)) {
+      // Left the work area: the watch is over.
+      reason = "checked_out";
+    } else if (
+      latest[0] &&
+      pointInside(latest[0], watchAreas) === true &&
+      now.getTime() >= afterHours.from.getTime() + afterHours.reminderMinutes * 60_000
+    ) {
+      await remindOvertimeOnce(session, afterHours.recordId, now);
+    }
+  }
+
   for (const recordId of touched) await refreshRouteDay(tenantId, recordId, now);
   purgeOldPointsLater(tenantId);
 
   return {
     accepted,
     dropped: input.points.length - accepted,
-    tracking: standing.stopReason ? "stop" : "continue",
-    reason: standing.stopReason,
+    tracking: reason ? "stop" : "continue",
+    reason,
   };
+}
+
+/**
+ * "Still at work? Start overtime", once per day: the day's policy snapshot
+ * keeps when it was sent. The flag is written first, and only if the
+ * record hasn't changed since it was read — so another upload's flag, the
+ * overtime start or any other write is never overwritten — and the push
+ * goes only after that write lands. A failure is logged, never thrown:
+ * the upload has already been stored.
+ */
+async function remindOvertimeOnce(session: AppSession, recordId: string, now: Date): Promise<void> {
+  const tenantId = session.tenant.id;
+  try {
+    const db = getDb();
+    const record = await db.attendanceRecord.findFirst({
+      where: { id: recordId, tenantId },
+      select: { policySnapshot: true, updatedAt: true },
+    });
+    if (!record) return;
+    const raw = record.policySnapshot;
+    const snapshot = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    if (snapshot.overtimeReminderAt) return;
+    const { count } = await db.attendanceRecord.updateMany({
+      where: { id: recordId, tenantId, updatedAt: record.updatedAt },
+      data: { policySnapshot: { ...snapshot, overtimeReminderAt: now.toISOString() } },
+    });
+    // Changed meanwhile: the next upload asks again.
+    if (count === 0) return;
+    await notify.overtimeReminder(tenantId, session.user.id);
+  } catch (error) {
+    console.error("[overtime] could not send the overtime reminder", { recordId, error });
+  }
 }
 
 /** Everything one day's analysis needs, from the database. */
@@ -262,7 +523,7 @@ async function dayInputs(tenantId: string, recordId: string) {
       workDate: true,
       checkInAt: true,
       checkOutAt: true,
-      punches: { orderBy: { sequence: "asc" }, select: { checkInAt: true, checkOutAt: true } },
+      punches: { orderBy: { sequence: "asc" }, select: { checkInAt: true, checkOutAt: true, kind: true } },
     },
   });
   if (!record || !record.checkInAt) return null;
@@ -318,6 +579,17 @@ async function dayInputs(tenantId: string, recordId: string) {
     loadAttendancePolicyMeta(tenantId),
   ]);
 
+  // Only what a punch covers (with the same allowance as ingestRoute):
+  // after-hours points from before an overtime punch are left out, so maps
+  // and totals are as they were (overtime spec §6.8).
+  const inPunch = (at: Date) =>
+    record.punches.length === 0 ||
+    record.punches.some(
+      (p) =>
+        at.getTime() >= p.checkInAt.getTime() &&
+        (p.checkOutAt === null || at.getTime() <= p.checkOutAt.getTime() + CLOCK_AHEAD_MS),
+    );
+
   const known: KnownSpot[] = [
     ...branches.map((b) => ({
       name: b.name,
@@ -333,8 +605,9 @@ async function dayInputs(tenantId: string, recordId: string) {
     checkInAt: first,
     checkOutAt: lastOut,
     breaks,
-    points: points.map((p) => ({ ...p, activity: asActivity(p.activity) })),
-    steps,
+    punches: record.punches,
+    points: points.filter((p) => inPunch(p.at)).map((p) => ({ ...p, activity: asActivity(p.activity) })),
+    steps: steps.filter((s) => inPunch(s.at)),
     signals,
     known,
     visits: visits.map((v) => ({ at: v.arrivedAt, lat: v.arriveLat, lng: v.arriveLng, placeName: v.placeName })),
@@ -347,11 +620,60 @@ function asActivity(value: string | null): RouteActivity | null {
   return ACTIVITIES.includes(value as RouteActivity) ? (value as RouteActivity) : null;
 }
 
+/**
+ * Minutes outside the work area during the REGULAR punches, leaving out
+ * field trips (out on company business): overtime spec §6.11. Null when
+ * the person has no area to compare with.
+ */
+async function outsideAreaMinutes(
+  tenantId: string,
+  recordId: string,
+  input: NonNullable<Awaited<ReturnType<typeof dayInputs>>>,
+  now: Date,
+): Promise<number | null> {
+  const [areas, trips] = await Promise.all([
+    presenceAreasFor(tenantId, input.record.membershipId),
+    getDb().fieldTrip.findMany({ where: { tenantId, recordId }, select: { startedAt: true, endedAt: true } }),
+  ]);
+  if (areas.length === 0) return null;
+  const tripSpans = trips.map((t) => ({ from: t.startedAt.getTime(), to: (t.endedAt ?? now).getTime() }));
+  let minutes = 0;
+  for (const punch of input.punches) {
+    if (punch.kind !== "REGULAR") continue;
+    const end = punch.checkOutAt ?? now;
+    for (const piece of without({ from: punch.checkInAt.getTime(), to: end.getTime() }, tripSpans)) {
+      minutes += classifyPresence({
+        points: input.points,
+        areas,
+        from: new Date(piece.from),
+        to: new Date(piece.to),
+      }).outsideMinutes;
+    }
+  }
+  return minutes;
+}
+
+/** `span` with every one of `holes` cut out of it. */
+function without(span: { from: number; to: number }, holes: Array<{ from: number; to: number }>) {
+  let pieces = span.to > span.from ? [span] : [];
+  for (const hole of holes) {
+    pieces = pieces.flatMap((p) => {
+      if (hole.to <= p.from || hole.from >= p.to) return [p];
+      return [
+        ...(hole.from > p.from ? [{ from: p.from, to: hole.from }] : []),
+        ...(hole.to < p.to ? [{ from: hole.to, to: p.to }] : []),
+      ];
+    });
+  }
+  return pieces;
+}
+
 /** Re-analyse a day and store its summary and last position. */
 export async function refreshRouteDay(tenantId: string, recordId: string, now = new Date()): Promise<DayRoute | null> {
   const input = await dayInputs(tenantId, recordId);
   if (!input) return null;
   const route = analyseDay({ ...input, now });
+  const outside = await outsideAreaMinutes(tenantId, recordId, input, now);
   const lastPoint = input.points.at(-1);
   const data = {
     tenantId,
@@ -369,7 +691,7 @@ export async function refreshRouteDay(tenantId: string, recordId: string, now = 
     stoppedSeconds: route.totals.stoppedSeconds,
     gapSeconds: route.totals.gapSeconds,
     flagCount: route.flags.length,
-    summary: toStoredSummary(route) as object,
+    summary: toStoredSummary(route, { outsideAreaMinutes: outside }) as object,
     summarisedAt: now,
   };
   await getDb().routeDay.upsert({ where: { recordId }, create: { recordId, ...data }, update: data });

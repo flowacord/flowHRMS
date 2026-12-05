@@ -5,9 +5,20 @@ import { evaluateAccess } from "@/lib/authz/flags";
 import { visibleIds } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
-import { effectiveRadiusM, isAutoCheckedOut, workDateInTimezone, workLocationLabel } from "@/lib/attendance/policy";
+import {
+  effectiveRadiusM,
+  isAutoCheckedOut,
+  workDateInTimezone,
+  workedMinutes,
+  workLocationLabel,
+  type AttendanceSnapshot,
+} from "@/lib/attendance/policy";
 import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
+import { loadTodayOvertime } from "@/lib/overtime/punch";
+import { earlierOvertimeDay } from "@/lib/overtime/earlier-day";
+import { closedDayStatus, outsideAreaOverLimit } from "@/lib/overtime/screens";
+import { loadWorkPolicy } from "@/lib/overtime/service";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +44,13 @@ interface TeamRosterEntry {
   /** The check-out was the company's auto check-out rule, not a tap. */
   autoCheckOut: boolean;
   lateMinutes: number;
+  /**
+   * Today's minutes outside the work area during the normal shift, only
+   * when over the company's limit (overtime spec §6.11); else null.
+   */
+  outsideAreaMinutes: number | null;
+  /** Their overtime requests still waiting for a decision. */
+  overtimePending: number;
 }
 
 // Times are written on the server, which runs on UTC, so each names the
@@ -138,20 +156,42 @@ export async function GET(req: NextRequest) {
     const shiftStartTimeStr = `${String(shiftStartH % 12 || 12).padStart(2, "0")}:${String(shiftStartM).padStart(2, "0")} ${shiftStartH >= 12 ? "PM" : "AM"}`;
     const shiftEndTimeStr = `${String(shiftEndH % 12 || 12).padStart(2, "0")}:${String(shiftEndM).padStart(2, "0")} ${shiftEndH >= 12 ? "PM" : "AM"}`;
 
+    // The company's work settings, read once: overtime, the recent days and
+    // the roster use them.
+    const workPolicy = await loadWorkPolicy(tenantId);
+
     // Query today's attendance record for caller
-    const record = await db.attendanceRecord.findFirst({
+    const recordInclude = {
+      punches: { orderBy: { sequence: "asc" as const } },
+      branch: true,
+    };
+    const todayRecord = await db.attendanceRecord.findFirst({
       where: {
         tenantId,
         membershipId,
         workDate,
       },
-      include: {
-        punches: {
-          orderBy: { sequence: "asc" },
-        },
-        branch: true,
-      },
+      include: recordInclude,
     });
+    // After midnight, yesterday's day may still own its overtime (its
+    // cut-off is still to come, or its overtime is running): the screen
+    // shows that day, so the button says "Start overtime" / "Check out" as
+    // the check-in tap will treat it (lib/overtime/punch.ts).
+    const earlierDay = await earlierOvertimeDay({
+      tenantId,
+      membershipId,
+      timezone: tz,
+      today: todayRecord,
+      now: new Date(),
+      policy: workPolicy,
+      geofenceOn: locationRequired,
+    });
+    const record = earlierDay
+      ? ((await db.attendanceRecord.findFirst({
+          where: { id: earlierDay.id, tenantId, membershipId },
+          include: recordInclude,
+        })) ?? todayRecord)
+      : todayRecord;
 
     const isCheckedIn = Boolean(record?.checkInAt && !record?.checkOutAt);
     const isCompleted = Boolean(record?.checkInAt && record?.checkOutAt);
@@ -170,15 +210,13 @@ export async function GET(req: NextRequest) {
         ? Math.max(0, Math.round((outTime.getTime() - inTime.getTime()) / 60000))
         : Math.max(0, Math.round((Date.now() - inTime.getTime()) / 60000));
 
-      if (outTime) {
-        totalWorkedMinutes += duration;
-      } else {
-        totalWorkedMinutes += duration;
-      }
+      // Overtime is its own figure (the overtime request), never counted twice.
+      if (p.kind !== "OVERTIME") totalWorkedMinutes += duration;
 
       return {
         id: p.id,
         sequence: p.sequence,
+        kind: p.kind,
         checkInAt: p.checkInAt.toISOString(),
         checkInTime: clock(p.checkInAt),
         checkOutAt: p.checkOutAt?.toISOString() ?? null,
@@ -195,6 +233,36 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    // Today's overtime and working hours (spec 2026-12-05-overtime §6.12),
+    // the same state the web's check-in card shows. The shift recorded
+    // with the check-in where kept, as the automatic check-out reads it.
+    const fallbackShift = {
+      startMinutes: shift?.startMinutes ?? BUILT_IN_SHIFT.startMinutes,
+      endMinutes: shift?.endMinutes ?? BUILT_IN_SHIFT.endMinutes,
+    };
+    const overtime = await loadTodayOvertime({
+      tenantId,
+      roleKey: session.membership.roleKey,
+      geofenceOn: locationRequired,
+      timezone: tz,
+      record: record
+        ? {
+            id: record.id,
+            checkInAt: record.checkInAt,
+            checkOutAt: record.checkOutAt,
+            policySnapshot: record.policySnapshot,
+            punches: record.punches.map((p) => ({
+              checkInAt: p.checkInAt,
+              checkOutAt: p.checkOutAt,
+              kind: p.kind,
+            })),
+          }
+        : null,
+      shift: (record?.policySnapshot as AttendanceSnapshot | null | undefined)?.shift ?? fallbackShift,
+      now: new Date(),
+      policy: workPolicy,
+    });
+
     // Query last 7 days of attendance history for caller
     const recentRecords = await db.attendanceRecord.findMany({
       where: {
@@ -203,7 +271,7 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { workDate: "desc" },
       take: 7,
-      include: { branch: true },
+      include: { branch: true, punches: { orderBy: { sequence: "asc" } } },
     });
 
     const history = recentRecords.map((r) => {
@@ -213,10 +281,17 @@ export async function GET(req: NextRequest) {
         statusStr = r.lateMinutes > 0 ? "LATE" : "PRESENT";
       }
 
+      // Summed from the day's visits, overtime left out (it is its own figure).
       let durationHours = 0;
       if (r.checkInAt && r.checkOutAt) {
-        const ms = new Date(r.checkOutAt).getTime() - new Date(r.checkInAt).getTime();
-        durationHours = Number((ms / 3600000).toFixed(1));
+        const closedVisits = r.punches.filter((p) => p.checkOutAt);
+        const minutes = closedVisits.length
+          ? workedMinutes(
+              closedVisits.map((p) => ({ checkInAt: p.checkInAt, checkOutAt: p.checkOutAt, kind: p.kind })),
+              new Date(0), // unused: every visit here is closed
+            )
+          : (new Date(r.checkOutAt).getTime() - new Date(r.checkInAt).getTime()) / 60_000;
+        durationHours = Number((minutes / 60).toFixed(1));
       }
 
       return {
@@ -230,6 +305,13 @@ export async function GET(req: NextRequest) {
         lateMinutes: r.lateMinutes,
         outcome: r.checkInOutcome,
         totalHours: durationHours,
+        // Full or Short once the day is checked out, when days are counted
+        // by hours (overtime spec §6.10); null otherwise.
+        dayStatus: closedDayStatus({
+          dayCountedBy: workPolicy.dayCountedBy,
+          record: r,
+          fallbackShift,
+        }),
         branchName: (r.branch?.name || "")
           .replace(/\(placeholder\)/gi, "")
           .replace(/placeholder/gi, "")
@@ -270,10 +352,23 @@ export async function GET(req: NextRequest) {
           workDate,
           ...(visible ? { membershipId: { in: visible } } : {}),
         },
+        // The time outside the work area is kept with the day's route.
+        include: { routeDay: { select: { summary: true } } },
       });
 
       const recordByMemberId = new Map(
         todayTeamRecords.map((r) => [r.membershipId, r])
+      );
+
+      // Overtime still waiting for a decision, any day, for the people
+      // listed here (overtime spec §6.12).
+      const pendingOvertime = await db.overtimeRequest.groupBy({
+        by: ["membershipId"],
+        where: { tenantId, status: "PENDING", membershipId: { in: allMembers.map((m) => m.id) } },
+        _count: { _all: true },
+      });
+      const pendingByMemberId = new Map(
+        pendingOvertime.map((p) => [p.membershipId, p._count._all])
       );
 
       teamMetrics = {
@@ -354,6 +449,11 @@ export async function GET(req: NextRequest) {
           checkOutTime: clock(memberRecord?.checkOutAt),
           autoCheckOut: memberRecord ? isAutoCheckedOut(memberRecord) : false,
           lateMinutes: memberRecord?.lateMinutes ?? 0,
+          outsideAreaMinutes: outsideAreaOverLimit(
+            memberRecord?.routeDay?.summary,
+            workPolicy.outsideAlertMinutes,
+          ),
+          overtimePending: pendingByMemberId.get(m.id) ?? 0,
         };
       });
     }
@@ -400,6 +500,8 @@ export async function GET(req: NextRequest) {
           graceMinutes: shift?.graceMinutes ?? 15,
         },
         history,
+        /** Overtime state, working-hours mode, personal end and day status. */
+        overtime,
         isAdmin,
         teamMetrics: isAdmin ? teamMetrics : undefined,
         teamRoster: isAdmin ? teamRoster : undefined,

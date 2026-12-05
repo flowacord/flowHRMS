@@ -16,6 +16,13 @@ interface CheckInHeroCardProps {
   onCheckOut?: () => void;
   onCheckIn?: () => void;
   onLogFieldVisit?: () => void;
+  /**
+   * After the company's automatic check-out a check-in starts overtime:
+   * the button says so (the caller confirms first). lib/overtime.ts.
+   */
+  overtimeCanStart?: boolean;
+  /** "Overtime since 7:00 pm" while overtime runs, in place of the check-in time. */
+  overtimeSinceText?: string | null;
 }
 
 /**
@@ -36,6 +43,8 @@ export function CheckInHeroCard({
   onCheckOut,
   onCheckIn,
   onLogFieldVisit,
+  overtimeCanStart = false,
+  overtimeSinceText = null,
 }: CheckInHeroCardProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
@@ -131,7 +140,9 @@ export function CheckInHeroCard({
               <Check size={16} color="#FFFFFF" strokeWidth={3} />
             </View>
             <View>
-              <Text style={styles.statusTitle}>Checked In at {checkInTime}</Text>
+              <Text style={styles.statusTitle}>
+                {overtimeSinceText ?? `Checked In at ${checkInTime}`}
+              </Text>
               <View style={styles.verifiedRow}>
                 <View style={styles.verifiedDot} />
                 <Text style={styles.verifiedText}>
@@ -159,7 +170,9 @@ export function CheckInHeroCard({
               <Plus size={16} color="#FFFFFF" strokeWidth={3} />
             </View>
             <View>
-              <Text style={styles.statusTitle}>Tap to Punch In</Text>
+              <Text style={styles.statusTitle}>
+                {overtimeCanStart ? 'Start overtime' : 'Tap to Punch In'}
+              </Text>
               <Text style={styles.verifiedText}>
                 Your location is read when you tap
               </Text>
@@ -168,7 +181,7 @@ export function CheckInHeroCard({
 
           <View style={styles.dutyBadge}>
             <Text style={[styles.dutyBadgeText, { color: t.colors.brandPrimary }]}>
-              Check In
+              {overtimeCanStart ? 'Start overtime' : 'Check In'}
             </Text>
           </View>
         </TouchableOpacity>

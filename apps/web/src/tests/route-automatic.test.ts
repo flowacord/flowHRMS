@@ -84,6 +84,19 @@ describe("route tracking follows Module Management", () => {
     expect(await routeTrackingOn(session())).toBe(false);
   });
 
+  it("is on with Field visits off when Overtime is on (overtime spec §6.8)", async () => {
+    state.entitlements.modules = { ATTENDANCE: true };
+    state.stored = { autoCheckOut: true, lastCheckOutMinutes: 22 * 60, overtimeEnabled: true };
+    expect(await routeTrackingOn(session())).toBe(true);
+  });
+
+  it("is off with Overtime on when the location check is off", async () => {
+    state.entitlements.modules = { ATTENDANCE: true };
+    state.entitlements.features["ATTENDANCE.geofence"] = { enabled: false };
+    state.stored = { autoCheckOut: true, lastCheckOutMinutes: 22 * 60, overtimeEnabled: true };
+    expect(await routeTrackingOn(session())).toBe(false);
+  });
+
   it("tracks everyone but owners", () => {
     expect(trackedRole("EMPLOYEE")).toBe(true);
     expect(trackedRole("MANAGER")).toBe(true);

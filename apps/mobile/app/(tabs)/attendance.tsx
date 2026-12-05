@@ -29,6 +29,7 @@ import { attendanceService } from '@/lib/api-service';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition, AccuratePosition } from '@/lib/location';
 import { useRouteTracking } from '@/lib/route-context';
+import { confirmStartOvertime, overtimeCard, type TodayOvertime } from '@/lib/overtime';
 import { APP_TIME_ZONE } from '@/lib/time';
 
 interface PunchItem {
@@ -57,6 +58,8 @@ interface HistoryItem {
   lateMinutes: number;
   outcome: string | null;
   totalHours: number;
+  /** Hours-counted days, once checked out: the regular hours reached the shift or not. */
+  dayStatus?: 'FULL' | 'SHORT' | null;
   branchName: string;
 }
 
@@ -92,6 +95,8 @@ interface TodayData {
     graceMinutes: number;
   };
   history: HistoryItem[];
+  /** Overtime state, working-hours mode, personal end and day status. */
+  overtime?: TodayOvertime;
   isAdmin?: boolean;
   teamMetrics?: {
     total: number;
@@ -179,7 +184,8 @@ export default function AttendanceScreen() {
     fetchGps();
   }, [loadAttendance, fetchGps]);
 
-  // Handle Punch In / Punch Out
+  // Handle Punch In / Punch Out. A check-in after the automatic check-out
+  // may start overtime: the server decides at the tap and says so.
   const handlePunch = async (action: 'check-in' | 'check-out') => {
     if (punching) return;
     setPunching(true);
@@ -210,7 +216,7 @@ export default function AttendanceScreen() {
 
       if (res.success) {
         toast.success(
-          action === 'check-in' ? 'Punched In' : 'Punched Out',
+          res.data?.kind === 'OVERTIME' ? 'Overtime' : action === 'check-in' ? 'Punched In' : 'Punched Out',
           res.message || (action === 'check-in' ? 'Attendance recorded successfully.' : 'Day shift attendance concluded.')
         );
         await loadAttendance();
@@ -257,6 +263,25 @@ export default function AttendanceScreen() {
 
   const isCheckedIn = Boolean(todayData?.isCheckedIn);
   const isCompleted = Boolean(todayData?.isCompleted);
+
+  // Overtime (spec 2026-12-05-overtime §6.12), as on the Home card and the
+  // web's check-in card (lib/overtime.ts). After the company's automatic
+  // check-out a check-in from inside the work area starts overtime; the
+  // server decides at the tap.
+  const overtime = todayData?.overtime;
+  const overtimeState = overtimeCard(todayData);
+
+  const onPunchPress = () => {
+    if (isCheckedIn) {
+      handlePunch('check-out');
+      return;
+    }
+    if (overtimeState.canStart && overtimeState.from) {
+      confirmStartOvertime(overtimeState.from, () => handlePunch('check-in'));
+      return;
+    }
+    handlePunch('check-in');
+  };
 
   const teamRoster = todayData?.teamRoster ?? [];
   const teamMetrics = {
@@ -431,7 +456,14 @@ export default function AttendanceScreen() {
 
               {/* Current Status Badge */}
               <View style={styles.statusRow}>
-                {isCheckedIn ? (
+                {overtimeState.sinceText ? (
+                  <View style={[styles.statusBadge, { backgroundColor: '#DEF7EC' }]}>
+                    <View style={[styles.statusDot, { backgroundColor: '#059669' }]} />
+                    <Text style={[styles.statusBadgeText, { color: '#03543F' }]}>
+                      {overtimeState.sinceText}
+                    </Text>
+                  </View>
+                ) : isCheckedIn ? (
                   <View style={[styles.statusBadge, { backgroundColor: '#DEF7EC' }]}>
                     <View style={[styles.statusDot, { backgroundColor: '#059669' }]} />
                     <Text style={[styles.statusBadgeText, { color: '#03543F' }]}>
@@ -453,7 +485,42 @@ export default function AttendanceScreen() {
                     </Text>
                   </View>
                 )}
+                {overtimeState.dayStatus ? (
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      { backgroundColor: overtimeState.dayStatus === 'FULL' ? '#DEF7EC' : '#FEF3C7' },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusBadgeText,
+                        { color: overtimeState.dayStatus === 'FULL' ? '#03543F' : '#92400E' },
+                      ]}
+                    >
+                      {overtimeState.dayStatus === 'FULL' ? 'Full' : 'Short'}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
+
+              {overtimeState.requestText ? (
+                <Text
+                  style={[
+                    styles.overtimeLine,
+                    {
+                      color:
+                        overtime?.request?.status === 'APPROVED'
+                          ? '#03543F'
+                          : overtime?.request?.status === 'REJECTED'
+                          ? '#9B1C1C'
+                          : t.colors.textSecondary,
+                    },
+                  ]}
+                >
+                  {overtimeState.requestText}
+                </Text>
+              ) : null}
 
               {/* Big, Clear Punch Button */}
               <TouchableOpacity
@@ -464,7 +531,7 @@ export default function AttendanceScreen() {
                     : { backgroundColor: '#10B981' },
                   punching && { opacity: 0.7 },
                 ]}
-                onPress={() => handlePunch(isCheckedIn ? 'check-out' : 'check-in')}
+                onPress={onPunchPress}
                 activeOpacity={0.85}
                 disabled={punching}
               >
@@ -474,6 +541,11 @@ export default function AttendanceScreen() {
                   <>
                     <LogOut size={20} color="#FFFFFF" strokeWidth={2.5} />
                     <Text style={styles.punchButtonText}>PUNCH OUT</Text>
+                  </>
+                ) : overtimeState.canStart ? (
+                  <>
+                    <Clock size={20} color="#FFFFFF" strokeWidth={2.5} />
+                    <Text style={styles.punchButtonText}>Start overtime</Text>
                   </>
                 ) : (
                   <>
@@ -640,28 +712,47 @@ export default function AttendanceScreen() {
                         </Text>
                       </View>
 
-                      <View
-                        style={[
-                          styles.statusPill,
-                          h.status === 'PRESENT'
-                            ? { backgroundColor: '#DEF7EC' }
-                            : h.status === 'LATE'
-                            ? { backgroundColor: '#FEF3C7' }
-                            : { backgroundColor: '#F3F4F6' },
-                        ]}
-                      >
-                        <Text
+                      <View style={styles.historyRight}>
+                        {h.dayStatus ? (
+                          <View
+                            style={[
+                              styles.statusPill,
+                              { backgroundColor: h.dayStatus === 'FULL' ? '#DEF7EC' : '#FEF3C7' },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.statusPillText,
+                                { color: h.dayStatus === 'FULL' ? '#03543F' : '#92400E' },
+                              ]}
+                            >
+                              {h.dayStatus === 'FULL' ? 'Full' : 'Short'}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <View
                           style={[
-                            styles.statusPillText,
+                            styles.statusPill,
                             h.status === 'PRESENT'
-                              ? { color: '#03543F' }
+                              ? { backgroundColor: '#DEF7EC' }
                               : h.status === 'LATE'
-                              ? { color: '#92400E' }
-                              : { color: '#4B5563' },
+                              ? { backgroundColor: '#FEF3C7' }
+                              : { backgroundColor: '#F3F4F6' },
                           ]}
                         >
-                          {h.status === 'LATE' ? 'Late' : h.status === 'PRESENT' ? 'Present' : 'Not Recorded'}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.statusPillText,
+                              h.status === 'PRESENT'
+                                ? { color: '#03543F' }
+                                : h.status === 'LATE'
+                                ? { color: '#92400E' }
+                                : { color: '#4B5563' },
+                            ]}
+                          >
+                            {h.status === 'LATE' ? 'Late' : h.status === 'PRESENT' ? 'Present' : 'Not Recorded'}
+                          </Text>
+                        </View>
                       </View>
                     </View>
                   ))}
@@ -1000,7 +1091,14 @@ const styles = StyleSheet.create({
   },
   statusRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
+    gap: 8,
+  },
+  overtimeLine: {
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   statusBadge: {
     flexDirection: 'row',
@@ -1123,6 +1221,11 @@ const styles = StyleSheet.create({
   },
   historyLeft: {
     gap: 2,
+  },
+  historyRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   historyDay: {
     fontSize: 13,

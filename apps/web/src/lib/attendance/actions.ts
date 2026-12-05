@@ -27,6 +27,7 @@ import type { AppSession } from "@/lib/auth/types";
 import {
   checkInIntent,
   computeCheckInState,
+  autoClosedByCutoff,
   isAutoCheckedOut,
   isVisitStale,
   workDateInTimezone,
@@ -42,6 +43,9 @@ import { loadAttendanceContext } from "./service";
 import { settleAutoCheckOuts } from "./auto-checkout";
 import { awardForCheckIn, awardForCheckOut } from "@/lib/performance/award";
 import { endFieldWorkAtCheckOut } from "@/lib/field-visits/service";
+import { dayEndsAt, overtimeStartedText } from "@/lib/overtime/policy";
+import { startOvertime } from "@/lib/overtime/service";
+import { endOvertimeAtCheckOut, overtimeAtCheckIn } from "@/lib/overtime/punch";
 
 /**
  * May this person open a second visit today?
@@ -176,15 +180,6 @@ export async function checkInAction(
     effectiveAt, // lateness is judged against when it happened
   );
 
-  // A consequence that requires a reason must have one — server-side.
-  const reason = parsed.data.reason?.trim();
-  if (state.consequence?.requiresReason && !reason) {
-    return {
-      ok: false,
-      error: "Add a reason so your manager can approve this check-in.",
-    };
-  }
-
   const workDate = workDateInTimezone(effectiveAt, session.tenant.timezone);
   const existing = await db.attendanceRecord.findUnique({
     where: {
@@ -195,6 +190,45 @@ export async function checkInAction(
       },
     },
   });
+
+  // Overtime comes first (spec 2026-12-05-overtime §6.4): a day the
+  // company's automatic check-out closed may be re-opened as overtime from
+  // inside the work area, whether or not a second visit is allowed — today,
+  // or yesterday while its cut-off is still to come after midnight. The
+  // phone's punch API takes the same decision (lib/overtime/punch.ts).
+  // "none" leaves everything below exactly as it was.
+  const overtime = await overtimeAtCheckIn(session, {
+    record: existing,
+    outcome: state.location.outcome,
+    now: effectiveAt,
+  });
+  if (overtime.intent.kind === "refuse") {
+    return { ok: false, error: overtime.intent.error };
+  }
+  if (overtime.intent.kind === "start" && overtime.recordId) {
+    await startOvertime(session, {
+      recordId: overtime.recordId,
+      at: effectiveAt,
+      clientAt: captured.at,
+      offline: isOffline,
+      coords: parsed.data.coords ?? null,
+      distanceM: state.location.distanceM,
+      branchId: state.location.branch?.id ?? context.homeBranch?.id ?? null,
+      from: overtime.intent.from,
+    });
+    revalidatePath("/home");
+    revalidatePath("/attendance");
+    return { ok: true, ...overtimeStartedText(effectiveAt, session.tenant.timezone) };
+  }
+
+  // A consequence that requires a reason must have one — server-side.
+  const reason = parsed.data.reason?.trim();
+  if (state.consequence?.requiresReason && !reason) {
+    return {
+      ok: false,
+      error: "Add a reason so your manager can approve this check-in.",
+    };
+  }
 
   const multiplePunchAllowed = await multiplePunchIsOn(session);
   const intent = checkInIntent({
@@ -507,6 +541,22 @@ export async function checkInAction(
     };
   }
   if (state.lateBy > 0) {
+    // Days counted by hours: coming in late moves the end of the day
+    // (spec §6.10), so say when it now is.
+    if (overtime.policy.dayCountedBy === "HOURS") {
+      // Capped by the company's last check-out time (dayEndsAt).
+      const dayEnds = dayEndsAt({
+        checkInAt: effectiveAt,
+        shift: context.shift,
+        timezone: session.tenant.timezone,
+        policy: overtime.policy,
+      });
+      return {
+        ok: true,
+        message: `Checked in at ${time}`,
+        detail: `Late by ${state.lateBy} min · your day ends at ${formatClockTime(dayEnds, session.tenant.timezone)}.`,
+      };
+    }
     return {
       ok: true,
       message: `Checked in at ${time}`,
@@ -603,7 +653,9 @@ export async function checkOutAction(
         ok: true,
         message: `Checked out at ${formatClockTime(today.checkOutAt, session.tenant.timezone)}`,
         detail: isAutoCheckedOut(today)
-          ? "Your company checks people out automatically at the end of the shift."
+          ? autoClosedByCutoff(today)
+            ? "Your company checks people out automatically at the company's last check-out time."
+            : "Your company checks people out automatically at the end of the shift."
           : "This is already recorded for today.",
       };
     }
@@ -658,6 +710,18 @@ export async function checkOutAction(
       : []),
   ]);
 
+  // Checking out of overtime finishes it (spec §6.5): its minutes inside
+  // the work area are worked out now. Never fails the check-out.
+  const overtimeEnded =
+    openPunch.kind === "OVERTIME"
+      ? await endOvertimeAtCheckOut(
+          session.tenant.id,
+          openPunch.id,
+          effectiveAt,
+          session.tenant.timezone,
+        )
+      : null;
+
   await recordAuditEvent(session, {
     action: "attendance.checkout",
     entityType: "attendance_record",
@@ -689,6 +753,7 @@ export async function checkOutAction(
   revalidatePath("/home");
   revalidatePath("/attendance");
 
+  if (overtimeEnded) return { ok: true, ...overtimeEnded };
   return {
     ok: true,
     message: `Checked out at ${formatClockTime(now, session.tenant.timezone)}`,

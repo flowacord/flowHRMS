@@ -9,6 +9,7 @@ import { dateKey, offDayOn, personWeeklyOff } from "@/lib/attendance/calendar";
 import {
   formatClockTime as zonedClockTime,
   formatLongDate,
+  autoClosedByCutoff,
   isAutoCheckedOut,
   judgeCheckInLocation,
   isVisitStale,
@@ -17,9 +18,13 @@ import {
   minutesInTimezone,
   NO_WORK_LOCATION,
   workDateInTimezone,
+  workedMinutes,
 } from "@/lib/attendance/policy";
 import { loadWorkCalendar } from "@/lib/attendance/work-calendar";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
+import { dayEndsAt, overtimeStartedText } from "@/lib/overtime/policy";
+import { startOvertime } from "@/lib/overtime/service";
+import { endOvertimeAtCheckOut, overtimeAtCheckIn } from "@/lib/overtime/punch";
 
 export const dynamic = "force-dynamic";
 
@@ -322,8 +327,15 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // If checking out and no record today, check if punch-out belongs to an overnight shift started yesterday
-    if (!record && action === "check-out" && previousUnclosed) {
+    // If checking out and no open record today, check if punch-out belongs to
+    // an overnight shift started yesterday — or to overtime started after
+    // midnight on yesterday's day (spec 2026-12-05-overtime §6.4), whose
+    // OVERTIME punch is open on that earlier record.
+    if (
+      action === "check-out" &&
+      previousUnclosed &&
+      (!record || (record.checkInAt && record.checkOutAt && previousStillRunning))
+    ) {
       // Too long ago to be one stretch of work — refused, as on the web
       // (lib/attendance/actions.ts → checkOutAction).
       if (!previousStillRunning) {
@@ -343,7 +355,7 @@ export async function POST(req: NextRequest) {
     const autoClosedNote = autoClosed
       .map(
         (v) =>
-          ` Your check-in on ${formatLongDate(v.checkInAt, session.tenant.timezone)} was checked out automatically at ${zonedClockTime(v.checkOutAt, session.tenant.timezone)}, the end of your shift.`,
+          ` Your check-in on ${formatLongDate(v.checkInAt, session.tenant.timezone)} was checked out automatically at ${zonedClockTime(v.checkOutAt, session.tenant.timezone)}, ${v.byCutoff ? "the company's last check-out time" : "the end of your shift"}.`,
       )
       .join("");
 
@@ -357,7 +369,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ok: true,
         message: isAutoCheckedOut(record)
-          ? `Checked out automatically at ${zonedClockTime(record.checkOutAt, session.tenant.timezone)}, the end of your shift.`
+          ? `Checked out automatically at ${zonedClockTime(record.checkOutAt, session.tenant.timezone)}, ${autoClosedByCutoff(record) ? "the company's last check-out time" : "the end of your shift"}.`
           : `Already checked out at ${formatClockTime(record.checkOutAt)}. Shift concluded.`,
         punch: {
           action: "check-out",
@@ -371,6 +383,75 @@ export async function POST(req: NextRequest) {
     }
 
     if (isCheckIn) {
+      // Overtime comes first (spec 2026-12-05-overtime §6.4), with the web's
+      // own decision (lib/overtime/punch.ts): a day the automatic check-out
+      // closed re-opens as overtime from inside the work area, whether or
+      // not a second visit is allowed — today's, or yesterday's while its
+      // cut-off is still to come after midnight. "none" leaves everything
+      // below as it was.
+      const overtime = await overtimeAtCheckIn(session, {
+        record,
+        outcome: locationOutcome,
+        now,
+      });
+      if (overtime.intent.kind === "refuse") {
+        return NextResponse.json({ ok: false, error: overtime.intent.error }, { status: 409 });
+      }
+      if (overtime.intent.kind === "start" && overtime.recordId) {
+        await startOvertime(session, {
+          recordId: overtime.recordId,
+          at: now,
+          clientAt: typeof timestamp === "number" && timestamp > 0 ? new Date(timestamp) : null,
+          // The phone sends its location fix time on every punch; that is
+          // not an offline capture (regular phone punches aren't marked so).
+          offline: false,
+          coords:
+            typeof latitude === "number" && typeof longitude === "number"
+              ? { lat: latitude, lng: longitude, accuracyM: typeof accuracy === "number" ? accuracy : null }
+              : null,
+          distanceM,
+          branchId: branch?.id ?? null,
+          from: overtime.intent.from,
+        });
+        const started = overtimeStartedText(now, timeZone);
+        return NextResponse.json({
+          ok: true,
+          message: `${started.message}. ${started.detail}`,
+          punch: {
+            action: "check-in",
+            kind: "OVERTIME",
+            timestamp: now.toISOString(),
+            formattedTime: timeFormatted,
+            latitude,
+            longitude,
+            distanceM,
+            accuracyM: accuracy,
+            outcome: locationOutcome,
+            classification,
+            branch: branchLabel,
+            geofenceMatched: true,
+          },
+        });
+      }
+
+      // Days counted by hours: a late arrival is told when the day now
+      // ends (spec §6.10), as on the web. Said on the day's first check-in.
+      const lateNote =
+        !record && lateMinutes > 0 && overtime.policy.dayCountedBy === "HOURS"
+          ? ` Late by ${lateMinutes} min · your day ends at ${formatClockTime(
+              // Capped by the company's last check-out time, as on the web.
+              dayEndsAt({
+                checkInAt: now,
+                shift: {
+                  startMinutes: shift?.startMinutes ?? 540,
+                  endMinutes: shift?.endMinutes ?? 1080,
+                },
+                timezone: timeZone,
+                policy: overtime.policy,
+              }),
+            )}.`
+          : "";
+
       if (record && record.checkInAt && !record.checkOutAt) {
         return NextResponse.json({
           ok: true,
@@ -533,7 +614,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         ok: true,
-        message: `Checked In at ${timeFormatted}.${matchMsg ? ` ${matchMsg}` : ""}${autoClosedNote}`,
+        message: `Checked In at ${timeFormatted}.${matchMsg ? ` ${matchMsg}` : ""}${lateNote}${autoClosedNote}`,
         punch: {
           action: "check-in",
           timestamp: now.toISOString(),
@@ -590,6 +671,13 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      // Checking out of overtime finishes it (spec §6.5), as on the web.
+      // Never fails the check-out.
+      const overtimeEnded =
+        openPunch?.kind === "OVERTIME"
+          ? await endOvertimeAtCheckOut(tenantId, openPunch.id, now, timeZone)
+          : null;
+
       await recordAuditEvent(session, {
         action: "attendance.checkout",
         entityType: "attendance_record",
@@ -601,12 +689,19 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const workedMs = now.getTime() - new Date(record.checkInAt).getTime();
-      const workedHours = (workedMs / 3600000).toFixed(1);
+      // Summed from the day's visits after this close: the gap between
+      // visits and any overtime are not part of the shift duration.
+      const dayPunches = await db.attendancePunch.findMany({
+        where: { tenantId, recordId: record.id },
+        select: { checkInAt: true, checkOutAt: true, kind: true },
+      });
+      const workedHours = (workedMinutes(dayPunches, now) / 60).toFixed(1);
 
       return NextResponse.json({
         ok: true,
-        message: `Checked Out successfully at ${timeFormatted}. Shift duration: ${workedHours} hrs.`,
+        message: overtimeEnded
+          ? `${overtimeEnded.message}. ${overtimeEnded.detail}`
+          : `Checked Out successfully at ${timeFormatted}. Shift duration: ${workedHours} hrs.`,
         punch: {
           action: "check-out",
           timestamp: now.toISOString(),

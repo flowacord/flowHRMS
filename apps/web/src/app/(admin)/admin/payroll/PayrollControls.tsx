@@ -36,6 +36,7 @@ export function PayrollControls({
   excluded,
   blocked,
   attendanceBlocker,
+  overtimeBlocker = null,
 }: {
   period: string;
   periodLabel: string;
@@ -48,6 +49,8 @@ export function PayrollControls({
   blocked: Array<{ name: string; reason: string }>;
   /** Undecided attendance — blocks Calculate and Approve (server enforces). */
   attendanceBlocker: string | null;
+  /** Overtime waiting for a decision or still running — blocks Approve (server enforces). */
+  overtimeBlocker?: string | null;
 }) {
   const router = useRouter();
   const { show } = useToast();
@@ -59,6 +62,7 @@ export function PayrollControls({
   const ready = reason.trim().length > 0 && acknowledged;
   const hasBlockers = blocked.length > 0;
   const waitingOnAttendance = attendanceBlocker !== null;
+  const waitingOnOvertime = overtimeBlocker !== null;
 
   function calculate() {
     startTransition(async () => {
@@ -149,7 +153,7 @@ export function PayrollControls({
             {status === "DRAFT" && (
               <Button
                 loading={pending}
-                disabled={!canApprove || hasBlockers || waitingOnAttendance}
+                disabled={!canApprove || hasBlockers || waitingOnAttendance || waitingOnOvertime}
                 disabledReason={
                   !canApprove
                     ? "You don't have permission to approve payroll."
@@ -157,7 +161,9 @@ export function PayrollControls({
                       ? "Fix the blocked employees before approving."
                       : waitingOnAttendance
                         ? "Decide the waiting attendance records first."
-                        : undefined
+                        : waitingOnOvertime
+                          ? "Decide the waiting overtime first."
+                          : undefined
                 }
                 onClick={() => setConfirming(true)}
               >
@@ -193,6 +199,13 @@ export function PayrollControls({
         >
           {attendanceBlocker} Decide them on the Attendance page first —
           payroll counts only decided records.
+        </Alert>
+      )}
+
+      {overtimeBlocker && status !== "APPROVED" && (
+        <Alert variant="error" title="Payroll can't be approved yet.">
+          {overtimeBlocker} Check them on the Overtime page first —
+          payroll pays only approved, finished overtime.
         </Alert>
       )}
 

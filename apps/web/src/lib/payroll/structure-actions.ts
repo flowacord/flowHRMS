@@ -18,6 +18,7 @@ import {
   type PayMode,
   type PaySetupPolicy,
 } from "./simple";
+import { OVERTIME_EARNING_KEY } from "./engine";
 
 /**
  * Pay items and per-employee salaries.
@@ -181,7 +182,8 @@ const componentSchema = z.object({
     .trim()
     .min(1)
     .max(40)
-    .regex(/^[a-z0-9_]+$/, "Use lowercase letters, numbers and underscores."),
+    .regex(/^[a-z0-9_]+$/, "Use lowercase letters, numbers and underscores.")
+    .refine((key) => key !== OVERTIME_EARNING_KEY, "That key is kept for approved overtime. Pick another."),
   name: z.string().trim().min(1, "Name the pay item.").max(120),
   kind: z.enum(["EARNING", "DEDUCTION"]),
   calculation: z.enum(["FIXED", "PERCENT_OF_BASE", "PER_DAY"]),

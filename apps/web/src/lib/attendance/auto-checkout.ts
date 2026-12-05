@@ -3,9 +3,13 @@ import "server-only";
 import { getDb } from "@/lib/db";
 import { recordSystemAuditEvent } from "@/lib/audit";
 import { getPolicy, getPolicyVersion } from "@/lib/policies";
+import { cutoffAfter, readWorkPolicy } from "@/lib/overtime/policy";
+import { finishOvertime } from "@/lib/overtime/service";
 import { BUILT_IN_SHIFT } from "./shifts";
 import {
   autoCheckOutTime,
+  isVisitStale,
+  MAX_OPEN_VISIT_HOURS,
   type AttendanceSnapshot,
   type AutoCheckOutPolicy,
 } from "./policy";
@@ -21,6 +25,8 @@ export interface AutoClosedVisit {
   membershipId: string;
   checkInAt: Date;
   checkOutAt: Date;
+  /** The company's last check-out time ended it, not the shift end. */
+  byCutoff: boolean;
 }
 
 /**
@@ -34,6 +40,12 @@ export interface AutoClosedVisit {
  * check-out was automatic, and the audit log says the system did it.
  *
  * `membershipId` settles one person; without it, the whole company.
+ *
+ * Overtime visits are closed even with Auto check-out off (an admin may
+ * have switched it off while one was open): at the day's cut-off, or —
+ * with no cut-off — once the visit is older than a working stretch can be
+ * (MAX_OPEN_VISIT_HOURS). And an overtime request whose visit is closed
+ * but which was never finished (a failure at the time) is finished here.
  */
 export async function settleAutoCheckOuts(input: {
   tenantId: string;
@@ -43,9 +55,22 @@ export async function settleAutoCheckOuts(input: {
 }): Promise<AutoClosedVisit[]> {
   const { tenantId, timezone, now, membershipId } = input;
   const policy = await getPolicy<AutoCheckOutPolicy>(tenantId, "attendance");
-  if (!policy?.autoCheckOut) return [];
+  const closed = await settleOpenVisits({ tenantId, timezone, now, membershipId, policy });
+  await finishUnfinishedOvertime(tenantId, membershipId);
+  return closed;
+}
 
-  const since = policy.autoCheckOutSince ? new Date(policy.autoCheckOutSince) : null;
+async function settleOpenVisits(input: {
+  tenantId: string;
+  timezone: string;
+  now: Date;
+  membershipId?: string;
+  policy: AutoCheckOutPolicy | null;
+}): Promise<AutoClosedVisit[]> {
+  const { tenantId, timezone, now, membershipId, policy } = input;
+  const autoOn = Boolean(policy?.autoCheckOut);
+
+  const since = policy?.autoCheckOutSince ? new Date(policy.autoCheckOutSince) : null;
   const lookback = new Date(now.getTime() - LOOKBACK_MS);
   const from = since && !Number.isNaN(since.getTime()) && since > lookback ? since : lookback;
 
@@ -54,7 +79,11 @@ export async function settleAutoCheckOuts(input: {
     where: {
       tenantId,
       checkOutAt: null,
-      checkInAt: { gte: from, lt: now },
+      // Regular visits only while Auto check-out is on, from when it was
+      // switched on; overtime visits always, whenever they began.
+      ...(autoOn
+        ? { OR: [{ checkInAt: { gte: from, lt: now } }, { kind: "OVERTIME", checkInAt: { gte: lookback, lt: now } }] }
+        : { kind: "OVERTIME", checkInAt: { gte: lookback, lt: now } }),
       record: { tenantId, ...(membershipId ? { membershipId } : {}) },
     },
     orderBy: { checkInAt: "desc" },
@@ -64,10 +93,12 @@ export async function settleAutoCheckOuts(input: {
         select: {
           id: true,
           membershipId: true,
+          checkInAt: true,
           policySnapshot: true,
           membership: { select: { shift: true } },
         },
       },
+      overtimeRequest: { select: { id: true } },
     },
   });
   if (open.length === 0) return [];
@@ -76,7 +107,9 @@ export async function settleAutoCheckOuts(input: {
     db.shift.findFirst({ where: { tenantId, isDefault: true } }),
     getPolicyVersion(tenantId, "attendance"),
   ]);
-  const afterMinutes = policy.autoCheckOutAfterMinutes ?? 0;
+  const afterMinutes = policy?.autoCheckOutAfterMinutes ?? 0;
+  // Through readWorkPolicy so an out-of-range stored value is clamped.
+  const work = readWorkPolicy(policy ?? {});
 
   const closed: AutoClosedVisit[] = [];
   for (const punch of open) {
@@ -86,13 +119,90 @@ export async function settleAutoCheckOuts(input: {
     // the person works now.
     const shift =
       snapshot?.shift ?? punch.record.membership.shift ?? defaultShift ?? BUILT_IN_SHIFT;
+    // The day's first check-in: the cut-off and an hours-counted end belong
+    // to the working day, not to this visit's own check-in.
+    const dayFirstCheckInAt = punch.record.checkInAt ?? punch.checkInAt;
+
+    // The day's cut-off: the first last check-out time after its first check-in.
+    const cutoff = cutoffAfter({
+      after: dayFirstCheckInAt,
+      checkInAt: dayFirstCheckInAt,
+      lastCheckOutMinutes: work.lastCheckOutMinutes,
+      timezone,
+    });
+
+    if (punch.kind === "OVERTIME") {
+      // Overtime never ends at the shift end; the day's cut-off ends it for
+      // the person. Without a usable cut-off (cleared, or none after the
+      // visit began) it ends once older than a working stretch can be, so
+      // it can never stay open — and block payroll — for good.
+      const end =
+        cutoff && cutoff > punch.checkInAt
+          ? cutoff
+          : isVisitStale(punch.checkInAt, now)
+            ? new Date(punch.checkInAt.getTime() + MAX_OPEN_VISIT_HOURS * 3_600_000)
+            : null;
+      if (!end || end > now) continue;
+      const shut = await db.$transaction(async (tx) => {
+        const { count } = await tx.attendancePunch.updateMany({
+          where: { id: punch.id, checkOutAt: null },
+          data: { checkOutAt: end },
+        });
+        if (count === 0) return false;
+        // The record's check-out moves; its auto check-out mark does not.
+        await tx.attendanceRecord.update({
+          where: { id: punch.record.id },
+          data: { checkOutAt: end },
+        });
+        return true;
+      });
+      if (!shut) continue;
+      await recordSystemAuditEvent(tenantId, {
+        action: "attendance.auto_checkout",
+        entityType: "attendance_record",
+        entityId: punch.record.id,
+        metadata: {
+          membershipId: punch.record.membershipId,
+          punch: punch.sequence,
+          kind: "OVERTIME",
+          checkInAt: punch.checkInAt.toISOString(),
+          checkOutAt: end.toISOString(),
+        },
+      });
+      if (punch.overtimeRequest) {
+        // A failure finishing the overtime must not stop other visits
+        // settling; finishUnfinishedOvertime retries it on the next settle.
+        try {
+          await finishOvertime(tenantId, punch.overtimeRequest.id, end, "CUTOFF");
+        } catch (error) {
+          console.error("[overtime] could not finish the overtime request", {
+            requestId: punch.overtimeRequest.id,
+            error,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Regular visits close by the auto check-out rule only while it is on.
+    if (!autoOn) continue;
     const at = autoCheckOutTime({
       checkInAt: punch.checkInAt,
       shiftEndMinutes: shift.endMinutes,
+      shiftStartMinutes: shift.startMinutes,
+      dayFirstCheckInAt,
       timezone,
-      policy,
+      policy: {
+        autoCheckOut: work.autoCheckOut,
+        autoCheckOutAfterMinutes: work.autoCheckOutAfterMinutes,
+        autoCheckOutSince: work.autoCheckOutSince,
+        dayCountedBy: work.dayCountedBy,
+        lastCheckOutMinutes: work.lastCheckOutMinutes,
+      },
     });
     if (!at || at > now) continue;
+    // The cut-off capped the shift's end: say so on the screens.
+    const byCutoff = cutoff != null && at.getTime() === cutoff.getTime();
 
     const done = await db.$transaction(async (tx) => {
       // Only if still open: a real check-out that landed meanwhile stands.
@@ -103,7 +213,12 @@ export async function settleAutoCheckOuts(input: {
       if (count === 0) return false;
       const marked: AttendanceSnapshot = {
         ...(snapshot ?? {}),
-        autoCheckOut: { at: at.toISOString(), afterMinutes, policyVersion },
+        autoCheckOut: {
+          at: at.toISOString(),
+          afterMinutes,
+          policyVersion,
+          ...(byCutoff ? { byCutoff: true } : {}),
+        },
       };
       await tx.attendanceRecord.update({
         where: { id: punch.record.id },
@@ -131,7 +246,45 @@ export async function settleAutoCheckOuts(input: {
       membershipId: punch.record.membershipId,
       checkInAt: punch.checkInAt,
       checkOutAt: at,
+      byCutoff,
     });
   }
   return closed;
+}
+
+/**
+ * Self-heal: an overtime request whose visit is closed but which was never
+ * finished — finishOvertime failed at check-out or at the cut-off — is
+ * finished now, at the visit's check-out (finishOvertime does nothing to
+ * one already finished). Errors are logged, never thrown.
+ */
+async function finishUnfinishedOvertime(tenantId: string, membershipId?: string): Promise<void> {
+  try {
+    const stuck = await getDb().overtimeRequest.findMany({
+      where: {
+        tenantId,
+        toAt: null,
+        ...(membershipId ? { membershipId } : {}),
+        punch: { checkOutAt: { not: null } },
+      },
+      select: { id: true, punch: { select: { checkOutAt: true, checkOutOutcome: true } } },
+      take: BATCH,
+    });
+    for (const request of stuck) {
+      if (!request.punch.checkOutAt) continue;
+      try {
+        // A person's own check-out records where they were; the cut-off doesn't.
+        await finishOvertime(
+          tenantId,
+          request.id,
+          request.punch.checkOutAt,
+          request.punch.checkOutOutcome != null ? "PERSON" : "CUTOFF",
+        );
+      } catch (error) {
+        console.error("[overtime] could not finish the overtime request", { requestId: request.id, error });
+      }
+    }
+  } catch (error) {
+    console.error("[overtime] could not look for unfinished overtime", { error });
+  }
 }

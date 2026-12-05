@@ -54,6 +54,7 @@ const TENANT_TABLES = [
   "shifts",
   "attendance_records",
   "attendance_punches",
+  "overtime_requests",
   "performance_events",
   "employee_badges",
   "performance_boosts",

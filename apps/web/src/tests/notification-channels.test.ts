@@ -132,6 +132,10 @@ describe("the events the matrix lists", () => {
       "task_assigned",
       "proof_submitted",
       "proof_decision",
+      // Sent by the overtime service (added in a later task).
+      "overtime_requested",
+      "overtime_decided",
+      "overtime_reminder",
     ]);
   });
 });

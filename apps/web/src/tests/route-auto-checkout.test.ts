@@ -43,6 +43,8 @@ vi.mock("@/lib/db", () => ({
   getDb: () => ({
     // Not read for enrolment any more: everyone but owners (switch.ts).
     tenantMembership: { findUnique: vi.fn(async () => ({ routeTracking: false })) },
+    // The after-hours watch looks for the latest day; none here (route-watch.test.ts).
+    attendanceRecord: { findFirst: vi.fn(async () => null) },
     attendancePunch: {
       findFirst: vi.fn(async () =>
         state.open ? { recordId: "rec-1", checkInAt: new Date("2026-11-05T03:30:00Z") } : null,

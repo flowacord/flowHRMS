@@ -32,6 +32,9 @@ export const ACTION_KINDS = [
   // (FIELD-VISITS-MODULE.md §4). The trip never waits for the answer; a
   // declined trip is left out of travel claims.
   "FIELD_TRIP",
+  // Work after the automatic check-out asks the reviewers to approve the
+  // minutes. Recipients are named explicitly when the tile is raised.
+  "OVERTIME_REQUEST",
 ] as const;
 
 export type ActionKind = (typeof ACTION_KINDS)[number];
@@ -77,6 +80,12 @@ export const APPROVE_INLINE: Record<
   // Approving a trip needs nothing more than the tap; declining asks for
   // a reason, like every rejection, so it opens the trip.
   FIELD_TRIP: { allowed: true },
+  // Approving overtime means deciding the minutes that count, so the
+  // reviewer opens the Overtime page.
+  OVERTIME_REQUEST: {
+    allowed: false,
+    because: "Approving means deciding the minutes that count.",
+  },
 };
 
 /** What the button that leaves the tile should say. */
@@ -96,6 +105,8 @@ export function openLabel(kind: ActionKind): string {
       return "Review claim";
     case "FIELD_TRIP":
       return "Review trip";
+    case "OVERTIME_REQUEST":
+      return "Review overtime";
   }
 }
 
@@ -116,4 +127,5 @@ export const MODULE_FOR_KIND: Record<ActionKind, ModuleKey> = {
   REWARD_REDEMPTION: "PERFORMANCE",
   EXPENSE_CLAIM: "EXPENSES",
   FIELD_TRIP: "FIELD_VISITS",
+  OVERTIME_REQUEST: "ATTENDANCE",
 };

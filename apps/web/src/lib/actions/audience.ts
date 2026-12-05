@@ -129,6 +129,8 @@ export const DECIDING_PERMISSION: Record<ActionKind, PermissionKey> = {
   // The reporting manager decides by being the reporting manager
   // (FIELD-VISITS-MODULE.md §4); this is who else may, when there is none.
   FIELD_TRIP: "fieldvisits.view",
+  // Reviewers of attendance also review overtime.
+  OVERTIME_REQUEST: "attendance.review",
 };
 
 /**

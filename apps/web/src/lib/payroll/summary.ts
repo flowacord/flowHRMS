@@ -69,6 +69,8 @@ export function undecidedAttendanceBlocker(
  *   off day never becomes an absence when they did not.
  * - A REJECTED record is not a present (or late) day — see
  *   `attendanceTreatment`.
+ * - When days are counted by hours, a late day that still reached a full
+ *   day (`dayStatus` FULL) is not a late day (overtime spec §6.10).
  * - Leave counts working days only: unpaid leave Saturday–Monday with Sunday
  *   off is two unpaid days (owner's decision, 27 Sept 2026).
  * - Otherwise leave counts as it always has: a half day of unpaid leave on a
@@ -86,6 +88,8 @@ export function summariseAttendance(input: {
     exemptionStatus: string;
     /** The exception review; omitted means it never needed one. */
     reviewStatus?: string | null;
+    /** HOURS mode only: FULL or SHORT for a finished day; omitted otherwise. */
+    dayStatus?: "FULL" | "SHORT" | null;
   }>;
   leave: ReadonlyArray<{
     startDate: Date;
@@ -127,7 +131,10 @@ export function summariseAttendance(input: {
   }
 
   const counted = standing.filter(
-    (r) => r.lateMinutes > 0 && r.exemptionStatus !== "EXEMPTED",
+    (r) =>
+      r.lateMinutes > 0 &&
+      r.exemptionStatus !== "EXEMPTED" &&
+      r.dayStatus !== "FULL",
   );
 
   return {

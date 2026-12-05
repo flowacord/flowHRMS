@@ -21,6 +21,7 @@ export const SUBJECT = {
   leave: "leave_request",
   taskProof: "task_proof",
   invite: "employee_invite",
+  overtime: "overtime",
 } as const;
 
 export async function raiseAttendanceException(

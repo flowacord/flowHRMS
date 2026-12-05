@@ -66,6 +66,69 @@ export async function fetchSignUpNotices(): Promise<{ ok: true; notices: AppNoti
   return { ok: false, error: res.error || 'Could not load the notices. Check your connection and try again.' };
 }
 
+/**
+ * Overtime and working hours (spec 2026-12-05-overtime §6.1): WorkPolicy in
+ * apps/web/src/lib/overtime/policy.ts, as /attendance/rules reads and saves it.
+ */
+export interface WorkPolicyFields {
+  /** Minutes from midnight; null = no last check-out time. */
+  lastCheckOutMinutes: number | null;
+  dayCountedBy: 'SHIFT' | 'HOURS';
+  overtimeEnabled: boolean;
+  /** 0–240. */
+  overtimeMinimumMinutes: number;
+  /** 5–120. */
+  overtimeReminderMinutes: number;
+  /** Rupees an hour, 0–100000. */
+  overtimeRatePerHour: number;
+  /** 0–480; 0 is off. */
+  outsideAlertMinutes: number;
+}
+
+/** GET /api/v1/attendance/rules `data`. */
+export interface AttendanceRules extends WorkPolicyFields {
+  version: number;
+  shift: {
+    id: string;
+    name: string;
+    startMinutes: number;
+    endMinutes: number;
+    startFormatted: string;
+    endFormatted: string;
+    graceMinutes: number;
+  };
+  weeklyOff: string[];
+  weeklyOffDays: number[];
+  gracePeriodMinutes: number;
+  latePenaltyDays: number;
+  geofenceRadiusMeters: number;
+  requireReasonOutsideArea: boolean;
+  autoCheckOut: boolean;
+  autoCheckOutAfterMinutes: number;
+  /** The Permitted-area check (geofence feature) is on: overtime needs it. */
+  geofenceOn?: boolean;
+  branches: Array<{
+    id: string;
+    name: string;
+    address: string;
+    radiusM: number;
+    lat?: number | null;
+    lng?: number | null;
+  }>;
+}
+
+/** PUT /api/v1/attendance/rules: anything left out is kept as stored. */
+export interface AttendanceRulesPayload extends Partial<WorkPolicyFields> {
+  shiftStart: string;
+  shiftEnd: string;
+  gracePeriodMinutes?: number;
+  weeklyOff?: string[];
+  latePenaltyDays?: number;
+  geofenceRadiusMeters?: number;
+  autoCheckOut?: boolean;
+  autoCheckOutAfterMinutes?: number;
+}
+
 // 2. Attendance Service
 export const attendanceService = {
   async getToday() {
@@ -106,12 +169,13 @@ export const attendanceService = {
     return { ok: false, success: false, error: res.error || res.data?.error || 'Punch failed' };
   },
 
-  async getRules() {
-    const res = await apiClient<any>('/attendance/rules', { method: 'GET' });
+  async getRules(): Promise<AttendanceRules | null> {
+    const res = await apiClient<{ ok: boolean; data?: AttendanceRules }>('/attendance/rules', { method: 'GET' });
     return res.data?.data ?? null;
   },
 
-  async updateRules(payload: any) {
+  /** Refusals (auto check-out, overtime, limits) come back in `error`, worded by the server. */
+  async updateRules(payload: AttendanceRulesPayload) {
     const res = await apiClient<any>('/attendance/rules', {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -138,6 +202,127 @@ export const attendanceService = {
       return { ok: true, success: true, message: res.data.message || 'Office location updated.', branch: res.data.branch };
     }
     return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update office location', fieldErrors: res.fieldErrors };
+  },
+};
+
+// 2b. Overtime Service (spec 2026-12-05-overtime §6.12)
+
+export type OvertimeStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+/** One overtime request: OvertimeView in apps/web/src/lib/overtime/service.ts. */
+export interface OvertimeRow {
+  id: string;
+  membershipId: string;
+  name: string;
+  /** YYYY-MM-DD. */
+  workDate: string;
+  status: OvertimeStatus;
+  running: boolean;
+  fromAt: string;
+  punchInAt: string;
+  toAt: string | null;
+  insideMinutes: number | null;
+  outsideMinutes: number | null;
+  unknownMinutes: number | null;
+  approvedMinutes: number | null;
+  /** Null unless it is your own or you run the whole company. */
+  ratePerHour: number | null;
+  amount: number | null;
+  decidedByName: string | null;
+  decisionReason: string | null;
+  canDecide: boolean;
+  /** Still waiting on a decision or on its minutes, from any month; absent from older servers. */
+  needsAction?: boolean;
+}
+
+/** One person's month (company-wide roles only). */
+export interface OvertimeSummaryRow {
+  membershipId: string;
+  name: string;
+  employeeCode: string | null;
+  approvedMinutes: number;
+  ratePerHour: number;
+  amount: number;
+  pending: number;
+}
+
+export interface OvertimeRatePerson {
+  membershipId: string;
+  name: string;
+  employeeCode: string | null;
+  /** Rupees an hour; null = the company rate. */
+  ratePerHour: number | null;
+}
+
+export type OvertimeResult<T> =
+  | { ok: true; data: T; companyWide: boolean }
+  | { ok: false; error: string; status?: number; code?: string };
+
+export const overtimeService = {
+  /** Your own overtime ("mine") or what you may decide ("team") in a month (YYYY-MM). */
+  async list(view: 'mine' | 'team', month: string): Promise<OvertimeResult<OvertimeRow[]>> {
+    const res = await apiClient<{ ok: boolean; data?: OvertimeRow[]; companyWide?: boolean }>('/overtime', {
+      method: 'GET',
+      params: { view, month },
+    });
+    if (res.data?.ok && Array.isArray(res.data.data)) {
+      return { ok: true, data: res.data.data, companyWide: Boolean(res.data.companyWide) };
+    }
+    return { ok: false, error: res.error || 'Overtime could not be loaded. Try again.', status: res.status, code: res.code };
+  },
+
+  /** The month per person, with the total; empty unless you run the whole company. */
+  async summary(month: string): Promise<OvertimeResult<{ rows: OvertimeSummaryRow[]; totalAmount: number }>> {
+    const res = await apiClient<{
+      ok: boolean;
+      data?: { rows: OvertimeSummaryRow[]; totalAmount: number };
+      companyWide?: boolean;
+    }>('/overtime', { method: 'GET', params: { view: 'summary', month } });
+    if (res.data?.ok && res.data.data && Array.isArray(res.data.data.rows)) {
+      return { ok: true, data: res.data.data, companyWide: Boolean(res.data.companyWide) };
+    }
+    return { ok: false, error: res.error || 'Overtime could not be loaded. Try again.', status: res.status, code: res.code };
+  },
+
+  /** Approve (minutes only for finished overtime) or reject (needs a reason). The server's words come back either way. */
+  async decide(body: {
+    requestId: string;
+    decision: 'APPROVED' | 'REJECTED';
+    minutes?: number;
+    reason?: string;
+  }): Promise<{ ok: true; message: string } | { ok: false; error: string; status?: number }> {
+    const res = await apiClient<{ ok: boolean; message?: string }>('/overtime', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+    if (res.data?.ok) return { ok: true, message: res.data.message || 'Saved.' };
+    return { ok: false, error: res.error || 'The decision could not be saved. Try again.', status: res.status };
+  },
+
+  /** The company rate and everyone's own rate (needs the right to edit attendance rules). */
+  async rates(): Promise<
+    { ok: true; companyRate: number; people: OvertimeRatePerson[] } | { ok: false; error: string; status?: number }
+  > {
+    const res = await apiClient<{ ok: boolean; data?: { companyRate: number; people: OvertimeRatePerson[] } }>(
+      '/overtime/rates',
+      { method: 'GET' }
+    );
+    if (res.data?.ok && res.data.data && Array.isArray(res.data.data.people)) {
+      return { ok: true, companyRate: Number(res.data.data.companyRate) || 0, people: res.data.data.people };
+    }
+    return { ok: false, error: res.error || 'The rates could not be loaded. Try again.', status: res.status };
+  },
+
+  /** Saves changed rows only; null puts a person back on the company rate. */
+  async saveRates(
+    rates: Array<{ membershipId: string; ratePerHour: number | null }>
+  ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; message?: string }>('/overtime/rates', {
+      method: 'PUT',
+      body: JSON.stringify({ rates }),
+    });
+    if (res.data?.ok) return { ok: true, message: res.data.message || 'Saved.' };
+    return { ok: false, error: res.error || 'The rates could not be saved. Try again.' };
   },
 };
 

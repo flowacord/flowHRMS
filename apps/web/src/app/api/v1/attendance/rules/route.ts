@@ -1,11 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPolicy, setPolicy, getPolicyVersion } from "@/lib/policies";
 import { isDateKey, MAX_HOLIDAYS, normaliseWorkCalendar } from "@/lib/attendance/calendar";
+import { MAX_AUTO_CHECK_OUT_DELAY_MINUTES, type AutoCheckOutPolicy } from "@/lib/attendance/policy";
 import {
-  MAX_AUTO_CHECK_OUT_DELAY_MINUTES,
-  nextAutoCheckOutPolicy,
-  type AutoCheckOutPolicy,
-} from "@/lib/attendance/policy";
+  LAST_CHECK_OUT_MAX_MINUTES,
+  OUTSIDE_ALERT_MAX_MINUTES,
+  OVERTIME_MINIMUM_MAX_MINUTES,
+  OVERTIME_RATE_MAX,
+  OVERTIME_REMINDER_MAX_MINUTES,
+  OVERTIME_REMINDER_MIN_MINUTES,
+  mergeAttendancePolicy,
+  readWorkPolicy,
+  attendanceSaveRefusal,
+  type AttendancePolicyPatch,
+} from "@/lib/overtime/policy";
+import { geofenceIsOn } from "@/lib/overtime/geofence";
+import { attendanceSaveContext } from "@/lib/overtime/settings-guard";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { evaluateAccess } from "@/lib/authz/flags";
@@ -82,12 +92,14 @@ export async function GET(req: NextRequest) {
     });
 
     // 3. Fetch versioned policies
-    const [attendancePolicyRaw, workCalendarRaw, payrollPolicyRaw, attendanceVersion] =
+    const [attendancePolicyRaw, workCalendarRaw, payrollPolicyRaw, attendanceVersion, geofenceOn] =
       await Promise.all([
         getPolicy<AttendancePolicy>(tenantId, "attendance").catch(() => null),
         getPolicy<WorkCalendarPolicy>(tenantId, "work_calendar").catch(() => null),
         getPolicy<LatePayrollPolicy>(tenantId, "payroll").catch(() => null),
         getPolicyVersion(tenantId, "attendance").catch(() => 1),
+        // The phone's settings card says overtime needs it, as the web's does.
+        geofenceIsOn(auth.session),
       ]);
 
     const attendancePolicy = attendancePolicyRaw || DEFAULT_ATTENDANCE;
@@ -103,6 +115,7 @@ export async function GET(req: NextRequest) {
       isDefault: true,
     };
 
+    const work = readWorkPolicy(attendancePolicyRaw);
     const weeklyOffStrings = workCalendar.weeklyOffDays.map((d) => DAY_NAMES[d] || "Sunday");
 
     return NextResponse.json({
@@ -134,6 +147,14 @@ export async function GET(req: NextRequest) {
         requireReasonOutsideArea: attendancePolicy.requireReasonOutsideArea ?? true,
         autoCheckOut: attendancePolicy.autoCheckOut ?? false,
         autoCheckOutAfterMinutes: attendancePolicy.autoCheckOutAfterMinutes ?? 0,
+        lastCheckOutMinutes: work.lastCheckOutMinutes,
+        dayCountedBy: work.dayCountedBy,
+        overtimeEnabled: work.overtimeEnabled,
+        overtimeMinimumMinutes: work.overtimeMinimumMinutes,
+        overtimeReminderMinutes: work.overtimeReminderMinutes,
+        overtimeRatePerHour: work.overtimeRatePerHour,
+        outsideAlertMinutes: work.outsideAlertMinutes,
+        geofenceOn,
         branches: branches.map((b) => ({
           id: b.id,
           name: b.name,
@@ -209,6 +230,13 @@ export async function PUT(req: NextRequest) {
       holidays,
       autoCheckOut,
       autoCheckOutAfterMinutes,
+      lastCheckOutMinutes,
+      dayCountedBy,
+      overtimeEnabled,
+      overtimeMinimumMinutes,
+      overtimeReminderMinutes,
+      overtimeRatePerHour,
+      outsideAlertMinutes,
     } = body;
 
     const [currentAttendance, currentCalendar, currentPayroll, existingDefaultShift] = await Promise.all([
@@ -257,6 +285,46 @@ export async function PUT(req: NextRequest) {
       return bad(`Auto check-out can be up to ${MAX_AUTO_CHECK_OUT_DELAY_MINUTES} minutes after the shift ends.`);
     }
 
+    // Overtime and working-hours fields: each kept as stored unless sent.
+    // (null is a real value for lastCheckOutMinutes: it switches it off.)
+    const work: AttendancePolicyPatch = {};
+    if (lastCheckOutMinutes !== undefined) {
+      if (lastCheckOutMinutes === null) work.lastCheckOutMinutes = null;
+      else {
+        const v = readInt(lastCheckOutMinutes, 0, LAST_CHECK_OUT_MAX_MINUTES);
+        if (v == null) return bad("The last check-out time must be a time of day.");
+        work.lastCheckOutMinutes = v;
+      }
+    }
+    if (dayCountedBy !== undefined) {
+      if (dayCountedBy !== "SHIFT" && dayCountedBy !== "HOURS") {
+        return bad("A day is counted by the shift times or by the hours worked.");
+      }
+      work.dayCountedBy = dayCountedBy;
+    }
+    if (overtimeEnabled !== undefined) {
+      if (typeof overtimeEnabled !== "boolean") return bad("Overtime must be on or off.");
+      work.overtimeEnabled = overtimeEnabled;
+    }
+    const wholeFields: Array<[unknown, keyof AttendancePolicyPatch, number, number, string]> = [
+      [overtimeMinimumMinutes, "overtimeMinimumMinutes", 0, OVERTIME_MINIMUM_MAX_MINUTES, "Minimum overtime must be between 0 and 240 minutes."],
+      [overtimeReminderMinutes, "overtimeReminderMinutes", OVERTIME_REMINDER_MIN_MINUTES, OVERTIME_REMINDER_MAX_MINUTES, "The overtime reminder must be between 5 and 120 minutes."],
+      [outsideAlertMinutes, "outsideAlertMinutes", 0, OUTSIDE_ALERT_MAX_MINUTES, "Time outside the area must be between 0 and 480 minutes."],
+    ];
+    for (const [value, key, min, max, message] of wholeFields) {
+      if (value === undefined || value === null || value === "") continue;
+      const v = readInt(value, min, max);
+      if (v == null) return bad(message);
+      (work as Record<string, unknown>)[key] = v;
+    }
+    if (overtimeRatePerHour !== undefined && overtimeRatePerHour !== null && overtimeRatePerHour !== "") {
+      const v = Number(overtimeRatePerHour);
+      if (!Number.isFinite(v) || v < 0 || v > OVERTIME_RATE_MAX) {
+        return bad(`The overtime rate must be between 0 and ${OVERTIME_RATE_MAX} rupees an hour.`);
+      }
+      work.overtimeRatePerHour = v;
+    }
+
     let offDays: number[] = currentCalendar?.weeklyOffDays ?? DEFAULT_CALENDAR.weeklyOffDays;
     if (Array.isArray(incomingOffDays)) {
       if (!incomingOffDays.every((n) => Number.isInteger(n) && n >= 0 && n <= 6)) {
@@ -292,6 +360,36 @@ export async function PUT(req: NextRequest) {
     if (calendarUpdate.holidays.length !== holidayList.length) {
       return bad("Two holidays share a date. Keep one.");
     }
+
+    const attendanceUpdate = mergeAttendancePolicy(
+      currentAttendance as Record<string, unknown> | null,
+      {
+        graceMinutes: grace,
+        radiusM: radius,
+        requireReasonOutsideArea:
+          currentAttendance?.requireReasonOutsideArea ?? DEFAULT_ATTENDANCE.requireReasonOutsideArea,
+        autoCheckOut: typeof autoCheckOut === "boolean" ? autoCheckOut : undefined,
+        autoCheckOutAfterMinutes: autoAfter,
+        ...work,
+      },
+      new Date(),
+    );
+    const nextWork = readWorkPolicy(attendanceUpdate);
+    const patchSent: AttendancePolicyPatch = {
+      autoCheckOut: typeof autoCheckOut === "boolean" ? autoCheckOut : undefined,
+      overtimeEnabled: work.overtimeEnabled,
+      lastCheckOutMinutes: work.lastCheckOutMinutes,
+    };
+    const refusal = attendanceSaveRefusal(
+      patchSent,
+      nextWork,
+      // The default shift is saved by this same request: the last check-out
+      // time is checked against the times being saved.
+      await attendanceSaveContext(session, patchSent, readWorkPolicy(currentAttendance), {
+        defaultShift: { name, startMinutes, endMinutes },
+      }),
+    );
+    if (refusal) return bad(refusal);
 
     // The late rule is a payroll policy: on the web it needs the Payroll
     // module as well. Only asked for when it actually changes.
@@ -329,20 +427,6 @@ export async function PUT(req: NextRequest) {
       after: { name: shift.name, start: shift.startMinutes, end: shift.endMinutes, grace: shift.graceMinutes },
     });
 
-    const attendanceUpdate: AttendancePolicy = {
-      graceMinutes: grace,
-      radiusM: radius,
-      requireReasonOutsideArea:
-        currentAttendance?.requireReasonOutsideArea ?? DEFAULT_ATTENDANCE.requireReasonOutsideArea,
-      ...nextAutoCheckOutPolicy(
-        currentAttendance,
-        {
-          autoCheckOut: autoCheckOut ?? currentAttendance?.autoCheckOut ?? false,
-          autoCheckOutAfterMinutes: autoAfter,
-        },
-        new Date(),
-      ),
-    };
     const attendanceSaved = await setPolicy(tenantId, "attendance", attendanceUpdate, userId);
     await recordAuditEvent(session, {
       action: "policy.attendance_changed",

@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusChip } from "@/components/ui/StatusChip";
 import { STATUS, statusLate, type Status } from "@/lib/status";
 import {
+  closedDayMinutes,
   formatClockTime,
   formatDistance,
   formatDuration,
@@ -20,6 +21,10 @@ import {
   workDateInTimezone,
 } from "@/lib/attendance/policy";
 import { settleAutoCheckOuts } from "@/lib/attendance/auto-checkout";
+import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
+import { loadWorkPolicy, overtimeTabVisible } from "@/lib/overtime/service";
+import { closedDayStatus, dayStatusChip, outsideAreaChip } from "@/lib/overtime/screens";
+import { AttendanceTabs } from "@/components/attendance/AttendanceTabs";
 import { ExceptionQueue } from "./ExceptionQueue";
 import { membersOffOn } from "@/lib/attendance/work-calendar";
 import { BranchFilter } from "@/components/filters/BranchFilter";
@@ -78,14 +83,17 @@ export default async function AdminAttendancePage({
     await settleAutoCheckOuts({ tenantId: session.tenant.id, timezone: tz, now: new Date() });
   }
 
-  const [records, exceptions, headcount] = devFixtureOffline()
-    ? [[], [], 0]
+  const [records, exceptions, headcount, workPolicy] = devFixtureOffline()
+    ? [[], [], 0, null]
     : await Promise.all([
         getDb().attendanceRecord.findMany({
           where: { tenantId: session.tenant.id, workDate, ...recordWhere },
           include: {
-            membership: { include: { user: true } },
+            membership: { include: { user: true, shift: true } },
             branch: true,
+            punches: { orderBy: { sequence: "asc" } },
+            // The minutes outside the area during the shift (spec §6.11).
+            routeDay: { select: { summary: true } },
           },
           orderBy: { checkInAt: "asc" },
         }),
@@ -114,7 +122,34 @@ export default async function AdminAttendancePage({
             ...(visible ? { id: { in: visible } } : {}),
           },
         }),
+        loadWorkPolicy(session.tenant.id),
       ]);
+
+  // The Overtime tab: while overtime is on, or any request still waits (T9).
+  const showOvertimeTab = devFixtureOffline() ? false : await overtimeTabVisible(session.tenant.id, workPolicy);
+
+  // Short days (hours-counted companies) and time outside the area over
+  // the company's limit, as chips beside the day's status.
+  const defaultShift =
+    workPolicy?.dayCountedBy === "HOURS"
+      ? await getDb().shift.findFirst({
+          where: { tenantId: session.tenant.id, isDefault: true },
+          select: { startMinutes: true, endMinutes: true },
+        })
+      : null;
+  const dayFlags = (record: (typeof records)[number]): Status[] => {
+    if (!workPolicy) return [];
+    const flags: Status[] = [];
+    const day = closedDayStatus({
+      dayCountedBy: workPolicy.dayCountedBy,
+      record,
+      fallbackShift: record.membership.shift ?? defaultShift ?? BUILT_IN_SHIFT,
+    });
+    if (day === "SHORT") flags.push(dayStatusChip(day));
+    const outside = outsideAreaChip(record.routeDay?.summary, workPolicy.outsideAlertMinutes);
+    if (outside) flags.push(outside);
+    return flags;
+  };
 
   const presentIds = new Set(
     records.filter((r) => r.checkInAt).map((r) => r.membershipId),
@@ -144,6 +179,8 @@ export default async function AdminAttendancePage({
         <h1 className="font-heading text-h1 text-text-primary">Attendance</h1>
         <BranchFilter options={branchOptions} selected={branchFilter} />
       </div>
+
+      {showOvertimeTab && <AttendanceTabs current="today" />}
 
       <section aria-label="Attendance today">
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -269,12 +306,8 @@ export default async function AdminAttendancePage({
                 else if (record.checkInAt) statuses.push(STATUS.present);
                 if (record.reviewStatus === "PENDING")
                   statuses.push(STATUS.pendingReview);
-                const worked =
-                  record.checkInAt && record.checkOutAt
-                    ? (record.checkOutAt.getTime() -
-                        record.checkInAt.getTime()) /
-                      60000
-                    : null;
+                statuses.push(...dayFlags(record));
+                const worked = closedDayMinutes(record);
                 return (
                   <li key={record.id}>
                     <Card>
@@ -332,12 +365,7 @@ export default async function AdminAttendancePage({
                 </thead>
                 <tbody>
                   {records.map((record) => {
-                    const worked =
-                      record.checkInAt && record.checkOutAt
-                        ? (record.checkOutAt.getTime() -
-                            record.checkInAt.getTime()) /
-                          60000
-                        : null;
+                    const worked = closedDayMinutes(record);
                     const status =
                       record.reviewStatus === "PENDING"
                         ? STATUS.pendingReview
@@ -369,7 +397,12 @@ export default async function AdminAttendancePage({
                           {worked != null ? formatDuration(worked) : "—"}
                         </td>
                         <td className="px-4 py-2.5">
-                          <StatusChip status={status} size="sm" />
+                          <div className="flex flex-wrap gap-1.5">
+                            <StatusChip status={status} size="sm" />
+                            {dayFlags(record).map((flag) => (
+                              <StatusChip key={flag.key} status={flag} size="sm" />
+                            ))}
+                          </div>
                         </td>
                       </tr>
                     );

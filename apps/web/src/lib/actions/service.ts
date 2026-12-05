@@ -17,6 +17,7 @@ import { approversInScope } from "@/lib/authz/record-scope";
 import { MODULE_FOR_KIND, type ActionKind } from "./kinds";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { enabledModuleKeys } from "@/lib/authz/flags";
+import { overtimeHref } from "@/lib/overtime/screens";
 
 /**
  * The action queue — durable "somebody must decide this" records.
@@ -276,7 +277,13 @@ export async function loadActionTiles(
       kind: r.actionRequest.kind as ActionKind,
       title: r.actionRequest.title,
       body: r.actionRequest.body,
-      href: r.actionRequest.href,
+      // Overtime tiles are stored with the admin page's link; someone
+      // without admin access is sent to the Team overtime section of their
+      // own Attendance page instead (overtimeHref).
+      href:
+        r.actionRequest.kind === "OVERTIME_REQUEST"
+          ? overtimeHref(r.actionRequest.subjectId, session.permissions.has("admin.access"))
+          : r.actionRequest.href,
       reason: r.reason,
       snoozeCount: r.snoozeCount,
       raisedAt: r.actionRequest.createdAt.toISOString(),

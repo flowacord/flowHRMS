@@ -29,13 +29,19 @@ import {
   Shield,
   LocateFixed,
   LogOut,
+  Timer,
+  Users,
+  Minus,
+  Plus,
 } from 'lucide-react-native';
 import { Modal } from 'react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { Card } from '@/components/ui/Card';
 import { useToast } from '@/components/ui/Toast';
-import { attendanceService } from '@/lib/api-service';
+import { attendanceService, overtimeService, type OvertimeRatePerson } from '@/lib/api-service';
+import { Alert as Notice } from '@/components/ui/Alert';
+import { Button } from '@/components/ui/Button';
 import { useAuth } from '@/lib/auth-context';
 import { getAccuratePosition } from '@/lib/location';
 import { branchUpdateSchema } from '@flowhrms/validation';
@@ -60,6 +66,22 @@ const LATE_PRESETS = [2, 3, 4, 5];
 const RADIUS_PRESETS = [100, 300, 500];
 /** Minutes after the shift end; 0 is exactly at the end. */
 const AUTO_CHECK_OUT_PRESETS = [0, 30, 60, 120];
+
+/** The overtime limits the server checks (apps/web/src/lib/overtime/policy.ts). */
+const OVERTIME_RATE_MAX = 100000;
+const RATE_REFUSAL = `The overtime rate must be between 0 and ${OVERTIME_RATE_MAX} rupees an hour.`;
+
+/** Minutes from midnight as "9:00 PM". */
+function clockText(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+}
+
+/** Whole minutes only: anything else typed is dropped. */
+const digitsOnly = (text: string) => text.replace(/[^0-9]/g, '');
+/** Rupees: digits and one decimal point. */
+const rupeesOnly = (text: string) => text.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1');
 
 interface LiveBranch {
   id: string;
@@ -97,6 +119,32 @@ export default function AttendanceRulesScreen() {
   const [policyVersion, setPolicyVersion] = useState(1);
   const [autoCheckOut, setAutoCheckOut] = useState(false);
   const [autoCheckOutAfter, setAutoCheckOutAfter] = useState(0);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
+  const [geofenceOn, setGeofenceOn] = useState(true);
+  /** The server's refusal of the last save, shown as it said it. */
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  // Overtime and working hours (spec 2026-12-05-overtime §6.1), worded as
+  // the web's Attendance settings card (OvertimeCard.tsx).
+  const [dayCountedBy, setDayCountedBy] = useState<'SHIFT' | 'HOURS'>('SHIFT');
+  const [lastOn, setLastOn] = useState(false);
+  const [lastMinutes, setLastMinutes] = useState(21 * 60);
+  const [overtimeOn, setOvertimeOn] = useState(false);
+  // As read from the server, so a save sends overtimeEnabled only when switched.
+  const [overtimeStored, setOvertimeStored] = useState(false);
+  const [minimumText, setMinimumText] = useState('30');
+  const [reminderText, setReminderText] = useState('30');
+  const [rateText, setRateText] = useState('0');
+  const [outsideText, setOutsideText] = useState('30');
+
+  // Different rate for some people (GET/PUT /overtime/rates).
+  const [ratePeople, setRatePeople] = useState<OvertimeRatePerson[]>([]);
+  const [ratesLoadError, setRatesLoadError] = useState<string | null>(null);
+  const [rateSearch, setRateSearch] = useState('');
+  /** What each person's box says now; absent = unchanged from the server. */
+  const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
+  const [savingRates, setSavingRates] = useState(false);
+  const [ratesError, setRatesError] = useState<string | null>(null);
 
   // Branch Edit Modal State (Strictly Admin / Owner)
   const [editingBranch, setEditingBranch] = useState<LiveBranch | null>(null);
@@ -147,8 +195,20 @@ export default function AttendanceRulesScreen() {
         if (typeof data.autoCheckOutAfterMinutes === 'number') {
           setAutoCheckOutAfter(data.autoCheckOutAfterMinutes);
         }
+        setDayCountedBy(data.dayCountedBy === 'HOURS' ? 'HOURS' : 'SHIFT');
+        setLastOn(data.lastCheckOutMinutes != null);
+        setLastMinutes(data.lastCheckOutMinutes ?? 21 * 60);
+        setOvertimeOn(Boolean(data.overtimeEnabled));
+        setOvertimeStored(Boolean(data.overtimeEnabled));
+        setMinimumText(String(data.overtimeMinimumMinutes ?? 30));
+        setReminderText(String(data.overtimeReminderMinutes ?? 30));
+        setRateText(String(data.overtimeRatePerHour ?? 0));
+        setOutsideText(String(data.outsideAlertMinutes ?? 30));
+        setGeofenceOn(data.geofenceOn !== false);
+        setRulesLoaded(true);
       }
       setHasChanges(false);
+      setSaveError(null);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to load rules';
       toast.error(msg);
@@ -158,9 +218,106 @@ export default function AttendanceRulesScreen() {
     }
   }, [toast]);
 
+  const fetchRates = useCallback(async () => {
+    const res = await overtimeService.rates();
+    if (res.ok) {
+      setRatePeople(res.people);
+      setRatesLoadError(null);
+    } else {
+      setRatesLoadError(res.error);
+    }
+  }, []);
+
   useEffect(() => {
     fetchRules();
-  }, [fetchRules]);
+    fetchRates();
+  }, [fetchRules, fetchRates]);
+
+  const originalRate = (p: OvertimeRatePerson) => (p.ratePerHour == null ? '' : String(p.ratePerHour));
+  const changedRates = ratePeople.filter(
+    (p) => rateDrafts[p.membershipId] !== undefined && rateDrafts[p.membershipId].trim() !== originalRate(p)
+  );
+  const badRateDraft = changedRates.some((p) => {
+    const text = rateDrafts[p.membershipId].trim();
+    return text !== '' && !(Number(text) >= 0 && Number(text) <= OVERTIME_RATE_MAX);
+  });
+  const shownRatePeople = (() => {
+    const q = rateSearch.trim().toLowerCase();
+    return q
+      ? ratePeople.filter(
+          (p) => p.name.toLowerCase().includes(q) || (p.employeeCode ?? '').toLowerCase().includes(q)
+        )
+      : ratePeople;
+  })();
+
+  const handleSaveRates = async () => {
+    setSavingRates(true);
+    setRatesError(null);
+    try {
+      const res = await overtimeService.saveRates(
+        changedRates.map((p) => {
+          const text = rateDrafts[p.membershipId].trim();
+          return { membershipId: p.membershipId, ratePerHour: text === '' ? null : Number(text) };
+        })
+      );
+      if (res.ok) {
+        toast.success(res.message);
+        setRateDrafts({});
+        await fetchRates();
+      } else {
+        setRatesError(res.error);
+        toast.error(res.error);
+      }
+    } finally {
+      setSavingRates(false);
+    }
+  };
+
+  /** Moves the last check-out time by whole hours or 5 minutes, round the clock. */
+  const stepLastTime = (by: number) => {
+    setLastMinutes((m) => {
+      const next = by % 60 === 0 ? m + by : Math.round((m + by) / 5) * 5;
+      return ((next % 1440) + 1440) % 1440;
+    });
+    setHasChanges(true);
+  };
+
+  const markChanged = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setHasChanges(true);
+  };
+
+  /** A labelled number box with its unit and the web's help text. */
+  const numberField = (f: {
+    label: string;
+    suffix: string;
+    helper: string;
+    value: string;
+    decimal?: boolean;
+    onChange: (text: string) => void;
+  }) => (
+    <View style={[styles.subFieldBlock, { marginTop: 12 }]}>
+      <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary }]}>{f.label}</Text>
+      <View style={styles.numberRow}>
+        <TextInput
+          style={[
+            styles.numberInput,
+            {
+              backgroundColor: t.colors.surfaceCanvas,
+              borderColor: t.colors.borderDefault,
+              color: t.colors.textPrimary,
+            },
+          ]}
+          value={f.value}
+          onChangeText={f.onChange}
+          keyboardType={f.decimal ? 'decimal-pad' : 'number-pad'}
+          accessibilityLabel={`${f.label}, ${f.suffix === '\u20b9' ? 'rupees' : f.suffix}`}
+        />
+        <Text style={[styles.numberSuffix, { color: t.colors.textSecondary }]}>{f.suffix}</Text>
+      </View>
+      <Text style={[styles.hintText, { color: t.colors.textTertiary, marginTop: 4 }]}>{f.helper}</Text>
+    </View>
+  );
 
   const toggleDay = (dayFull: string) => {
     setHasChanges(true);
@@ -176,7 +333,14 @@ export default function AttendanceRulesScreen() {
   };
 
   const handleSave = async () => {
+    const rate = Number(rateText || 0);
+    if (!Number.isFinite(rate)) {
+      setSaveError(RATE_REFUSAL);
+      toast.error(RATE_REFUSAL);
+      return;
+    }
     setSaving(true);
+    setSaveError(null);
     try {
       const res = await attendanceService.updateRules({
         shiftStart,
@@ -187,6 +351,21 @@ export default function AttendanceRulesScreen() {
         geofenceRadiusMeters: geofenceRadius,
         autoCheckOut,
         autoCheckOutAfterMinutes: autoCheckOutAfter,
+        // Only once they've been read from the server: saving before the
+        // rules load must not overwrite them with this screen's defaults.
+        ...(rulesLoaded
+          ? {
+              dayCountedBy,
+              lastCheckOutMinutes: lastOn ? lastMinutes : null,
+              // Sent only when switched, as on the web card: a re-save with
+              // overtime stored on is not a new switch-on.
+              ...(overtimeOn !== overtimeStored ? { overtimeEnabled: overtimeOn } : {}),
+              overtimeMinimumMinutes: Number(minimumText || 0),
+              overtimeReminderMinutes: Number(reminderText || 30),
+              overtimeRatePerHour: rate,
+              outsideAlertMinutes: Number(outsideText || 0),
+            }
+          : {}),
       });
 
       if (res && res.ok) {
@@ -194,6 +373,8 @@ export default function AttendanceRulesScreen() {
         setHasChanges(false);
         fetchRules();
       } else {
+        // The server's own words: auto check-out, overtime and limits.
+        setSaveError(res?.error || 'Failed to save rules');
         toast.error(res?.error || 'Failed to save rules');
       }
     } catch (err: unknown) {
@@ -364,7 +545,10 @@ export default function AttendanceRulesScreen() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => fetchRules(true)}
+            onRefresh={() => {
+              fetchRules(true);
+              fetchRates();
+            }}
             tintColor={t.colors.brandPrimary}
             colors={[t.colors.brandPrimary]}
           />
@@ -379,6 +563,8 @@ export default function AttendanceRulesScreen() {
           </View>
         ) : (
           <>
+            {saveError ? <Notice tone="error">{saveError}</Notice> : null}
+
             {/* Section 1: Standard Shift Timings */}
             <View
               style={[
@@ -574,6 +760,310 @@ export default function AttendanceRulesScreen() {
                 </View>
               )}
             </View>
+
+            {/* Section 1c: Overtime and working hours (same fields and words as the web) */}
+            {rulesLoaded && (
+              <View
+                style={[
+                  styles.sectionCard,
+                  {
+                    backgroundColor: t.colors.surfaceDefault,
+                    borderColor: t.colors.borderDefault,
+                  },
+                ]}
+              >
+                <View style={styles.sectionTitleRow}>
+                  <Timer size={16} color={t.colors.brandPrimary} />
+                  <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
+                    Overtime and working hours
+                  </Text>
+                </View>
+
+                {!geofenceOn && (
+                  <Notice tone="info" style={{ marginBottom: 12 }}>
+                    <Text style={[styles.switchLabel, { color: t.colors.status.info.text }]}>
+                      Overtime needs the Permitted-area check
+                    </Text>
+                    <Text style={[styles.hintText, { color: t.colors.status.info.text }]}>
+                      Switch it on in Module Management to use overtime.
+                    </Text>
+                  </Notice>
+                )}
+
+                {/* How a day is counted */}
+                <View style={styles.subFieldBlock}>
+                  <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary }]}>
+                    How a day is counted
+                  </Text>
+                  <View style={styles.chipsRow}>
+                    {([
+                      { value: 'SHIFT', label: 'By shift times' },
+                      { value: 'HOURS', label: 'By hours worked' },
+                    ] as const).map((opt) => {
+                      const isSelected = dayCountedBy === opt.value;
+                      return (
+                        <TouchableOpacity
+                          key={opt.value}
+                          style={[
+                            styles.presetChip,
+                            {
+                              backgroundColor: isSelected ? t.colors.brandPrimarySubtle : t.colors.surfaceCanvas,
+                              borderColor: isSelected ? t.colors.brandPrimary : t.colors.borderDefault,
+                            },
+                          ]}
+                          onPress={() => markChanged(setDayCountedBy)(opt.value)}
+                          accessibilityRole="radio"
+                          accessibilityState={{ selected: isSelected }}
+                        >
+                          <Text
+                            style={[
+                              styles.presetChipText,
+                              {
+                                color: isSelected ? t.colors.brandPrimary : t.colors.textPrimary,
+                                fontWeight: isSelected ? '700' : '500',
+                              },
+                            ]}
+                          >
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  <Text style={[styles.hintText, { color: t.colors.textTertiary, marginTop: 6 }]}>
+                    {dayCountedBy === 'HOURS'
+                      ? 'A day ends when the shift\u2019s length has been worked, or at the shift end if that is later. Someone who arrives late works the full length.'
+                      : 'A day ends at the shift end, whenever the person arrived.'}
+                  </Text>
+                </View>
+
+                {/* Last check-out time */}
+                <View style={[styles.switchRow, { borderTopColor: t.colors.borderSubtle }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.switchLabel, { color: t.colors.textPrimary }]}>
+                      Set a last check-out time
+                    </Text>
+                    <Text style={[styles.hintText, { color: t.colors.textTertiary }]}>
+                      Anyone still checked in then, overtime included, is checked out. It works with automatic check-out being on.
+                    </Text>
+                  </View>
+                  <Switch
+                    value={lastOn}
+                    onValueChange={markChanged(setLastOn)}
+                    trackColor={{ true: t.colors.brandPrimary, false: t.colors.borderDefault }}
+                    accessibilityLabel="Set a last check-out time"
+                  />
+                </View>
+                {lastOn && (
+                  <View style={styles.subFieldBlock}>
+                    <Text style={[styles.subFieldLabel, { color: t.colors.textSecondary }]}>
+                      Last check-out time
+                    </Text>
+                    <View style={styles.timePickerRow}>
+                      <View style={styles.stepperGroup}>
+                        <TouchableOpacity
+                          style={[styles.stepBtn, { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceCanvas }]}
+                          onPress={() => stepLastTime(-60)}
+                          accessibilityLabel="One hour earlier"
+                        >
+                          <Minus size={14} color={t.colors.textPrimary} />
+                        </TouchableOpacity>
+                        <Text style={[styles.stepCaption, { color: t.colors.textTertiary }]}>Hour</Text>
+                        <TouchableOpacity
+                          style={[styles.stepBtn, { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceCanvas }]}
+                          onPress={() => stepLastTime(60)}
+                          accessibilityLabel="One hour later"
+                        >
+                          <Plus size={14} color={t.colors.textPrimary} />
+                        </TouchableOpacity>
+                      </View>
+                      <Text
+                        style={[styles.timeValue, { color: t.colors.textPrimary }]}
+                        accessibilityLabel={`Last check-out time ${clockText(lastMinutes)}`}
+                      >
+                        {clockText(lastMinutes)}
+                      </Text>
+                      <View style={styles.stepperGroup}>
+                        <TouchableOpacity
+                          style={[styles.stepBtn, { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceCanvas }]}
+                          onPress={() => stepLastTime(-5)}
+                          accessibilityLabel="Five minutes earlier"
+                        >
+                          <Minus size={14} color={t.colors.textPrimary} />
+                        </TouchableOpacity>
+                        <Text style={[styles.stepCaption, { color: t.colors.textTertiary }]}>Min</Text>
+                        <TouchableOpacity
+                          style={[styles.stepBtn, { borderColor: t.colors.borderDefault, backgroundColor: t.colors.surfaceCanvas }]}
+                          onPress={() => stepLastTime(5)}
+                          accessibilityLabel="Five minutes later"
+                        >
+                          <Plus size={14} color={t.colors.textPrimary} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </View>
+                )}
+
+                {/* Overtime */}
+                <View style={[styles.switchRow, { borderTopColor: t.colors.borderSubtle }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.switchLabel, { color: t.colors.textPrimary }]}>Overtime</Text>
+                    <Text style={[styles.hintText, { color: t.colors.textTertiary }]}>
+                      People checked out automatically can start overtime by checking in again, until the last check-out time. Needs automatic check-out, a last check-out time and the Permitted-area check.
+                    </Text>
+                  </View>
+                  <Switch
+                    value={overtimeOn}
+                    onValueChange={markChanged(setOvertimeOn)}
+                    trackColor={{ true: t.colors.brandPrimary, false: t.colors.borderDefault }}
+                    accessibilityLabel="Overtime"
+                  />
+                </View>
+                {overtimeOn && (
+                  <>
+                    {numberField({
+                      label: 'Minimum overtime',
+                      suffix: 'minutes',
+                      helper: 'Overtime shorter than this is not counted.',
+                      value: minimumText,
+                      onChange: (v) => markChanged(setMinimumText)(digitsOnly(v)),
+                    })}
+                    {numberField({
+                      label: 'Reminder after',
+                      suffix: 'minutes',
+                      helper: 'People are reminded to check out after this long in overtime.',
+                      value: reminderText,
+                      onChange: (v) => markChanged(setReminderText)(digitsOnly(v)),
+                    })}
+                    {numberField({
+                      label: 'Rate per hour',
+                      suffix: '\u20b9',
+                      helper: 'The company rate. Set a different rate for some people below.',
+                      value: rateText,
+                      decimal: true,
+                      onChange: (v) => markChanged(setRateText)(rupeesOnly(v)),
+                    })}
+                  </>
+                )}
+                {numberField({
+                  label: 'Flag time outside the area over',
+                  suffix: 'minutes',
+                  helper: '0 is off. Longer than this outside the permitted area during overtime is flagged for review.',
+                  value: outsideText,
+                  onChange: (v) => markChanged(setOutsideText)(digitsOnly(v)),
+                })}
+
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onPress={handleSave}
+                  loading={saving}
+                  disabled={!hasChanges}
+                  style={{ marginTop: 12, alignSelf: 'flex-start' }}
+                >
+                  Save changes
+                </Button>
+
+                {/* Different rate for some people */}
+                <View style={[styles.ratesBlock, { borderTopColor: t.colors.borderDefault }]}>
+                  <View style={[styles.sectionTitleRow, { marginBottom: 6 }]}>
+                    <Users size={16} color={t.colors.brandPrimary} />
+                    <Text style={[styles.sectionHeading, { color: t.colors.textPrimary }]}>
+                      Different rate for some people
+                    </Text>
+                  </View>
+                  <Text style={[styles.hintText, { color: t.colors.textTertiary }]}>
+                    Leave a box empty to use the company rate
+                    {Number(rateText) > 0 ? ` (\u20b9${Number(rateText)} an hour)` : ''}.
+                  </Text>
+
+                  {ratesLoadError ? (
+                    <Notice tone="error" style={{ marginTop: 10 }}>{ratesLoadError}</Notice>
+                  ) : (
+                    <>
+                      <TextInput
+                        style={[
+                          styles.modalTextInput,
+                          {
+                            marginTop: 10,
+                            backgroundColor: t.colors.surfaceCanvas,
+                            borderColor: t.colors.borderDefault,
+                            color: t.colors.textPrimary,
+                          },
+                        ]}
+                        value={rateSearch}
+                        onChangeText={setRateSearch}
+                        placeholder="Find a person: name or employee code"
+                        placeholderTextColor={t.colors.textTertiary}
+                        accessibilityLabel="Find a person"
+                      />
+                      <ScrollView style={styles.ratesList} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                        {shownRatePeople.map((p) => {
+                          const value = rateDrafts[p.membershipId] ?? originalRate(p);
+                          return (
+                            <View key={p.membershipId} style={[styles.rateRow, { borderBottomColor: t.colors.borderSubtle }]}>
+                              <View style={{ flex: 1, minWidth: 0 }}>
+                                <Text style={[styles.branchName, { color: t.colors.textPrimary }]} numberOfLines={1}>
+                                  {p.name}
+                                </Text>
+                                {p.employeeCode ? (
+                                  <Text style={[styles.branchAddress, { color: t.colors.textTertiary }]}>{p.employeeCode}</Text>
+                                ) : null}
+                              </View>
+                              <TextInput
+                                style={[
+                                  styles.rateInput,
+                                  {
+                                    backgroundColor: t.colors.surfaceCanvas,
+                                    borderColor: t.colors.borderDefault,
+                                    color: t.colors.textPrimary,
+                                  },
+                                ]}
+                                value={value}
+                                onChangeText={(v) => {
+                                  setRateDrafts((d) => ({ ...d, [p.membershipId]: rupeesOnly(v) }));
+                                  setRatesError(null);
+                                }}
+                                placeholder="Company rate"
+                                placeholderTextColor={t.colors.textTertiary}
+                                keyboardType="decimal-pad"
+                                accessibilityLabel={`Rate for ${p.name}, rupees an hour`}
+                              />
+                              {value !== '' && (
+                                <TouchableOpacity
+                                  onPress={() => setRateDrafts((d) => ({ ...d, [p.membershipId]: '' }))}
+                                  style={styles.clearBtn}
+                                  accessibilityLabel={`Clear the rate for ${p.name}`}
+                                >
+                                  <X size={14} color={t.colors.textSecondary} />
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          );
+                        })}
+                        {shownRatePeople.length === 0 && (
+                          <Text style={[styles.hintText, { color: t.colors.textTertiary, paddingVertical: 10 }]}>
+                            No one matches that.
+                          </Text>
+                        )}
+                      </ScrollView>
+                      {ratesError ? <Notice tone="error" style={{ marginTop: 10 }}>{ratesError}</Notice> : null}
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onPress={handleSaveRates}
+                        loading={savingRates}
+                        disabled={changedRates.length === 0 || badRateDraft}
+                        disabledReason={badRateDraft ? RATE_REFUSAL : undefined}
+                        style={{ marginTop: 12, alignSelf: 'flex-start' }}
+                      >
+                        {changedRates.length > 0 ? `Save rates (${changedRates.length})` : 'Save rates'}
+                      </Button>
+                    </>
+                  )}
+                </View>
+              </View>
+            )}
 
             {/* Section 2: Weekly Off Days */}
             <View
@@ -1417,6 +1907,92 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+  },
+  switchLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  timePickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  stepperGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepCaption: {
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  timeValue: {
+    fontSize: 18,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  numberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  numberInput: {
+    width: 110,
+    height: 40,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  numberSuffix: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  ratesBlock: {
+    marginTop: 18,
+    paddingTop: 14,
+    borderTopWidth: 1,
+  },
+  ratesList: {
+    maxHeight: 340,
+    marginTop: 6,
+  },
+  rateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+  },
+  rateInput: {
+    width: 110,
+    height: 38,
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    fontSize: 13,
+  },
+  clearBtn: {
+    padding: 6,
   },
   saveBranchSubmitBtnText: {
     color: '#FFFFFF',
