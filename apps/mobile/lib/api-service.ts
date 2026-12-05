@@ -978,6 +978,19 @@ export const featureService = {
     return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update personal details', fieldErrors: res.fieldErrors };
   },
 
+  /**
+   * "Add an email" for a mobile-only account: the server mails a link to it;
+   * the email becomes theirs only when they open it.
+   */
+  async addEmail(email: string): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; message?: string; error?: string }>('/account/email', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    if (res.data?.ok) return { ok: true, message: res.data.message || 'Check your inbox.' };
+    return { ok: false, error: res.error || res.data?.error || "Couldn't send the email. Try again." };
+  },
+
   async changePassword(currentPassword: string, newPassword: string, confirmPassword?: string) {
     const res = await apiClient<any>('/account', {
       method: 'PUT',

@@ -14,6 +14,8 @@ const PUBLIC_PATHS = [
   "/sign-in",
   "/forgot-password",
   "/reset",
+  // The link mailed to a new email; the signed token in it is the credential.
+  "/confirm-email",
   // Invitation links are opened by people who have no account yet; the
   // token in the path is the credential, checked server-side.
   "/invite",

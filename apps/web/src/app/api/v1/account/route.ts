@@ -15,6 +15,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
 import { fieldErrors, maskMobile, ownProfileSchema } from "@flowhrms/validation";
 import { showMobileButton } from "@/lib/users/mobile-reveal";
+import { isHiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 import {
   PasswordAttemptLimiter,
   describeRetryWait,
@@ -137,7 +138,9 @@ export async function GET(req: NextRequest) {
       ok: true,
       data: {
         id: dbUser.id,
-        email: dbUser.email || "No email",
+        // The hidden sign-in address of a mobile-only account is never sent.
+        email: dbUser.email && !isHiddenSignInAddress(dbUser.email) ? dbUser.email : "No email",
+        canAddEmail: !support && (!dbUser.email || isHiddenSignInAddress(dbUser.email)),
         name: dbUser.displayName || dbUser.email?.split("@")[0] || "User",
         code: activeMembership?.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
         role: activeMembership?.role?.name || (isOwner ? "Owner" : "Employee"),
