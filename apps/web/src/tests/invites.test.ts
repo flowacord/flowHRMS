@@ -37,13 +37,15 @@ const h = vi.hoisted(() => ({
   issueLinkInvite: vi.fn(async (..._a: unknown[]) => ({ link: "https://hrms.example/invite/TOKEN123", inviteId: "inv-1" })),
   userCreate: vi.fn(async (..._a: unknown[]) => ({ id: "u1" })),
   userUpdate: vi.fn(async (..._a: unknown[]) => ({})),
-  membershipCreate: vi.fn(async (..._a: unknown[]) => ({ id: "mem-1", user: { displayName: "Ravi Kumar" } })),
+  membershipCreate: vi.fn(async (..._a: unknown[]) => ({ id: "mem-1", userId: "u1", user: { displayName: "Ravi Kumar", phone: "+919876543210" } })),
   txFail: false,
   scope: "all" as "all" | Set<string>,
   roleKey: "ADMIN",
   membership: null as unknown,
   invite: null as unknown,
   txError: null as Error | null,
+  deliverInvite: vi.fn(async (..._a: unknown[]) => ({ sent: true, link: "https://hrms.example/invite/EMAILTOK" })),
+  expired: [] as unknown[],
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -74,7 +76,8 @@ vi.mock("@/lib/auth/session", () => ({ ACTIVE_TENANT_COOKIE: "tenant" }));
 vi.mock("@/lib/media/urls", () => ({ mediaExists: vi.fn(async () => true) }));
 vi.mock("@/lib/employees/leaving", () => ({ applyLeaving: vi.fn(), endSessions: vi.fn(), otherActiveOwners: vi.fn() }));
 vi.mock("@/lib/employees/guard", () => ({ statusChangeRefusal: vi.fn() }));
-vi.mock("@/lib/invites/deliver", () => ({ deliverInvite: vi.fn(), issueLinkInvite: h.issueLinkInvite }));
+vi.mock("@/lib/invites/deliver", () => ({ deliverInvite: h.deliverInvite, issueLinkInvite: h.issueLinkInvite }));
+vi.mock("@/lib/invites/expired", () => ({ BULK_RESEND_LIMIT: 50, expiredInvites: async () => h.expired }));
 vi.mock("@/lib/consent/record", () => ({
   appendConsents: vi.fn(),
   consentStandings: vi.fn(async () => []),
@@ -89,6 +92,7 @@ vi.mock("@/lib/db", () => {
   return {
     getDb: () => ({
       designation: { findFirst: async () => ({ id: "d1", name: "Driver", role: { id: "r1", key: "EMPLOYEE", name: "Employee" } }) },
+      tenant: { findUnique: async () => ({ selfSignup: false, ownerEmailVerifiedAt: new Date() }) },
       department: { count: async () => 1 }, branch: { count: async () => 1 }, shift: { count: async () => 1 },
       user: { findFirst: async () => null },
       tenantMembership: { findFirst: async () => h.membership, count: async () => 1 },
@@ -107,7 +111,7 @@ vi.mock("@/lib/db", () => {
 });
 
 import { acceptInviteAction } from "@/lib/invites/accept";
-import { inviteEmployeeAction, resendInviteAction, sendInviteOnWhatsAppAction } from "@/lib/invites/actions";
+import { inviteEmployeeAction, resendExpiredInvitesAction, resendInviteAction, sendInviteOnWhatsAppAction } from "@/lib/invites/actions";
 import { hiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 
 const NOW = new Date("2026-08-10T10:00:00.000Z");
@@ -518,7 +522,8 @@ function resetMocks() {
   h.roleKey = "ADMIN";
   h.scope = "all";
   h.txError = null;
-  for (const m of [h.audit, h.createAuthUser, h.deleteAuthUser, h.updateAuthUser, h.issueLinkInvite, h.userCreate, h.userUpdate, h.membershipCreate]) m.mockClear();
+  h.expired = [];
+  for (const m of [h.deliverInvite, h.audit, h.createAuthUser, h.deleteAuthUser, h.updateAuthUser, h.issueLinkInvite, h.userCreate, h.userUpdate, h.membershipCreate]) m.mockClear();
   h.createAuthUser.mockImplementation(async () => ({ data: { user: { id: "auth-1" } }, error: null }));
   h.membership = {
     id: "mem-1",
@@ -659,5 +664,79 @@ describe("sendInviteOnWhatsAppAction", () => {
     const result = await sendInviteOnWhatsAppAction("mem-1");
     expect(result.ok).toBe(false);
     expect(h.issueLinkInvite).not.toHaveBeenCalled();
+  });
+});
+
+describe("WhatsApp address at add time and on resends (gated and audited)", () => {
+  beforeEach(resetMocks);
+  const PHONE_DIGITS = "9876543210";
+
+  it("add: hands the admin a wa.me address built from the token just issued, audited without number or link", async () => {
+    const result = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.whatsappUrl?.startsWith("https://wa.me/919876543210?text=")).toBe(true);
+    expect(decodeURIComponent(result.whatsappUrl!)).toContain(result.inviteLink!);
+    expect(h.issueLinkInvite).toHaveBeenCalledTimes(1); // no second token
+    const events = h.audit.mock.calls.map((c) => c[1] as { action: string });
+    expect(events.filter((e) => e.action === "employee.invite_whatsapp_sent")).toHaveLength(1);
+    const logged = JSON.stringify(h.audit.mock.calls);
+    expect(logged).not.toContain(PHONE_DIGITS);
+    expect(logged).not.toContain("wa.me");
+    expect(logged).not.toContain("TOKEN123");
+  });
+
+  it("add: someone who may not see numbers gets the link only, and no WhatsApp audit", async () => {
+    h.roleKey = "MANAGER";
+    h.scope = new Set<string>();
+    const result = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.inviteLink).toBeTruthy();
+    expect(result.whatsappUrl).toBeUndefined();
+    expect(h.audit.mock.calls.some((c) => (c[1] as { action: string }).action === "employee.invite_whatsapp_sent")).toBe(false);
+  });
+
+  it("resend by email: wa.me only when allowed, audited without number or link", async () => {
+    h.membership = { id: "mem-1", status: "INVITED", userId: "u1", user: { id: "u1", email: "a@b.com", phone: "+919876543210", displayName: "Ravi" }, invites: [] };
+    const allowed = await resendInviteAction({ membershipId: "mem-1" });
+    expect(allowed.ok && allowed.whatsappUrl).toContain("https://wa.me/919876543210");
+    expect(h.audit.mock.calls.filter((c) => (c[1] as { action: string }).action === "employee.invite_whatsapp_sent")).toHaveLength(1);
+    expect(JSON.stringify(h.audit.mock.calls)).not.toContain(PHONE_DIGITS);
+
+    h.audit.mockClear();
+    h.roleKey = "MANAGER";
+    h.scope = new Set<string>();
+    const refused = await resendInviteAction({ membershipId: "mem-1" });
+    expect(refused.ok).toBe(true); // still resent
+    expect(h.deliverInvite).toHaveBeenCalledTimes(2);
+    expect(refused.ok && refused.whatsappUrl).toBeUndefined();
+    expect(h.audit.mock.calls.some((c) => (c[1] as { action: string }).action === "employee.invite_whatsapp_sent")).toBe(false);
+  });
+
+  it("bulk resend: one audit row per person whose wa.me address is returned, none for those who fail the gate", async () => {
+    h.expired = [
+      { membershipId: "m1", userId: "u1", name: "Ravi", email: "a@b.com", phone: "+919876543210", resendCount: 0, lastResendAt: null },
+      { membershipId: "m2", userId: "u2", name: "Sita", email: "c@d.com", phone: "+919876543211", resendCount: 0, lastResendAt: null },
+    ];
+    const r = await resendExpiredInvitesAction();
+    expect(r.ok && r.results.every((x) => x.whatsappUrl?.startsWith("https://wa.me/91"))).toBe(true);
+    const sent = h.audit.mock.calls.filter((c) => (c[1] as { action: string }).action === "employee.invite_whatsapp_sent");
+    expect(sent).toHaveLength(2);
+    const logged = JSON.stringify(h.audit.mock.calls);
+    expect(logged).not.toContain("98765432");
+    expect(logged).not.toContain("EMAILTOK");
+
+    h.audit.mockClear();
+    h.roleKey = "EMPLOYEE"; // may invite (mocked) but never see numbers
+    const none = await resendExpiredInvitesAction();
+    expect(none.ok && none.results.every((x) => x.sent && !x.whatsappUrl && x.link)).toBe(true);
+    expect(h.audit.mock.calls.some((c) => (c[1] as { action: string }).action === "employee.invite_whatsapp_sent")).toBe(false);
+  });
+
+  it("email invite: deletes the orphaned sign-in account if the records fail", async () => {
+    h.membershipCreate.mockImplementationOnce(async () => { throw new Error("db down"); });
+    await expect(inviteEmployeeAction({ ...NO_EMAIL_INPUT, email: "ravi@example.com" })).rejects.toThrow("db down");
+    expect(h.deleteAuthUser).toHaveBeenCalledWith("auth-1");
   });
 });

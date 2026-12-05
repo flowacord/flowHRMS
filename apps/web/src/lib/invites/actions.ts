@@ -190,7 +190,8 @@ export async function inviteEmployeeAction(
   }
 
   // ---- the records ------------------------------------------------------
-  const made: { authId: string | null } = { authId: null };
+  // Whichever sign-in account this call made, so a failure can delete it.
+  const made: { authId: string | null } = { authId: email ? authUserId : null };
   let membership;
   try {
     membership = await db.$transaction(async (tx) => {
@@ -272,16 +273,27 @@ export async function inviteEmployeeAction(
   if (!email) {
     // Nothing is emailed: the admin gets the link, and WhatsApp on their page.
     try {
-      const { link } = await issueLinkInvite(fromSession(session), {
+      const issued = await issueLinkInvite(fromSession(session), {
         membershipId: membership.id,
         isResend: false,
+      });
+      const link = issued.link;
+      // The token just issued is opened in WhatsApp as it is: no second one.
+      const whatsappUrl = await gatedWhatsappUrl(session, await loadRecordScope(session), {
+        membershipId: membership.id,
+        userId: membership.userId,
+        phone: membership.user.phone,
+        name: membership.user.displayName,
+        link,
+        inviteId: issued.inviteId,
       });
       return {
         ok: true,
         message: `${data.displayName} is on your team.`,
         detail:
-          "No email address, so nothing was emailed. Send them the invitation on WhatsApp from their page, or copy the link. They'll sign in with their mobile number.",
+          "No email address, so nothing was emailed. Send them the invitation on WhatsApp, or copy the link. They'll sign in with their mobile number.",
         inviteLink: link,
+        whatsappUrl,
       };
     } catch {
       return {
@@ -317,6 +329,50 @@ export async function inviteEmployeeAction(
 }
 
 // ------------------------------------------------------- issue / resend
+
+/**
+ * The wa.me address for a link just issued, only for a viewer who may see
+ * this person's number (the Show button's rule). It carries the full number,
+ * so each one returned is audited, naming the membership and never the
+ * number or the link. Anyone else gets undefined and still has the link.
+ */
+async function gatedWhatsappUrl(
+  session: IssueInput["session"],
+  scope: "all" | ReadonlySet<string>,
+  p: {
+    membershipId: string;
+    userId: string;
+    phone: string | null;
+    name: string;
+    link: string;
+    inviteId?: string;
+    inReportingLine?: boolean;
+  },
+): Promise<string | undefined> {
+  const may = showMobileButton({
+    session,
+    targetUserId: p.userId,
+    hasPhone: Boolean(p.phone),
+    screen: "employee",
+    sameCompany: true,
+    inReportingLine: p.inReportingLine ?? (scope === "all" || scope.has(p.membershipId)),
+  });
+  if (!may) return undefined;
+  const url = whatsappInviteUrl({
+    phone: p.phone,
+    employeeName: p.name,
+    companyName: session.tenant.name,
+    link: p.link,
+  });
+  if (!url) return undefined;
+  await recordAuditEvent(session, {
+    action: "employee.invite_whatsapp_sent",
+    entityType: "membership",
+    entityId: p.membershipId,
+    metadata: { membershipId: p.membershipId, ...(p.inviteId ? { inviteId: p.inviteId } : {}) },
+  });
+  return url;
+}
 
 /** The sign-in account step failed; its message is safe to show. */
 class SignInSetupError extends Error {}
@@ -452,12 +508,13 @@ export async function resendInviteAction(input: {
   revalidatePath(`/admin/employees/${membership.id}`);
 
   const whatsappUrl = delivery.link
-    ? (whatsappInviteUrl({
+    ? await gatedWhatsappUrl(session, await loadRecordScope(session), {
+        membershipId: membership.id,
+        userId: membership.userId,
         phone: membership.user.phone,
-        employeeName: membership.user.displayName,
-        companyName: session.tenant.name,
+        name: membership.user.displayName,
         link: delivery.link,
-      }) ?? undefined)
+      })
     : undefined;
 
   return delivery.sent
@@ -656,13 +713,15 @@ export async function resendExpiredInvitesAction(): Promise<BulkResendResult> {
       if (!delivery.sent) row.reason = delivery.reason ?? "The email didn't go through.";
       if (delivery.link) {
         row.link = delivery.link;
-        row.whatsappUrl =
-          whatsappInviteUrl({
-            phone: person.phone,
-            employeeName: person.name,
-            companyName: session.tenant.name,
-            link: delivery.link,
-          }) ?? undefined;
+        row.whatsappUrl = await gatedWhatsappUrl(session, "all", {
+          membershipId: person.membershipId,
+          userId: person.userId,
+          phone: person.phone,
+          name: person.name,
+          link: delivery.link,
+          // The list is already limited to what this viewer can see.
+          inReportingLine: true,
+        });
       }
       await recordAuditEvent(session, {
         action: "employee.invite_resent",

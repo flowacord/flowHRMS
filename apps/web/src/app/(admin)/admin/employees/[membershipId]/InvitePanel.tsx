@@ -76,6 +76,10 @@ export function InvitePanel({
 
   function run(fn: () => Promise<{ ok: boolean; [k: string]: unknown }>) {
     setError(null);
+    // A new action revokes the old link: only the live one is ever shown.
+    setLink(null);
+    setWhatsappUrl(null);
+    setWaOpenUrl(null);
     startTransition(async () => {
       const result = (await fn()) as {
         ok: boolean;
@@ -107,6 +111,9 @@ export function InvitePanel({
   function sendOnWhatsApp() {
     setError(null);
     setWaOpenUrl(null);
+    // This issues a new link, so any link shown before no longer works.
+    setLink(null);
+    setWhatsappUrl(null);
     startTransition(async () => {
       const result = await sendInviteOnWhatsAppAction(membershipId);
       if (!result.ok) {
@@ -229,12 +236,14 @@ export function InvitePanel({
               <Button
                 variant="outline"
                 loading={pending}
-                leadingIcon={<Mail aria-hidden="true" />}
+                leadingIcon={email ? <Mail aria-hidden="true" /> : <Copy aria-hidden="true" />}
                 onClick={() => run(() => resendInviteAction({ membershipId }))}
               >
-                {inviteStatus.key === "invite-not-sent"
-                  ? "Send invitation"
-                  : "Send again"}
+                {!email
+                  ? "Create a new link"
+                  : inviteStatus.key === "invite-not-sent"
+                    ? "Send invitation"
+                    : "Send again"}
               </Button>
               {whatsAppAllowed && !email && (
                 <Button
