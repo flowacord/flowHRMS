@@ -6,7 +6,7 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { designationSchema } from "@flowhrms/validation";
-import { sessionRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, MANAGE_REFUSAL, lacksRolePermissions, sessionRankFn } from "@/lib/roles/rank";
 
 /**
  * Designations: the company's own job titles, each tied to an access level.
@@ -40,6 +40,8 @@ export async function saveDesignationAction(input: z.input<typeof designationSch
 
   const rank = await sessionRankFn(session);
   const myRank = rank(session.membership.roleKey);
+  const me = { roleKey: session.membership.roleKey, permissions: session.permissions };
+  if (lacksRolePermissions(rank, me, role.key)) return { ok: false, error: GIVE_REFUSAL };
   if (rank(role.key) > myRank) {
     return { ok: false, error: `You can't create a designation with more access than your own. ${role.name} is above you.` };
   }
@@ -77,6 +79,7 @@ export async function saveDesignationAction(input: z.input<typeof designationSch
     include: { role: true },
   });
   if (!before) return { ok: false, error: "That designation is no longer available." };
+  if (lacksRolePermissions(rank, me, before.role.key)) return { ok: false, error: MANAGE_REFUSAL };
   if (rank(before.role.key) > myRank) {
     return { ok: false, error: `Only someone with ${before.role.name} access or more can change ${before.name}.` };
   }

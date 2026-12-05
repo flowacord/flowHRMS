@@ -143,7 +143,7 @@ export default async function EmployeeProfilePage({
   const statusLock = canManage
     ? statusChangeRefusal({
         rank,
-        actor: { userId: session.user.id, roleKey: session.membership.roleKey },
+        actor: { userId: session.user.id, roleKey: session.membership.roleKey, permissions: session.permissions },
         person: {
           userId: member.userId,
           roleKey: member.role.key,

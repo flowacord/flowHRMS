@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
-import { sessionRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, lacksRolePermissions, sessionRankFn } from "@/lib/roles/rank";
 import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
@@ -92,6 +92,9 @@ export async function inviteEmployeeAction(
   // Nobody may add a person with more access than they have themselves —
   // otherwise "Add employee" is a way to mint an Owner.
   const rank = await sessionRankFn(session);
+  if (lacksRolePermissions(rank, { roleKey: session.membership.roleKey, permissions: session.permissions }, role.key)) {
+    return { ok: false, error: GIVE_REFUSAL };
+  }
   if (rank(role.key) > rank(session.membership.roleKey)) {
     return {
       ok: false,
@@ -830,7 +833,7 @@ export async function deactivateEmployeeAction(
   // as the Status field on their record (src/lib/employees/guard.ts).
   const refusal = statusChangeRefusal({
     rank: await sessionRankFn(session),
-    actor: { userId: session.user.id, roleKey: session.membership.roleKey },
+    actor: { userId: session.user.id, roleKey: session.membership.roleKey, permissions: session.permissions },
     person: {
       userId: membership.userId,
       roleKey: membership.role.key,

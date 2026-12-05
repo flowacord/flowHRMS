@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { designationSchema, fieldErrors } from "@flowhrms/validation";
 import { ROLE_PICKER_ORDER } from "@/lib/catalog";
-import { rankOfRole, roleRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, MANAGE_REFUSAL, lacksRolePermissions, rankOfRole, roleRankFn } from "@/lib/roles/rank";
 import { recordAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -109,6 +109,7 @@ export async function POST(req: NextRequest) {
     const tenantId = session.tenant.id;
     const rank = await roleRankFn(db, tenantId);
     const myRank = rank(session.membership.roleKey);
+    const me = { roleKey: session.membership.roleKey, permissions: session.permissions };
 
     const body = await req.json().catch(() => ({}));
     const { id, name, title, roleId, accessLevel } = body;
@@ -158,6 +159,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (lacksRolePermissions(rank, me, role.key)) {
+      return NextResponse.json({ ok: false, error: GIVE_REFUSAL }, { status: 403 });
+    }
     if (rank(role.key) > myRank) {
       return NextResponse.json(
         { ok: false, error: `You can't create a designation with more access than your own. ${role.name} is above you.` },
@@ -173,6 +177,9 @@ export async function POST(req: NextRequest) {
       });
       if (!existing) {
         return NextResponse.json({ ok: false, error: "Designation not found." }, { status: 404 });
+      }
+      if (lacksRolePermissions(rank, me, existing.role.key)) {
+        return NextResponse.json({ ok: false, error: MANAGE_REFUSAL }, { status: 403 });
       }
       if (rank(existing.role.key) > myRank) {
         return NextResponse.json(
@@ -287,6 +294,9 @@ export async function POST(req: NextRequest) {
           { ok: false, error: `A designation called "${trimmedName}" already exists.` },
           { status: 409 }
         );
+      }
+      if (lacksRolePermissions(rank, me, clash.role.key)) {
+        return NextResponse.json({ ok: false, error: MANAGE_REFUSAL }, { status: 403 });
       }
       if (rank(clash.role.key) > myRank) {
         return NextResponse.json(
@@ -477,6 +487,11 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Designation not found." }, { status: 404 });
     }
     const rank = await roleRankFn(db, tenantId);
+    if (
+      lacksRolePermissions(rank, { roleKey: session.membership.roleKey, permissions: session.permissions }, designation.role.key)
+    ) {
+      return NextResponse.json({ ok: false, error: MANAGE_REFUSAL }, { status: 403 });
+    }
     if (rank(designation.role.key) > rank(session.membership.roleKey)) {
       return NextResponse.json(
         { ok: false, error: `Only someone with ${designation.role.name} access or more can remove ${designation.name}.` },

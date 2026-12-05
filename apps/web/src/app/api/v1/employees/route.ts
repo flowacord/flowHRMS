@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { ROLE_RANK_SELECT, rankOfRole, roleRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, ROLE_RANK_SELECT, lacksRolePermissions, rankOfRole, roleRankFn } from "@/lib/roles/rank";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { visibleIds } from "@/lib/authz/scope";
@@ -272,6 +272,9 @@ export async function POST(req: NextRequest) {
     }
     // Nobody may add a person with more access than they have themselves.
     const rank = await roleRankFn(db, tenantId);
+    if (lacksRolePermissions(rank, { roleKey: session.membership.roleKey, permissions: session.permissions }, role.key)) {
+      return NextResponse.json({ ok: false, error: GIVE_REFUSAL }, { status: 403 });
+    }
     if (rank(role.key) > rank(session.membership.roleKey)) {
       return NextResponse.json(
         { ok: false, error: `You can't add someone with more access than your own. ${role.name} is above you.` },

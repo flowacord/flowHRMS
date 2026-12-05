@@ -9,7 +9,7 @@ import { recordAuditEvent, recordSystemAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { privilegeRank } from "@/lib/catalog";
-import { ROLE_RANK_SELECT, rankOfRole, sessionRankFn, type RankFn } from "@/lib/roles/rank";
+import { ROLE_RANK_SELECT, lacksRolePermissions, rankOfRole, sessionRankFn, type RankFn } from "@/lib/roles/rank";
 import { endSessions } from "@/lib/employees/leaving";
 import { sendMail } from "@/lib/email/send";
 import { passwordChangedEmail, passwordResetLinkEmail } from "@/lib/email/templates";
@@ -62,6 +62,8 @@ export function adminResetRefusal(input: {
   targetRoleKey: string;
   /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
   rank?: RankFn;
+  /** The actor's permissions, for "can't manage someone holding what you lack" on custom roles. */
+  actorPermissions?: ReadonlySet<string>;
 }): string | null {
   if (!COMPANY_WIDE.has(input.actorRoleKey)) return "You can't send a password reset link.";
   if (input.actorUserId === input.targetUserId) {
@@ -70,6 +72,13 @@ export function adminResetRefusal(input: {
   const rank = input.rank ?? privilegeRank;
   if (rank(input.targetRoleKey) > rank(input.actorRoleKey)) {
     return "You can't reset the password of someone with more access than you.";
+  }
+  if (
+    input.rank &&
+    input.actorPermissions &&
+    lacksRolePermissions(input.rank, { roleKey: input.actorRoleKey, permissions: input.actorPermissions }, input.targetRoleKey)
+  ) {
+    return "You can't reset the password of someone who has permissions you don't have.";
   }
   return null;
 }
@@ -193,6 +202,7 @@ export async function resetPasswordRefusal(
     actorRoleKey: session.membership.roleKey,
     targetRoleKey: member.role.key,
     rank,
+    actorPermissions: session.permissions,
   });
   if (refusal) return refusal;
 

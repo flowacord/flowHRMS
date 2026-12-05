@@ -6,7 +6,7 @@ import {
   rankFromPermissions,
   type PermissionKey,
 } from "@/lib/catalog";
-import { roleRankFn, customRoleRanks, rankLabel } from "@/lib/roles/rank";
+import { roleRankFn, customRoleRanks, rankLabel, lacksRolePermissions } from "@/lib/roles/rank";
 import { roleEditRefusal } from "@/lib/roles/policy";
 import { adminResetRefusal } from "@/lib/auth/password-reset";
 import { statusChangeRefusal } from "@/lib/employees/guard";
@@ -172,5 +172,92 @@ describe("callers use the real rank", () => {
         rank,
       }),
     ).toBe(false);
+  });
+});
+
+describe("you can't give what you don't have", () => {
+  const ownerOnly = ROLE_TEMPLATES.find((r) => r.key === "OWNER")!.permissions.filter(
+    (p) => !perms("ADMIN").includes(p),
+  );
+  const held = (key: string) => new Set<string>(perms(key));
+
+  async function ranks() {
+    const { db } = fakeDb([
+      { key: "BIG", perms: [...perms("ADMIN"), ownerOnly[0]!] },
+      { key: "ADMINISH", perms: perms("ADMIN") },
+    ]);
+    return roleRankFn(db, "t");
+  }
+
+  it("rates both custom roles Admin-level (the cap), so rank alone can't tell them apart", async () => {
+    const rank = await ranks();
+    expect(rank("BIG")).toBe(3);
+    expect(rank("ADMINISH")).toBe(3);
+  });
+
+  it("refuses an Admin giving a custom role that holds an Owner-only permission", async () => {
+    const rank = await ranks();
+    expect(ownerOnly.length).toBeGreaterThan(0);
+    expect(lacksRolePermissions(rank, { roleKey: "ADMIN", permissions: held("ADMIN") }, "BIG")).toBe(true);
+  });
+
+  it("allows an Owner, and an Admin for a custom role within its own permissions", async () => {
+    const rank = await ranks();
+    expect(lacksRolePermissions(rank, { roleKey: "OWNER", permissions: held("OWNER") }, "BIG")).toBe(false);
+    expect(lacksRolePermissions(rank, { roleKey: "ADMIN", permissions: held("ADMIN") }, "ADMINISH")).toBe(false);
+  });
+
+  it("built-in roles are bounded by rank alone", async () => {
+    const rank = await ranks();
+    expect(lacksRolePermissions(rank, { roleKey: "ADMIN", permissions: held("ADMIN") }, "MANAGER")).toBe(false);
+  });
+
+  it("refuses managing or resetting someone whose custom role holds what the actor lacks", async () => {
+    const rank = await ranks();
+    const person = { userId: "b", roleKey: "BIG", status: "ACTIVE", name: "Asha" };
+    expect(
+      statusChangeRefusal({
+        actor: { userId: "a", roleKey: "ADMIN", permissions: held("ADMIN") },
+        person,
+        nextStatus: "SUSPENDED",
+        otherActiveOwners: 1,
+        rank,
+      }),
+    ).toMatch(/permissions you don't have/);
+    expect(
+      statusChangeRefusal({
+        actor: { userId: "a", roleKey: "OWNER", permissions: held("OWNER") },
+        person,
+        nextStatus: "SUSPENDED",
+        otherActiveOwners: 1,
+        rank,
+      }),
+    ).toBeNull();
+    expect(
+      adminResetRefusal({
+        actorUserId: "a",
+        targetUserId: "b",
+        actorRoleKey: "ADMIN",
+        targetRoleKey: "BIG",
+        rank,
+        actorPermissions: held("ADMIN"),
+      }),
+    ).toMatch(/permissions you don't have/);
+    expect(
+      adminResetRefusal({
+        actorUserId: "a",
+        targetUserId: "b",
+        actorRoleKey: "ADMIN",
+        targetRoleKey: "ADMINISH",
+        rank,
+        actorPermissions: held("ADMIN"),
+      }),
+    ).toBeNull();
+  });
+
+  it("a role key like 'constructor' is not mistaken for a built-in", async () => {
+    expect(privilegeRank("constructor")).toBe(0);
+    const { db } = fakeDb([]);
+    expect((await roleRankFn(db, "t"))("toString")).toBe(0);
   });
 });

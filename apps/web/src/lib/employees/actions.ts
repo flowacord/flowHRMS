@@ -7,7 +7,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { canSee, OUTSIDE_TEAM } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
-import { sessionRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, MANAGE_REFUSAL, lacksRolePermissions, sessionRankFn } from "@/lib/roles/rank";
 import { isSimpleStructure } from "@/lib/payroll/simple";
 import { describeWeekdays, normaliseWeekdays } from "@/lib/attendance/calendar";
 import { changeDesignationSchema, employeeProfileSchema } from "@flowhrms/validation";
@@ -142,7 +142,7 @@ export async function saveEmployeeAction(
   if (statusChanges) {
     const refusal = statusChangeRefusal({
       rank: await sessionRankFn(session),
-      actor: { userId: session.user.id, roleKey: session.membership.roleKey },
+      actor: { userId: session.user.id, roleKey: session.membership.roleKey, permissions: session.permissions },
       person: {
         userId: membership.userId,
         roleKey: membership.role.key,
@@ -490,6 +490,11 @@ export async function changeEmployeeDesignationAction(
         ok: false,
         error: "You can't change your own access. Ask another owner or admin to do it.",
       };
+    }
+    const me = { roleKey: session.membership.roleKey, permissions: session.permissions };
+    if (lacksRolePermissions(rank, me, next.role.key)) return { ok: false, error: GIVE_REFUSAL };
+    if (lacksRolePermissions(rank, me, membership.role.key)) {
+      return { ok: false, error: `${membership.user.displayName}: ${MANAGE_REFUSAL}` };
     }
     if (rank(next.role.key) > myRank) {
       return {
