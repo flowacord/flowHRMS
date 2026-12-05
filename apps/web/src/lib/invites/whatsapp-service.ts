@@ -3,6 +3,7 @@ import "server-only";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadRecordScope } from "@/lib/authz/record-scope";
+import { inviteRoleRefusal, sessionRankFn } from "@/lib/roles/rank";
 import { showMobileButton } from "@/lib/users/mobile-reveal";
 import type { AppSession } from "@/lib/auth/types";
 import { issueLinkInvite, type InviteFrom } from "./deliver";
@@ -92,7 +93,7 @@ export async function sendInviteOnWhatsApp(
   const db = getDb();
   const membership = await db.tenantMembership.findFirst({
     where: { id: membershipId, tenantId: session.tenant.id },
-    include: { user: true, invites: { orderBy: { createdAt: "desc" }, take: 1 } },
+    include: { user: true, role: { select: { key: true } }, invites: { orderBy: { createdAt: "desc" }, take: 1 } },
   });
   if (!membership) return { ok: false, error: "That employee is no longer available.", status: 404 };
 
@@ -108,6 +109,16 @@ export async function sendInviteOnWhatsApp(
   if (!mayReadNumber) {
     return { ok: false, error: "You can't send this invitation on WhatsApp.", status: 403 };
   }
+
+  // Whoever opens this link becomes that person, so the same rule as
+  // resetting their password applies: not above the actor, nothing the
+  // actor lacks.
+  const roleRefusal = inviteRoleRefusal(
+    await sessionRankFn(session),
+    { roleKey: session.membership.roleKey, permissions: session.permissions },
+    membership.role.key,
+  );
+  if (roleRefusal) return { ok: false, error: roleRefusal, status: 403 };
 
   if (membership.user.email) {
     return {

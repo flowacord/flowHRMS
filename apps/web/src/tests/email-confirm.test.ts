@@ -217,6 +217,24 @@ describe("opening the link", () => {
     expect(h.users[0].email).toBe("mine@example.com");
   });
 
+  it("only an ACTIVE person can confirm: suspended, invited and deleted get the generic answer", async () => {
+    const bad = await confirmEmail("garbage");
+    for (const status of ["SUSPENDED", "INACTIVE", "DELETED"]) {
+      h.users[0].status = status;
+      expect(await confirmEmail(token())).toEqual(bad);
+    }
+    expect(h.updateUserById).not.toHaveBeenCalled();
+    expect(h.users[0].email).toBe(HIDDEN);
+  });
+
+  it("an address the sign-in service already holds gets the generic answer, not 'try again'", async () => {
+    h.updateUserById.mockResolvedValueOnce({ error: { message: "A user with this email address has already been registered" } });
+    const res = await confirmEmail(token());
+    expect(res).toEqual(await confirmEmail("garbage"));
+    expect(h.users[0].email).toBe(HIDDEN);
+    expect(h.systemAudit).not.toHaveBeenCalled();
+  });
+
   it("changes nothing when the sign-in account refuses", async () => {
     h.updateUserById.mockResolvedValueOnce({ error: { message: "nope" } });
     const res = await confirmEmail(token());

@@ -9,7 +9,7 @@ import { recordAuditEvent, recordSystemAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { privilegeRank } from "@/lib/catalog";
-import { ROLE_RANK_SELECT, lacksRolePermissions, rankOfRole, sessionRankFn, type RankFn } from "@/lib/roles/rank";
+import { ROLE_RANK_SELECT, roleAboveActor, rankOfRole, sessionRankFn, type RankFn } from "@/lib/roles/rank";
 import { endSessions } from "@/lib/employees/leaving";
 import { sendMail } from "@/lib/email/send";
 import { passwordChangedEmail, passwordResetLinkEmail } from "@/lib/email/templates";
@@ -76,7 +76,7 @@ export function adminResetRefusal(input: {
   if (
     input.rank &&
     input.actorPermissions &&
-    lacksRolePermissions(input.rank, { roleKey: input.actorRoleKey, permissions: input.actorPermissions }, input.targetRoleKey)
+    roleAboveActor(input.rank, { roleKey: input.actorRoleKey, permissions: input.actorPermissions }, input.targetRoleKey) === "PERMISSIONS"
   ) {
     return "You can't reset the password of someone who has permissions you don't have.";
   }

@@ -177,7 +177,8 @@ export async function confirmEmail(token: string): Promise<EmailConfirmResult> {
     where: { id: claim.userId },
     select: { id: true, email: true, authUserId: true, status: true },
   });
-  if (!user?.authUserId || user.status === "DELETED") return bad;
+  // Only someone who can sign in: not suspended, deactivated or deleted.
+  if (!user?.authUserId || user.status !== "ACTIVE") return bad;
   // Opened twice (or by a mail scanner first): already theirs.
   if (user.email && user.email.toLowerCase() === claim.email) return { ok: true };
   if (!hasNoRealEmail(user.email)) return bad;
@@ -188,7 +189,12 @@ export async function confirmEmail(token: string): Promise<EmailConfirmResult> {
 
   try {
     const res = await admin.auth.admin.updateUserById(user.authUserId, { email: claim.email, email_confirm: true });
-    if (res.error) return { ok: false, error: EMAIL_CONFIRM_FAILED };
+    if (res.error) {
+      // The sign-in service already holds this address (a leftover account): the
+      // same answer as for an address in use, not a "try again" that never works.
+      if (/already|registered|exists/i.test(res.error.message ?? "")) return bad;
+      return { ok: false, error: EMAIL_CONFIRM_FAILED };
+    }
   } catch (err) {
     logFailure("[account email] auth update", err);
     return { ok: false, error: EMAIL_CONFIRM_FAILED };

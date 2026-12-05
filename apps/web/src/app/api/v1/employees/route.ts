@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { GIVE_REFUSAL, ROLE_RANK_SELECT, lacksRolePermissions, rankOfRole, roleRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, inviteRoleRefusal, ROLE_RANK_SELECT, lacksRolePermissions, rankOfRole, roleRankFn } from "@/lib/roles/rank";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { visibleIds } from "@/lib/authz/scope";
@@ -176,6 +176,7 @@ export async function GET(req: NextRequest) {
           session.permissions.has("employees.manage") &&
           m.status === "INVITED" &&
           !m.user.email &&
+          inviteRoleRefusal(rank, { roleKey: session.membership.roleKey, permissions: session.permissions }, m.role?.key ?? "EMPLOYEE") === null &&
           showMobileButton({
             session,
             targetUserId: m.userId,
@@ -476,9 +477,8 @@ export async function POST(req: NextRequest) {
         });
         return NextResponse.json({
           ok: true,
-          message: whatsappUrl
-            ? `${name} is on your team. Send them the invitation on WhatsApp. They'll sign in with their mobile number.`
-            : `${name} is on your team. You can't send on WhatsApp for them, so pass on the link. They'll sign in with their mobile number.`,
+          // The website's words (inviteEmployeeAction), so both say the same.
+          message: `${name} is on your team. No email address, so nothing was emailed. Send them the invitation on WhatsApp, or copy the link. They'll sign in with their mobile number.`,
           whatsappUrl,
           inviteLink: issued.link,
           employee,

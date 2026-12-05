@@ -40,6 +40,35 @@ export function lacksRolePermissions(
   return held.some((p) => !actor.permissions.has(p));
 }
 
+/**
+ * "Not above you": why an actor may not act on the account of someone holding
+ * `targetRoleKey` (reset their password, hand them a sign-in link). One rule
+ * for both: the person's role must not rank above the actor's, and a company's
+ * own role must not hold a permission the actor lacks (the Owner is exempt
+ * from the second). Null means allowed.
+ */
+export function roleAboveActor(
+  rank: RankFn,
+  actor: { roleKey: string; permissions: ReadonlySet<string> },
+  targetRoleKey: string,
+): "RANK" | "PERMISSIONS" | null {
+  if (rank(targetRoleKey) > rank(actor.roleKey)) return "RANK";
+  if (lacksRolePermissions(rank, actor, targetRoleKey)) return "PERMISSIONS";
+  return null;
+}
+
+/** Plain refusal for an invitation link (WhatsApp, Send again) for someone above the actor. */
+export function inviteRoleRefusal(
+  rank: RankFn,
+  actor: { roleKey: string; permissions: ReadonlySet<string> },
+  targetRoleKey: string,
+): string | null {
+  const why = roleAboveActor(rank, actor, targetRoleKey);
+  if (why === "RANK") return "You can't invite someone with more access than you.";
+  if (why === "PERMISSIONS") return "You can't invite someone who has permissions you don't have.";
+  return null;
+}
+
 /** The minimal slice of the database client this needs (and a test can fake). */
 interface RoleReader {
   role: {

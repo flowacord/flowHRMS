@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
-import { GIVE_REFUSAL, lacksRolePermissions, sessionRankFn } from "@/lib/roles/rank";
+import { GIVE_REFUSAL, inviteRoleRefusal, lacksRolePermissions, sessionRankFn } from "@/lib/roles/rank";
 import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
@@ -393,10 +393,18 @@ export async function resendInviteAction(input: {
     where: { id: input.membershipId, tenantId: session.tenant.id },
     include: {
       user: true,
+      role: { select: { key: true } },
       invites: { orderBy: { createdAt: "desc" }, take: 1 },
     },
   });
   if (!membership) return { ok: false, error: "That employee is no longer available." };
+  // A fresh link is a way into their account: the password-reset rule applies.
+  const roleRefusal = inviteRoleRefusal(
+    await sessionRankFn(session),
+    { roleKey: session.membership.roleKey, permissions: session.permissions },
+    membership.role.key,
+  );
+  if (roleRefusal) return { ok: false, error: roleRefusal };
   const latest = membership.invites[0];
   if (latest) {
     const gate = canResendInvite(
@@ -570,9 +578,19 @@ export async function resendExpiredInvitesAction(): Promise<BulkResendResult> {
   const batch = everyone.slice(0, BULK_RESEND_LIMIT);
 
   const results: BulkResendRow[] = [];
+  const rank = await sessionRankFn(session);
   for (const person of batch) {
     const row: BulkResendRow = { membershipId: person.membershipId, name: person.name, email: person.email, sent: false };
     results.push(row);
+    const roleRefusal = inviteRoleRefusal(
+      rank,
+      { roleKey: session.membership.roleKey, permissions: session.permissions },
+      person.roleKey,
+    );
+    if (roleRefusal) {
+      row.reason = roleRefusal;
+      continue;
+    }
     if (!person.email) {
       // Their invitation goes by WhatsApp, made when the admin presses it.
       // The list is already limited to people this viewer can see.

@@ -320,6 +320,9 @@ describe("settleAutoCheckOuts", () => {
       });
       expect(h.fill).toHaveBeenCalledWith("t1", "req9");
       expect(h.fill).toHaveBeenCalledWith("t1", "req10");
+      // Same rows in the same order every time.
+      expect(h.requestArgs[1]).toMatchObject({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+      expect(h.requestArgs[0]).toMatchObject({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
     });
 
     it("does nothing for approved requests when none is waiting, and with Auto check-out off", async () => {

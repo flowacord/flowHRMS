@@ -10,6 +10,8 @@ export const BULK_RESEND_LIMIT = 50;
 export interface ExpiredInvite {
   membershipId: string;
   userId: string;
+  /** Their role key, for the "not above you" rule. */
+  roleKey: string;
   name: string;
   email: string | null;
   phone: string | null;
@@ -35,6 +37,7 @@ export async function expiredInvites(
     select: {
       id: true,
       userId: true,
+      role: { select: { key: true } },
       user: { select: { displayName: true, email: true, phone: true } },
       invites: {
         orderBy: { createdAt: "desc" },
@@ -48,6 +51,7 @@ export async function expiredInvites(
     .map((m) => ({
       membershipId: m.id,
       userId: m.userId,
+      roleKey: m.role.key,
       name: m.user.displayName,
       email: m.user.email || null,
       phone: m.user.phone,

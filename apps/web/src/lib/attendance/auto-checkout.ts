@@ -272,6 +272,7 @@ async function finishUnfinishedOvertime(tenantId: string, membershipId?: string)
         punch: { checkOutAt: { not: null } },
       },
       select: { id: true, punch: { select: { checkOutAt: true, checkOutOutcome: true } } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: BATCH,
     });
     for (const request of stuck) {
@@ -302,6 +303,8 @@ async function finishUnfinishedOvertime(tenantId: string, membershipId?: string)
         punch: { checkOutAt: { not: null } },
       },
       select: { id: true },
+      // Oldest first, so the same rows are taken in the same order every time.
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: BATCH,
     });
     for (const request of unpaid) {

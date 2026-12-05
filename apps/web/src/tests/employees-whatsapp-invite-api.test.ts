@@ -242,6 +242,7 @@ describe("POST /api/v1/employees/[membershipId]/invite-whatsapp", () => {
     id: MEMBER_ID,
     userId: "33333333-3333-4333-8333-333333333333",
     status: "INVITED",
+    role: { key: "EMPLOYEE" },
     user: { displayName: "Asha Verma", phone: FULL, email: null },
     invites: [] as unknown[],
   };
@@ -289,6 +290,22 @@ describe("POST /api/v1/employees/[membershipId]/invite-whatsapp", () => {
     const res = await inviteWhatsApp(post(url, {}), params(MEMBER_ID));
     expect(res.status).toBe(403);
     expect(h.issueLink).not.toHaveBeenCalled();
+  });
+
+  it("HR is refused for an invited Admin, and a custom role with permissions the actor lacks", async () => {
+    h.session.membership.roleKey = "HR";
+    h.db.tenantMembership.findFirst.mockResolvedValue({ ...invited, role: { key: "ADMIN" } });
+    let res = await inviteWhatsApp(post(url, {}), params(MEMBER_ID));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("You can't invite someone with more access than you.");
+    h.session.membership.roleKey = "ADMIN";
+    h.db.role.findMany.mockResolvedValue([{ key: "ACCOUNTS", permissions: [{ permission: { key: "payroll.run" } }] }] as never);
+    h.db.tenantMembership.findFirst.mockResolvedValue({ ...invited, role: { key: "ACCOUNTS" } });
+    res = await inviteWhatsApp(post(url, {}), params(MEMBER_ID));
+    expect(res.status).toBe(403);
+    expect(h.issueLink).not.toHaveBeenCalled();
+    h.session.membership.roleKey = "OWNER";
+    expect((await inviteWhatsApp(post(url, {}), params(MEMBER_ID))).status).toBe(200);
   });
 
   it("someone with an email goes by email, not WhatsApp", async () => {
@@ -350,6 +367,13 @@ describe("GET /api/v1/employees — canInviteOnWhatsApp flag", () => {
     h.db.tenantMembership.findMany.mockResolvedValue([row({})] as never);
     const body = await (await employeesGET(new NextRequest("http://localhost/api/v1/employees"))).json();
     expect(body.data[0].canInviteOnWhatsApp).toBe(true);
+  });
+
+  it("is not set when the invited person's role is above the viewer's", async () => {
+    h.session.membership.roleKey = "HR";
+    h.db.tenantMembership.findMany.mockResolvedValue([row({ role: { key: "ADMIN", name: "Admin", permissions: [] } })] as never);
+    const body = await (await employeesGET(new NextRequest("http://localhost/api/v1/employees"))).json();
+    expect(body.data[0].canInviteOnWhatsApp).toBe(false);
   });
 
   it("is not set for someone who has an email, has joined, or to a viewer who may not see numbers", async () => {

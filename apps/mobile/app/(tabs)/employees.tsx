@@ -540,7 +540,7 @@ export default function EmployeesScreen() {
                 <Text style={[styles.modalSubtitle, { color: t.colors.textSecondary, marginTop: 6 }]}>
                   {formEmail.trim()
                     ? `They'll get an email at ${formEmail.trim()} to set their own password.`
-                    : "No email? They'll sign in with their mobile number, and you'll send them the invitation on WhatsApp."}
+                    : `${formName.trim() || 'This person'} will be added with their mobile number as their sign-in. You'll get a link to send them on WhatsApp.`}
                 </Text>
               </View>
 
