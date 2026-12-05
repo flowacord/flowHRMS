@@ -121,7 +121,9 @@ import {
   fixedEmail,
   loadTestCompany,
   throwawayEmail,
-  type TestCompany, uniqueTestMobile } from "./integration-fixtures";
+  type TestCompany,
+  uniqueTestMobile,
+} from "./integration-fixtures";
 
 type UserStatus = "ACTIVE" | "INVITED" | "SUSPENDED" | "DEACTIVATED";
 type MemberStatus = "ACTIVE" | "INVITED" | "SUSPENDED" | "DEACTIVATED";

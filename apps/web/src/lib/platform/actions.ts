@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { indianMobileE164 } from "@flowhrms/validation";
 import { getDb } from "@/lib/db";
 import { requirePlatformAdmin } from "@/lib/authz/guard";
 import { provisionTenant } from "./provision";
@@ -18,11 +19,17 @@ export async function createTenantAction(input: {
   name: string;
   ownerName: string;
   ownerEmail: string;
+  /** The owner's mobile, E.164 from the MobileInput. Required. */
+  ownerMobile: string;
   slug?: string;
   timezone?: string;
   fromDemoRequestId?: string;
 }): Promise<Result> {
   const session = await requirePlatformAdmin();
+  const mobile = indianMobileE164.safeParse(input.ownerMobile);
+  if (!mobile.success) {
+    return { ok: false, error: mobile.error.issues[0]?.message ?? "Enter the owner's mobile number.", field: "ownerMobile" };
+  }
   const db = getDb();
 
   const origin =
@@ -33,6 +40,7 @@ export async function createTenantAction(input: {
     name: input.name,
     ownerName: input.ownerName,
     ownerEmail: input.ownerEmail,
+    ownerMobile: mobile.data,
     slug: input.slug,
     timezone: input.timezone,
     origin,

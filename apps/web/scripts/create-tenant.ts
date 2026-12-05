@@ -17,6 +17,7 @@
  *     --name "Acme Hardware" \
  *     --owner-email owner@acme.example \
  *     --owner-name "Priya Shah" \
+ *     --mobile=+919876543210 \
  *     [--slug acme-hardware] [--timezone Asia/Kolkata] [--dry-run]
  */
 import { config as loadEnv } from "dotenv";
@@ -31,6 +32,9 @@ function arg(flag: string): string | undefined {
   return i === -1 ? undefined : process.argv[i + 1];
 }
 const dryRun = process.argv.includes("--dry-run");
+// --mobile=+91XXXXXXXXXX: the owner's number. Needed when the owner is a new
+// user (users.phone is required); an existing owner keeps theirs.
+const mobile = process.argv.find((a) => a.startsWith("--mobile="))?.slice("--mobile=".length);
 
 const name = arg("name");
 const ownerEmail = arg("owner-email");
@@ -44,8 +48,13 @@ const origin =
 if (!name || !ownerEmail || !ownerName) {
   console.error(
     "Required: --name <company> --owner-email <email> --owner-name <person>\n" +
-      "Optional: --slug --timezone (default Asia/Kolkata) --origin --dry-run",
+      "Optional: --mobile=+91XXXXXXXXXX (required when the owner is new) --slug --timezone (default Asia/Kolkata) --origin --dry-run",
   );
+  process.exit(1);
+}
+
+if (mobile !== undefined && !/^\+91[6-9][0-9]{9}$/.test(mobile)) {
+  console.error("--mobile must look like +919876543210 (+91, then 10 digits starting 6-9).");
   process.exit(1);
 }
 
@@ -70,6 +79,7 @@ async function main() {
     name: name!,
     ownerName: ownerName!,
     ownerEmail: ownerEmail!,
+    ownerMobile: mobile,
     slug,
     timezone,
     origin,

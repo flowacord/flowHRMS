@@ -117,7 +117,9 @@ import {
   loadTestCompany,
   throwawayEmail,
   type TestCompany,
-  type TestPerson, uniqueTestMobile } from "./integration-fixtures";
+  type TestPerson,
+  uniqueTestMobile,
+} from "./integration-fixtures";
 
 function get(url: string, who: TestPerson | null, tenantId: string | null, extra: Record<string, string> = {}) {
   return new NextRequest(`http://localhost:3000${url}`, {
