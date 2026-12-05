@@ -131,6 +131,7 @@ export const DECIDING_PERMISSION: Record<ActionKind, PermissionKey> = {
   FIELD_TRIP: "fieldvisits.view",
   // Reviewers of attendance also review overtime.
   OVERTIME_REQUEST: "attendance.review",
+  MOBILE_CHANGE: "employees.mobile_change.approve",
 };
 
 /**

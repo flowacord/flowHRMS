@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { checkAccess } from "@/lib/authz/guard";
 import { canSee } from "@/lib/authz/scope";
+import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { getDb } from "@/lib/db";
 import { devFixtureOffline } from "@/lib/auth/fixture";
@@ -25,8 +26,14 @@ import { PhotoCard } from "./PhotoCard";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { SensitivePanel } from "./SensitivePanel";
 import { InvitePanel } from "./InvitePanel";
+import { ResetPasswordButton } from "./ResetPasswordButton";
+import { resetPasswordRefusal } from "@/lib/auth/password-reset";
 import { DesignationPanel } from "./DesignationPanel";
 import { SetSalaryCard } from "@/components/payroll/SetSalaryCard";
+import { maskMobile } from "@flowhrms/validation";
+import { Alert } from "@/components/ui/Alert";
+import { RequestNumberChangeForm } from "@/components/users/RequestNumberChangeForm";
+import { MOBILE_CHANGE_NOT_ALLOWED, mobileChangeRefusal } from "@/lib/users/mobile-change/policy";
 import { getPolicy } from "@/lib/policies";
 import { resolvePayMode, type PaySetupPolicy } from "@/lib/payroll/simple";
 
@@ -78,7 +85,45 @@ export default async function EmployeeProfilePage({
   if (!member) notFound();
   // Outside a Manager's team the person does not exist for them — the same
   // answer as a wrong id, so the page reveals nothing (lib/authz/scope.ts).
-  if (!canSee(await loadRecordScope(session), session.membership.id, member.id)) notFound();
+  const scope = await loadRecordScope(session);
+  if (!canSee(scope, session.membership.id, member.id)) notFound();
+  const canShowMobile = showMobileButton({
+    session,
+    targetUserId: member.userId,
+    hasPhone: Boolean(member.user.phone),
+    screen: "employee",
+    // Looked up in this company above; the hidden support member is not a person.
+    sameCompany: member.status !== "SUPPORT",
+    inReportingLine: scope === "all" || scope.has(member.id),
+  });
+
+  // "Request number change" is offered to whoever the server would let raise
+  // one for this person (the same rule as raiseMobileChange, with a
+  // stand-in number so only who-may-ask decides), never to Flowacord support.
+  const openChange = await db.mobileChangeRequest.findFirst({
+    where: { userId: member.userId, status: "PENDING" },
+    select: { newPhone: true },
+  });
+  const standIn = member.user.phone === "+916000000000" ? "+916000000001" : "+916000000000";
+  const canRequestChange =
+    !session.support &&
+    session.source !== "support" &&
+    ["ACTIVE", "INVITED", "SUSPENDED"].includes(member.status) &&
+    member.user.status !== "DELETED" &&
+    mobileChangeRefusal({
+      actorUserId: session.user.id,
+      targetUserId: member.userId,
+      actorRoleKey: session.membership.roleKey,
+      targetRoleKey: member.role.key,
+      actorInReportingLine: scope === "all" || scope.has(member.id),
+      hasOpenRequest: false,
+      newPhone: standIn,
+      currentPhone: member.user.phone,
+      newPhoneTaken: false,
+    }) !== MOBILE_CHANGE_NOT_ALLOWED;
+
+  // "Reset password": the same single gate the action uses.
+  const canResetPassword = (await resetPasswordRefusal(session, member, scope)) === null;
 
   const latestInvite = member.invites[0];
   // Never invited, and the company's invitations wait for its owner to
@@ -203,6 +248,7 @@ export default async function EmployeeProfilePage({
               : computeInviteStatus(latestInvite ?? null, new Date(), inviteHeld)
         }
         held={inviteHeld}
+        whatsAppAllowed={canManage && !member.user.email && canShowMobile}
         sentAt={
           latestInvite?.sentAt
             ? formatDay(latestInvite.sentAt, tz)
@@ -220,6 +266,10 @@ export default async function EmployeeProfilePage({
         canManage={canManage}
         deactivateLock={statusLock}
       />
+
+      {canResetPassword && (
+        <ResetPasswordButton membershipId={member.id} employeeName={member.user.displayName} />
+      )}
 
       <PhotoCard
         tenantId={session.tenant.id}
@@ -246,11 +296,14 @@ export default async function EmployeeProfilePage({
       <EmployeeForm
         canManage={canManage}
         statusLock={statusLock}
+        canShowMobile={canShowMobile}
+        mobileTenantId={session.tenant.id}
         member={{
           id: member.id,
+          userId: member.userId,
           displayName: member.user.displayName,
           email: member.user.email,
-          phone: member.user.phone,
+          phone: maskMobile(member.user.phone),
           employeeCode: member.employeeCode,
           departmentId: member.departmentId,
           bloodGroup: member.bloodGroup,
@@ -272,6 +325,22 @@ export default async function EmployeeProfilePage({
           name: m.user.displayName,
         }))}
       />
+
+      {canRequestChange && (
+        <Card>
+          <CardHeader
+            title="Request number change"
+            meta="Their mobile number is how they sign in, so a change needs approval."
+          />
+          {openChange ? (
+            <Alert variant="info" title="Waiting for approval.">
+              Requested change to {maskMobile(openChange.newPhone)}. The number stays the same until it is approved.
+            </Alert>
+          ) : (
+            <RequestNumberChangeForm targetUserId={member.userId} />
+          )}
+        </Card>
+      )}
 
       {canSetSalary && (
         <SetSalaryCard

@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fieldErrors, signInSchema } from "@flowhrms/validation";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { signInPassword } from "@flowhrms/validation";
+import { attemptSignIn, isHiddenSignInAddress, SIGN_IN_TOO_MANY, SIGN_IN_WRONG } from "@/lib/auth/sign-in-identifier";
 import { getDb } from "@/lib/db";
-import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
+import { rateLimitResponse } from "@/lib/security/rate-limiter";
 import { mediaUrl } from "@/lib/media/urls";
 
 export const dynamic = "force-dynamic";
+
+const WRONG = SIGN_IN_WRONG;
 
 /** The signed-in user's profile returned to the mobile app. */
 interface SignInProfile {
@@ -23,10 +25,13 @@ interface SignInProfile {
  * Mobile Sign-In Route (POST /api/v1/auth/sign-in)
  * Validates credentials via Supabase Auth. There are no demo accounts.
  *
+ * Sign in with an email OR an Indian mobile number: `{ identifier, password }`.
+ * Phone builds from before mobile sign-in send `{ email, password }`; that
+ * is still read as the identifier.
+ *
  * WHY THIS EXISTS (and why the web works differently):
- * The web app signs in CLIENT-SIDE — the browser calls Supabase Auth
- * directly (see SignInForm.tsx → supabase.auth.signInWithPassword).
- * That works because the browser has cookies and can store a session.
+ * The web app signs in through a server action that sets session cookies
+ * (see (auth)/sign-in/actions.ts). The mobile app has no cookies.
  *
  * The mobile app (Expo Go) cannot use Supabase's cookie-based browser
  * flow. Instead it calls THIS server route, which tries Supabase Auth
@@ -46,16 +51,6 @@ export async function OPTIONS() {
 }
 
 export async function POST(req: NextRequest) {
-  // Rate limiting: 5 attempts per 60 seconds per IP to prevent credential stuffing
-  const rateLimit = await checkRateLimit(req, {
-    action: "auth:sign-in",
-    maxRequests: 5,
-    windowSeconds: 60,
-  });
-  if (!rateLimit.allowed) {
-    return rateLimitResponse(rateLimit);
-  }
-
   const startTime = Date.now();
   console.log("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
   console.log("📱 POST /api/v1/auth/sign-in");
@@ -63,63 +58,41 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json().catch(() => ({}));
-    // The shared sign-in rules (@flowhrms/validation signInSchema): a valid
-    // email, and any non-empty password — never the new-password rules, so
-    // an older password still signs in.
-    const parsed = signInSchema.safeParse(body);
-    if (!parsed.success) {
-      console.log("❌ Missing or malformed email or password — returning 400");
+    // Both fields are needed; whether the identifier is a real email or
+    // number is not said here, so a failure can't tell them apart.
+    const rawIdentifier = body?.identifier ?? body?.email;
+    const identifier = typeof rawIdentifier === "string" ? rawIdentifier.trim() : "";
+    const parsedPassword = signInPassword.safeParse(body?.password);
+    if (!identifier || !parsedPassword.success) {
+      console.log("❌ Missing identifier or password — returning 400");
       return NextResponse.json(
         {
           ok: false,
-          error: parsed.error.issues[0]?.message ?? "Email and password are required.",
-          fieldErrors: fieldErrors(parsed.error),
+          error: "Email or mobile number and password are required.",
+          fieldErrors: {
+            ...(identifier ? {} : { identifier: "Enter your email or mobile number." }),
+            ...(parsedPassword.success ? {} : { password: parsedPassword.error.issues[0]?.message ?? "Enter your password." }),
+          },
         },
         { status: 400 }
       );
     }
-    const { email, password } = parsed.data;
-
-    // Per account as well as per address: the address can be made up, the
-    // account being guessed at can't (lib/security/rate-limiter.ts).
-    const accountLimit = await checkRateLimit(req, {
-      action: "auth:sign-in:account",
-      identifier: email,
-      maxRequests: 10,
-      windowSeconds: 15 * 60,
-    });
-    if (!accountLimit.allowed) {
-      return rateLimitResponse(accountLimit);
-    }
-
+    const password = parsedPassword.data;
     // Try Supabase Auth if credentials configured (with timeout to avoid 408s)
     console.log("\n🔌 Step 1: Attempting Supabase Auth...");
 
-    const supabase = await createSupabaseServerClient();
-    console.log(`   Supabase client created: ${supabase ? "✅ yes" : "⚠️  null (keys missing)"}`);
+    // Rate limits, address lookup and the password check are shared with the
+    // website (attemptSignIn): one scheme, one generic failure.
+    const attempt = await attemptSignIn(identifier, password, req);
+    if (!attempt.ok) {
+      if (attempt.error === SIGN_IN_TOO_MANY) return rateLimitResponse(attempt.limited);
+      return NextResponse.json({ ok: false, error: WRONG }, { status: 401 });
+    }
+    const data = attempt.data;
 
-    if (supabase) {
+    {
       try {
-        console.log("   ⏳ Calling supabase.auth.signInWithPassword (5s timeout)...");
-        const authPromise = supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Supabase auth timeout")), 5000)
-        );
-        const { data, error } = await Promise.race([authPromise, timeoutPromise]) as Awaited<typeof authPromise>;
-
-        const elapsed = Date.now() - startTime;
-        console.log(`   ⏱️  Supabase responded in ${elapsed}ms`);
-
-        if (error) {
-          console.log(`   ⚠️  Supabase auth error: ${error.message}`);
-          return NextResponse.json(
-            { ok: false, error: "Invalid work email or password." },
-            { status: 401 }
-          );
-        } else if (data.user) {
+        if (data.user) {
           console.log("   ✅ Supabase auth SUCCESS");
 
           let realProfile: SignInProfile | null = null;
@@ -176,10 +149,13 @@ export async function POST(req: NextRequest) {
               console.warn("Could not resolve photoUrl on sign in:", photoErr);
             }
 
+            // A made-up sign-in address (people with no email) is never shown.
+            const realEmail =
+              data.user.email && !isHiddenSignInAddress(data.user.email) ? data.user.email : undefined;
             realProfile = {
               id: dbUser?.id || data.user.id,
-              email: dbUser?.email || data.user.email,
-              name: dbUser?.displayName || data.user.user_metadata?.name || (isOwner ? "Admin" : email.split("@")[0]),
+              email: dbUser?.email || realEmail,
+              name: dbUser?.displayName || data.user.user_metadata?.name || (isOwner ? "Admin" : realEmail?.split("@")[0] || "Employee"),
               role: activeMembership.role?.name || (isOwner ? "Owner" : "Employee"),
               employeeCode: activeMembership.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
               photoUrl,
@@ -226,7 +202,7 @@ export async function POST(req: NextRequest) {
     console.log(`   ❌ Authentication failed — returning 401 (${elapsed}ms)`);
     console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
     return NextResponse.json(
-      { ok: false, error: "Invalid work email or password." },
+      { ok: false, error: WRONG },
       { status: 401 }
     );
   } catch (err: unknown) {

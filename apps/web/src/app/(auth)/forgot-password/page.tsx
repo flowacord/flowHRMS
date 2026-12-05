@@ -25,7 +25,7 @@ export default function ForgotPasswordPage() {
         Reset password
       </h1>
       <p className="mt-2 text-body text-text-secondary">
-        We&apos;ll email you a link to set a new password.
+        Enter your email or mobile number to set a new password.
       </p>
 
       <div className="mt-7">

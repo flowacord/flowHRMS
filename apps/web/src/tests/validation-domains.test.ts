@@ -48,7 +48,10 @@ describe("sign-up (app)", () => {
     const parsed = appSignUpSchema.parse(good);
     expect(parsed.email).toBe("amit@bookdepot.in");
     expect(parsed.mobileNumber).toBe("9876543210");
-    expect(appSignUpSchema.parse({ ...good, mobileNumber: "" }).mobileNumber).toBeUndefined();
+  });
+  it("refuses a missing mobile", () => {
+    expect(errorsOf(appSignUpSchema, { ...good, mobileNumber: "" }).mobileNumber).toMatch(/Indian mobile/);
+    expect(errorsOf(appSignUpSchema, { ...good, mobileNumber: undefined }).mobileNumber).toMatch(/Indian mobile/);
   });
   it("refuses a weak password, a foreign mobile and a bad email", () => {
     expect(errorsOf(appSignUpSchema, { ...good, password: "password" }).password).toMatch(/number/);
@@ -78,8 +81,9 @@ describe("employees", () => {
     expect(errorsOf(inviteEmployeeSchema, { ...invite, designationId: "" }).designationId).toBe("Choose a designation.");
     expect(ok(inviteEmployeeSchema, { ...invite, email: "ravi@" })).toBe(false);
   });
-  it("app add: needs a name and an email; the mobile is optional", () => {
-    expect(addEmployeeSchema.parse({ name: "Ravi Kumar", email: "Ravi@Shop.in" }).mobile).toBeUndefined();
+  it("app add: needs a name, an email and a mobile", () => {
+    expect(ok(addEmployeeSchema, { name: "Ravi Kumar", email: "Ravi@Shop.in" })).toBe(false);
+    expect(ok(addEmployeeSchema, { name: "Ravi Kumar", email: "Ravi@Shop.in", mobile: "" })).toBe(false);
     expect(addEmployeeSchema.parse({ name: "Ravi Kumar", email: "ravi@shop.in", mobile: "9876543210" }).mobile).toBe("+919876543210");
     expect(ok(addEmployeeSchema, { name: "Ravi Kumar" })).toBe(false);
     expect(ok(addEmployeeSchema, { name: "R", email: "ravi@shop.in" })).toBe(false);

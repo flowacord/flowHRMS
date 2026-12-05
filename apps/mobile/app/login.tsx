@@ -10,7 +10,6 @@ import {
   KeyboardAvoidingView,
   Keyboard,
   Platform,
-  Modal,
   LayoutAnimation,
   BackHandler,
 } from 'react-native';
@@ -25,11 +24,8 @@ import {
   EyeOff,
   Building2,
   User,
-  Phone,
   CheckCircle2,
   ArrowRight,
-  X,
-  Sparkles,
 } from 'lucide-react-native';
 import { getTheme, FlowTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -38,14 +34,16 @@ import { CONSENT_CODES, type ShownNotices } from '@/lib/consent-notice';
 import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/lib/auth-context';
 import { FlowHRMSLogo } from '@/components/brand/FlowHRMSLogo';
-import { supabase } from '@/lib/supabase';
 import { LEGAL_URLS, openWebPage } from '@/lib/legal';
-import { appSignUpSchema, forgotPasswordSchema, PASSWORD_RULE, signInSchema } from '@flowhrms/validation';
+import { appSignUpSchema, parseSignInIdentifier, PASSWORD_RULE, signInPassword } from '@flowhrms/validation';
 import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
 import { FieldError, FieldHint } from '@/components/ui/FieldError';
+import { MobileInput } from '@/components/ui/MobileInput';
 
 type AuthMode = 'sign-in' | 'sign-up';
+/** The remembered sign-in (email or mobile number), only when the person asks. Key kept from older builds. */
 const SAVED_EMAIL_KEY = '@flowhrms_saved_email';
+const IDENTIFIER_INVALID = 'Enter a valid email address or mobile number.';
 
 /**
  * Mobile Authentication Screen
@@ -76,11 +74,11 @@ export default function LoginScreen() {
   const [mode, setMode] = useState<AuthMode>('sign-in');
   const [loading, setLoading] = useState(false);
 
-  // Sign In Form State (Generalized - no hardcoded demo credentials)
-  const [email, setEmail] = useState('');
+  // Sign In Form State: an email or an Indian mobile number, as typed.
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  // Off unless the person asks: on a shared phone, a remembered email is
+  // Off unless the person asks: on a shared phone, a remembered sign-in is
   // shown to whoever opens the app next.
   const [rememberMe, setRememberMe] = useState(false);
   const [focusedInput, setFocusedInput] = useState<string | null>(null);
@@ -89,7 +87,8 @@ export default function LoginScreen() {
   const [companyName, setCompanyName] = useState('');
   const [fullName, setFullName] = useState('');
   const [workEmail, setWorkEmail] = useState('');
-  const [mobileNumber, setMobileNumber] = useState('');
+  /** E.164 from the mobile box, or null while it isn't a valid number. */
+  const [mobileNumber, setMobileNumber] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [teamSize, setTeamSize] = useState('11-50');
@@ -101,15 +100,11 @@ export default function LoginScreen() {
   const consentAgreed = consentChoices !== null && consentShown !== null;
 
   // Modals
-  const [forgotModalVisible, setForgotModalVisible] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotSending, setForgotSending] = useState(false);
   const [consentModalVisible, setConsentModalVisible] = useState(false);
 
   // Messages next to the fields, from the shared schemas or the server's 400.
   const signInErrors = useFieldErrors();
   const signUpErrors = useFieldErrors();
-  const forgotErrors = useFieldErrors();
 
   const scrollViewRef = useRef<ScrollView>(null);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -120,7 +115,7 @@ export default function LoginScreen() {
       try {
         const saved = await SecureStore.getItemAsync(SAVED_EMAIL_KEY);
         if (saved) {
-          setEmail(saved);
+          setIdentifier(saved);
           setRememberMe(true);
         }
       } catch {}
@@ -156,35 +151,39 @@ export default function LoginScreen() {
     setTimeout(() => {
       if (field === 'password' || field === 'newPassword' || field === 'mobile') {
         scrollViewRef.current?.scrollToEnd({ animated: true });
-      } else if (field === 'email' || field === 'workEmail' || field === 'fullName' || field === 'company') {
+      } else if (field === 'identifier' || field === 'workEmail' || field === 'fullName' || field === 'company') {
         scrollViewRef.current?.scrollTo({ y: 30, animated: true });
       }
     }, 120);
   };
 
   const handleSignIn = async () => {
-    // A password is sent exactly as typed: spaces can be part of it.
-    // signInSchema only checks it is not empty, never the new-password rules.
-    const checked = validateForm(signInSchema, { email, password });
-    if (!checked.ok) {
-      signInErrors.setErrors(checked.errors);
+    // A password is sent exactly as typed: spaces can be part of it, and only
+    // "not empty" is checked here, never the new-password rules.
+    const who = parseSignInIdentifier(identifier);
+    const pass = signInPassword.safeParse(password);
+    if (who.kind === 'invalid' || !pass.success) {
+      signInErrors.setErrors({
+        ...(who.kind === 'invalid' ? { identifier: IDENTIFIER_INVALID } : {}),
+        ...(pass.success ? {} : { password: pass.error.issues[0]?.message ?? 'Enter your password.' }),
+      });
       return;
     }
     signInErrors.resetErrors();
-    const trimmedEmail = checked.data.email;
+    const typed = identifier.trim();
 
     setLoading(true);
     try {
-      // Save or clear remembered email
+      // Save or clear the remembered sign-in
       if (rememberMe) {
-        await SecureStore.setItemAsync(SAVED_EMAIL_KEY, trimmedEmail).catch(() => {});
+        await SecureStore.setItemAsync(SAVED_EMAIL_KEY, typed).catch(() => {});
       } else {
         await SecureStore.deleteItemAsync(SAVED_EMAIL_KEY).catch(() => {});
       }
 
-      const res = await signIn(trimmedEmail, password);
+      const res = await signIn(typed, password);
       setLoading(false);
-      const serverErrors = shownFieldErrors(res.fieldErrors, ['email', 'password']);
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['identifier', 'password']);
 
       if (res.ok) {
         toast.success('Welcome back!');
@@ -192,7 +191,7 @@ export default function LoginScreen() {
       } else if (serverErrors) {
         signInErrors.setErrors(serverErrors);
       } else {
-        toast.error(res.error || 'Invalid email or password. Please verify and try again.');
+        toast.error(res.error || 'Wrong email/mobile or password.');
       }
     } catch {
       setLoading(false);
@@ -205,7 +204,8 @@ export default function LoginScreen() {
       companyName,
       fullName,
       email: workEmail,
-      mobileNumber,
+      // Null (not a valid number yet) fails the shared rule with its message.
+      mobileNumber: mobileNumber ?? '',
       password: newPassword,
       teamSize,
       industry: 'General Enterprise',
@@ -247,7 +247,7 @@ export default function LoginScreen() {
 
       if (res.ok && res.needsSignIn) {
         toast.success('Company workspace created! Please sign in with your new email and password.');
-        setEmail(checked.data.email);
+        setIdentifier(checked.data.email);
         setMode('sign-in');
       } else if (res.ok) {
         toast.success('Company workspace created! Welcome to FlowHRMS.');
@@ -267,40 +267,6 @@ export default function LoginScreen() {
       setLoading(false);
       toast.error('Unable to connect. Please check your internet connection.');
     }
-  };
-
-  /**
-   * The same reset the website's Forgot password page sends: Supabase emails
-   * a link that opens the website's /reset page to choose a new password.
-   * The message is the same whether or not the address has an account, so
-   * this screen can't be used to find out who does.
-   */
-  const handleSendResetLink = async () => {
-    const checked = validateForm(forgotPasswordSchema, { email: forgotEmail });
-    if (!checked.ok) {
-      forgotErrors.setErrors(checked.errors);
-      return;
-    }
-    forgotErrors.resetErrors();
-    const email = checked.data.email;
-    setForgotSending(true);
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: LEGAL_URLS.passwordReset,
-    });
-    setForgotSending(false);
-    if (error && /rate|limit|too many/i.test(error.message)) {
-      toast.error('Too many attempts', 'Please wait a few minutes before asking for another link.');
-      return;
-    }
-    if (error && /network|fetch/i.test(error.message)) {
-      toast.error('Unable to connect. Please check your internet connection.');
-      return;
-    }
-    toast.success(
-      'Check your email',
-      `If ${email} has a FlowHRMS account, a reset link is on its way. It opens the FlowHRMS website.`,
-    );
-    setForgotModalVisible(false);
   };
 
   return (
@@ -402,40 +368,43 @@ export default function LoginScreen() {
                   },
                 ]}
               >
-                {/* Email or Employee Code */}
+                {/* Email or mobile number */}
                 <View style={styles.inputGroup}>
                   <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    Work Email
+                    Email or mobile number
                   </Text>
                   <View
                     style={[
                       styles.inputWrapper,
                       {
                         backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: signInErrors.errors.email
+                        borderColor: signInErrors.errors.identifier
                           ? t.colors.status.error.fg
-                          : focusedInput === 'email' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
+                          : focusedInput === 'identifier' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
                       },
                     ]}
                   >
-                    <Mail size={18} color={focusedInput === 'email' ? FlowTheme.colors.brandPrimary : t.colors.textTertiary} />
+                    <User size={18} color={focusedInput === 'identifier' ? FlowTheme.colors.brandPrimary : t.colors.textTertiary} />
                     <TextInput
                       style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="name@company.com"
+                      placeholder="name@company.com or 98765 43210"
                       placeholderTextColor={t.colors.textTertiary}
-                      value={email}
+                      value={identifier}
                       onChangeText={(v) => {
-                        setEmail(v);
-                        signInErrors.clearError('email');
+                        setIdentifier(v);
+                        signInErrors.clearError('identifier', 'email');
                       }}
                       keyboardType="email-address"
+                      textContentType="username"
+                      autoComplete="username"
                       autoCapitalize="none"
                       autoCorrect={false}
-                      onFocus={() => handleInputFocus('email')}
+                      onFocus={() => handleInputFocus('identifier')}
                       onBlur={() => setFocusedInput(null)}
+                      accessibilityLabel="Email or mobile number"
                     />
                   </View>
-                  <FieldError message={signInErrors.errors.email} />
+                  <FieldError message={signInErrors.errors.identifier ?? signInErrors.errors.email} />
                 </View>
 
                 {/* Password */}
@@ -499,18 +468,14 @@ export default function LoginScreen() {
                     {rememberMe && <CheckCircle2 size={13} color="#FFFFFF" />}
                   </View>
                   <Text style={[styles.rememberText, { color: t.colors.textSecondary }]}>
-                    Remember my email on this device
+                    Remember me on this device
                   </Text>
                 </TouchableOpacity>
 
-                {/* Forgot password — the reset modal was unreachable without this */}
+                {/* Forgot password: email link, SMS code, or ask your admin */}
                 <TouchableOpacity
                   style={styles.forgotRow}
-                  onPress={() => {
-                    setForgotEmail(email.trim());
-                    forgotErrors.resetErrors();
-                    setForgotModalVisible(true);
-                  }}
+                  onPress={() => router.push('/forgot-password' as never)}
                   accessibilityRole="button"
                 >
                   <Text style={[styles.forgotLink, { color: FlowTheme.colors.brandPrimary }]}>
@@ -653,40 +618,19 @@ export default function LoginScreen() {
                   <FieldError message={signUpErrors.errors.email} />
                 </View>
 
-                {/* Mobile Number */}
+                {/* Mobile number: required, unique, entered with the country picker */}
                 <View style={styles.inputGroup}>
-                  <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                    Mobile Number
-                  </Text>
-                  <View
-                    style={[
-                      styles.inputWrapper,
-                      {
-                        backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                        borderColor: signUpErrors.errors.mobileNumber
-                          ? t.colors.status.error.fg
-                          : focusedInput === 'mobile' ? FlowTheme.colors.brandPrimary : t.colors.borderDefault,
-                      },
-                    ]}
-                  >
-                    <Phone size={18} color={t.colors.textTertiary} />
-                    <Text style={[styles.phonePrefix, { color: t.colors.textSecondary }]}>+91</Text>
-                    <TextInput
-                      style={[styles.textInput, { color: t.colors.textPrimary }]}
-                      placeholder="98765 43210"
-                      placeholderTextColor={t.colors.textTertiary}
-                      value={mobileNumber}
-                      onChangeText={(v) => {
-                        setMobileNumber(v);
-                        signUpErrors.clearError('mobileNumber');
-                      }}
-                      keyboardType="phone-pad"
-                      maxLength={14}
-                      onFocus={() => handleInputFocus('mobile')}
-                      onBlur={() => setFocusedInput(null)}
-                    />
-                  </View>
-                  <FieldError message={signUpErrors.errors.mobileNumber} />
+                  <MobileInput
+                    label="Mobile number"
+                    required
+                    defaultValue={mobileNumber ?? undefined}
+                    onFocus={() => handleInputFocus('mobile')}
+                    onChange={(v) => {
+                      setMobileNumber(v);
+                      signUpErrors.clearError('mobileNumber');
+                    }}
+                    error={signUpErrors.errors.mobileNumber}
+                  />
                 </View>
 
                 {/* Create Password */}
@@ -863,75 +807,6 @@ export default function LoginScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-
-      {/* Forgot Password Modal */}
-      <Modal visible={forgotModalVisible} animationType="fade" transparent>
-        <View style={styles.modalBackdrop}>
-          <View
-            style={[
-              styles.modalCard,
-              {
-                backgroundColor: isDark ? FlowTheme.colors.surfaceDefault : t.colors.surfaceDefault,
-                borderColor: t.colors.borderDefault,
-              },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: t.colors.textPrimary }]}>Reset Password</Text>
-              <TouchableOpacity onPress={() => setForgotModalVisible(false)}>
-                <X size={20} color={t.colors.textSecondary} />
-              </TouchableOpacity>
-            </View>
-            <Text style={[styles.modalSubhead, { color: t.colors.textSecondary }]}>
-              Enter your work email address to receive password recovery instructions.
-            </Text>
-
-            <View
-              style={[
-                styles.inputWrapper,
-                {
-                  backgroundColor: isDark ? FlowTheme.colors.surfaceSunken : t.colors.surfaceSunken,
-                  borderColor: forgotErrors.errors.email ? t.colors.status.error.fg : t.colors.borderDefault,
-                  marginTop: 16,
-                },
-              ]}
-            >
-              <Mail size={18} color={t.colors.textTertiary} />
-              <TextInput
-                style={[styles.textInput, { color: t.colors.textPrimary }]}
-                placeholder="name@company.com"
-                placeholderTextColor={t.colors.textTertiary}
-                value={forgotEmail}
-                onChangeText={(v) => {
-                  setForgotEmail(v);
-                  forgotErrors.clearError('email');
-                }}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-            </View>
-            <FieldError message={forgotErrors.errors.email} />
-            <View style={{ height: 16 }} />
-
-            <TouchableOpacity
-              style={[
-                styles.primaryButton,
-                { backgroundColor: FlowTheme.colors.brandPrimary },
-                forgotSending && { opacity: 0.8 },
-              ]}
-              onPress={handleSendResetLink}
-              disabled={forgotSending}
-            >
-              {forgotSending ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryButtonText}>Send Reset Link</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
 
       {/* DPDP Consent Modal */}
       <SignUpConsentSheet

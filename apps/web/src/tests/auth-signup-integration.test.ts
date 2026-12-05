@@ -35,7 +35,7 @@ vi.mock("@/lib/signup/owner-verification", () => ({ sendOwnerVerification: vi.fn
 import { getDb } from "@/lib/db";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { POST as signUpRoute } from "@/app/api/v1/auth/sign-up/route";
-import { throwawayEmail } from "./integration-fixtures";
+import { throwawayEmail, uniqueTestMobile } from "./integration-fixtures";
 
 const signUp = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
   signUpRoute(
@@ -104,7 +104,7 @@ describe.skipIf(!HAS_DB || !ALLOW_COMPANY_CREATE)(
       const email = throwawayEmail("signup-second");
       // Linked to a made-up sign-in id: no Supabase account is created here.
       const user = await db.user.create({
-        data: { email, displayName: "Legit Owner", authUserId: randomUUID(), status: "ACTIVE" },
+        data: { phone: uniqueTestMobile(), email, displayName: "Legit Owner", authUserId: randomUUID(), status: "ACTIVE" },
       });
 
       const res = await signUp(

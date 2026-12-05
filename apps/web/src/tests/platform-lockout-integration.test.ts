@@ -9,6 +9,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -87,7 +88,7 @@ describe.skipIf(!HAS_DB)("locking a company out needs the emailed code (database
     before = { status: tenant.status, plan: tenant.plan, trialEndsAt: tenant.trialEndsAt, paidUntil: tenant.paidUntil };
     for (const n of [1, 2]) {
       const email = `lockout-admin${n}-${stamp}@example.test`;
-      const u = await db.user.create({ data: { displayName: `Lockout Admin ${n}`, email, status: "ACTIVE" } });
+      const u = await db.user.create({ data: { phone: uniqueTestMobile(), displayName: `Lockout Admin ${n}`, email, status: "ACTIVE" } });
       admins.push({ id: u.id, displayName: u.displayName, email });
     }
   });

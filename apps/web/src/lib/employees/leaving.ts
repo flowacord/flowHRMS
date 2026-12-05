@@ -3,6 +3,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { getDb } from "@/lib/db";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { dropMobileChangeVotesFor } from "@/lib/users/mobile-change/service";
 
 type Tx = Prisma.TransactionClient;
 
@@ -18,6 +19,8 @@ type Tx = Prisma.TransactionClient;
  *   active people (src/lib/actions/service.ts).
  * - Has left: the same, plus pending invitations are revoked and any
  *   department they headed loses its head, and the department screen says so.
+ *   A number-change request waiting on this company no longer needs its
+ *   approval (lib/users/mobile-change/service.ts).
  *
  * Their attendance, leave and payslips are evidence and stay exactly as
  * recorded (Product Constitution §3).
@@ -41,6 +44,7 @@ export async function applyLeaving(
     where: { membershipId: input.membershipId, status: "PENDING" },
     data: { status: "REVOKED", revokedAt: new Date() },
   });
+  await dropMobileChangeVotesFor(input.userId, input.tenantId, tx);
   const headed = input.headOf.filter((d) => d.isActive);
   if (headed.length > 0) {
     await tx.department.updateMany({

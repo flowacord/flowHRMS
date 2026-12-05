@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { maskMobile } from "@flowhrms/validation";
 import type { Metadata } from "next";
 import { getDb } from "@/lib/db";
 import { requirePlatformAdmin } from "@/lib/authz/guard";
@@ -74,6 +75,11 @@ function tenantStatus(key: Row["status"]): Status {
  * What a search looks in: the company's own details, and every person in it
  * (not Flowacord's hidden support member). Typed digits also match mobiles
  * however they were typed ("98765 43210", "+91 98765…", "098765…").
+ *
+ * The number match is kept on purpose: this page is for Flowacord platform
+ * admins only, who may Show any owner's number and look companies up by a
+ * caller's number. It is not a company session, so the support-session and
+ * role limits on number search (canSearchByMobile) do not apply here.
  */
 function personWhere(q: string): Prisma.TenantMembershipWhereInput {
   const text = { contains: q, mode: "insensitive" as const };
@@ -110,13 +116,6 @@ function dateIn(date: Date | null): string | null {
   }).formatToParts(date);
   const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
   return `${part("day")} ${part("month")} ${part("year")}`;
-}
-
-/** +919876543210 → "+91 98765 43210"; anything else as stored. */
-function phoneText(phone: string | null): string | null {
-  if (!phone) return null;
-  const m = /^\+91(\d{5})(\d{5})$/.exec(phone);
-  return m ? `+91 ${m[1]} ${m[2]}` : phone;
 }
 
 function when(date: Date | null): string {
@@ -219,7 +218,7 @@ export default async function PlatformCompaniesPage({
     expires: dateIn(t.plan === "TRIAL" ? t.trialEndsAt : t.plan === "PAID" ? t.paidUntil : null),
     ownerName: t.memberships[0]?.user.displayName ?? null,
     ownerEmail: t.memberships[0]?.user.email ?? null,
-    ownerPhone: phoneText(t.memberships[0]?.user.phone ?? null),
+    ownerPhone: t.memberships[0] ? maskMobile(t.memberships[0].user.phone) : null,
     matched: matchedBy.get(t.id) ?? null,
   }));
 

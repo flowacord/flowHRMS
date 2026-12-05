@@ -18,6 +18,9 @@ import {
   loadBranchOptions,
   resolveBranchFilter,
 } from "@/lib/branches/scope";
+import { maskMobile } from "@flowhrms/validation";
+import { MaskedMobile } from "@/components/users/MaskedMobile";
+import { canSearchByMobile } from "@/lib/users/mobile-reveal";
 import { EmployeeSearch } from "./EmployeeSearch";
 import { ExpiredInvites } from "./ExpiredInvites";
 import { expiredInvites } from "@/lib/invites/expired";
@@ -35,7 +38,9 @@ const membershipStatus: Record<string, Status> = {
  * Employee directory (screen A4).
  *
  * Search covers name AND phone number — the spec is explicit that SME
- * admins look people up by phone (component-specifications.md §4).
+ * admins look people up by phone (component-specifications.md §4). The phone
+ * part applies only to viewers who may Show every listed number
+ * (canSearchByMobile); others search name, email and code.
  */
 export default async function AdminEmployeesPage({
   searchParams,
@@ -82,7 +87,9 @@ export default async function AdminEmployeesPage({
             ? {
                 OR: [
                   { user: { displayName: { contains: query, mode: "insensitive" } } },
-                  { user: { phone: { contains: query } } },
+                  // Only for someone who could Show everyone listed: a
+                  // number search rebuilds numbers digit by digit.
+                  ...(canSearchByMobile(session) ? [{ user: { phone: { contains: query } } }] : []),
                   { user: { email: { contains: query, mode: "insensitive" } } },
                   { employeeCode: { contains: query, mode: "insensitive" } },
                 ],
@@ -229,7 +236,7 @@ export default async function AdminEmployeesPage({
                   </p>
                   {member.user.phone && (
                     <p className="font-mono text-data text-text-secondary tabular-nums">
-                      {member.user.phone}
+                      <MaskedMobile masked={maskMobile(member.user.phone)} />
                     </p>
                   )}
                 </Card>
@@ -292,7 +299,11 @@ export default async function AdminEmployeesPage({
                       )}
                     </td>
                     <td className="px-4 py-2.5 font-mono text-data text-text-secondary tabular-nums">
-                      {member.user.phone ?? member.user.email ?? "—"}
+                      {member.user.phone ? (
+                        <MaskedMobile masked={maskMobile(member.user.phone)} />
+                      ) : (
+                        (member.user.email ?? "—")
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       <StatusChip status={displayStatus(member)} size="sm" />

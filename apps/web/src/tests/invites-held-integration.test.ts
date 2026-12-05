@@ -13,6 +13,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -67,7 +68,7 @@ describe.skipIf(!HAS_DB)("held invitations (database)", () => {
 
     const role = await db.role.findFirstOrThrow({ where: { tenantId, key: "EMPLOYEE" } });
     const add = async (key: keyof typeof members, name: string, email: string | null) => {
-      const user = await db.user.create({ data: { displayName: name, email, status: "INVITED" } });
+      const user = await db.user.create({ data: { phone: uniqueTestMobile(), displayName: name, email, status: "INVITED" } });
       userIds.push(user.id);
       const m = await db.tenantMembership.create({
         data: { tenantId, userId: user.id, roleId: role.id, status: "INVITED" },

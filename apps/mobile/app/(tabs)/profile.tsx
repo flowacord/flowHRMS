@@ -32,6 +32,7 @@ import {
   X,
   Save,
   ShieldCheck,
+  PencilLine,
 } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
@@ -42,9 +43,14 @@ import { featureService } from '@/lib/api-service';
 import { ownProfileSchema, personName } from '@flowhrms/validation';
 import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
 import { FieldError } from '@/components/ui/FieldError';
+import { MaskedMobile } from '@/components/ui/MaskedMobile';
+import { RequestNumberChangeSheet } from '@/components/ui/RequestNumberChangeSheet';
 
-/** Own details as the server checks them; this form always asks for a name. */
-const editProfileSchema = ownProfileSchema.extend({ name: personName });
+/**
+ * Own details as the server checks them; this form asks only for a name.
+ * The mobile number is locked: it changes through "Request number change".
+ */
+const editProfileSchema = ownProfileSchema.pick({ name: true }).extend({ name: personName });
 
 interface LiveAccountData {
   id?: string;
@@ -52,7 +58,13 @@ interface LiveAccountData {
   name?: string;
   code?: string;
   role?: string;
+  /** Masked by the server ("+91 XXXXXXXX45" or "Not set"). */
   phone?: string;
+  /** Show on your own number (absent from older servers). */
+  canShowMobile?: boolean;
+  canRequestMobileChange?: boolean;
+  /** An open request: only the masked new number. */
+  pendingMobileChange?: { newPhone: string } | null;
   department?: string;
   designation?: string;
   assignedBranch?: string;
@@ -76,8 +88,8 @@ export default function ProfileScreen() {
   // Edit Personal Information Modal State
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editName, setEditName] = useState('');
-  const [editPhone, setEditPhone] = useState('');
   const [saving, setSaving] = useState(false);
+  const [changeOpen, setChangeOpen] = useState(false);
   const editErrors = useFieldErrors();
 
   /**
@@ -128,10 +140,8 @@ export default function ProfileScreen() {
   const displayDesignation = accountData?.designation || 'Not set';
   const displayBranch = accountData?.assignedBranch || 'Not set';
   const displayCompany = accountData?.tenantName || user?.tenant?.name || '—';
-  const displayPhone =
-    accountData?.phone && accountData.phone !== '+91 (Not set)'
-      ? accountData.phone
-      : 'Not set';
+  // Already masked by the server; anything else it might send shows as Not set.
+  const displayPhone = /^\+91 X{8}\d{2}$/.test(accountData?.phone ?? '') ? accountData!.phone! : 'Not set';
   const resolvedPhotoUrl = accountData?.photoUrl || user?.photoUrl || null;
 
   const displayInitials = useMemo(() => {
@@ -152,21 +162,12 @@ export default function ProfileScreen() {
 
   const openEditModal = () => {
     setEditName(displayName);
-    setEditPhone(displayPhone !== 'Not set' ? displayPhone : '');
     editErrors.resetErrors();
     setEditModalVisible(true);
   };
 
   const handleSaveProfile = async () => {
-    // A blank phone keeps the saved number (as before). The saved number,
-    // sent back unchanged, is kept by the server even if it predates the
-    // Indian-mobile rule, so only a changed number is checked and sent.
-    const savedPhone = displayPhone !== 'Not set' ? displayPhone : '';
-    const phoneChanged = editPhone.trim() !== '' && editPhone.trim() !== savedPhone;
-    const checked = validateForm(editProfileSchema, {
-      name: editName,
-      phone: phoneChanged ? editPhone : undefined,
-    });
+    const checked = validateForm(editProfileSchema, { name: editName });
     if (!checked.ok) {
       editErrors.setErrors(checked.errors);
       return;
@@ -175,19 +176,12 @@ export default function ProfileScreen() {
 
     try {
       setSaving(true);
-      const res = await featureService.updateAccount({
-        name: checked.data.name,
-        phone: checked.data.phone ?? undefined,
-      });
-      const serverErrors = shownFieldErrors(res.fieldErrors, ['name', 'phone']);
+      const res = await featureService.updateAccount({ name: checked.data.name });
+      const serverErrors = shownFieldErrors(res.fieldErrors, ['name']);
 
       if (res.ok || res.success) {
         toast.success('Profile Saved', 'Personal information updated.');
-        setAccountData((prev) => ({
-          ...prev,
-          name: checked.data.name,
-          phone: checked.data.phone || prev?.phone || '+91 (Not set)',
-        }));
+        setAccountData((prev) => ({ ...prev, name: checked.data.name }));
         setEditModalVisible(false);
       } else if (serverErrors) {
         editErrors.setErrors(serverErrors);
@@ -383,25 +377,39 @@ export default function ProfileScreen() {
 
           <View style={[styles.cardDivider, { backgroundColor: t.colors.borderSubtle }]} />
 
-          {/* Contact Phone */}
-          <TouchableOpacity
-            style={styles.detailRow}
-            onPress={openEditModal}
-            activeOpacity={0.7}
-          >
+          {/* Mobile: masked, Show for yourself; changed only by request */}
+          <View style={styles.detailRow}>
             <View style={styles.detailIconBox}>
               <Phone size={16} color="#059669" />
             </View>
             <View style={styles.detailTextCol}>
               <Text style={[styles.detailLabel, { color: t.colors.textTertiary }]}>
-                Phone Number
+                Mobile number
               </Text>
-              <Text style={[styles.detailValue, { color: t.colors.textPrimary }]}>
-                {displayPhone}
-              </Text>
+              <MaskedMobile
+                masked={displayPhone}
+                userId={accountData?.id}
+                screen="account"
+                canShow={Boolean(accountData?.canShowMobile)}
+              />
+              {accountData?.pendingMobileChange ? (
+                <Text style={[styles.actionSub, { color: t.colors.textTertiary, marginTop: 4 }]}>
+                  Waiting for approval: change to {accountData.pendingMobileChange.newPhone}. Your number stays the same until then.
+                </Text>
+              ) : accountData?.canRequestMobileChange && accountData.id ? (
+                <TouchableOpacity
+                  onPress={() => setChangeOpen(true)}
+                  style={styles.requestChangeBtn}
+                  accessibilityRole="button"
+                >
+                  <PencilLine size={12} color={t.colors.brandPrimary} />
+                  <Text style={[styles.requestChangeText, { color: t.colors.brandPrimary }]}>
+                    Request number change
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
-            <Edit3 size={13} color={t.colors.textTertiary} />
-          </TouchableOpacity>
+          </View>
 
           <View style={[styles.cardDivider, { backgroundColor: t.colors.borderSubtle }]} />
 
@@ -601,33 +609,8 @@ export default function ProfileScreen() {
                 <FieldError message={editErrors.errors.name} />
               </View>
 
-              <View style={styles.formGroup}>
-                <Text style={[styles.inputLabel, { color: t.colors.textSecondary }]}>
-                  Phone Number
-                </Text>
-                <TextInput
-                  style={[
-                    styles.textInput,
-                    {
-                      backgroundColor: t.colors.surfaceSunken,
-                      borderColor: editErrors.errors.phone ? t.colors.status.error.fg : t.colors.borderDefault,
-                      color: t.colors.textPrimary,
-                    },
-                  ]}
-                  value={editPhone}
-                  onChangeText={(v) => {
-                    setEditPhone(v);
-                    editErrors.clearError('phone');
-                  }}
-                  placeholder="+91 98000 00000"
-                  placeholderTextColor={t.colors.textDisabled}
-                  keyboardType="phone-pad"
-                />
-                <FieldError message={editErrors.errors.phone} />
-              </View>
-
               <Text style={[styles.modalHint, { color: t.colors.textTertiary }]}>
-                * Email and employee ID are set by your organisation and can't be changed here.
+                * Email and employee ID are set by your organisation. To change your mobile number, use Request number change.
               </Text>
             </View>
 
@@ -665,6 +648,19 @@ export default function ProfileScreen() {
           </View>
         </View>
       </Modal>
+
+      {accountData?.id ? (
+        <RequestNumberChangeSheet
+          open={changeOpen}
+          onClose={() => setChangeOpen(false)}
+          targetUserId={accountData.id}
+          onSent={(message) => {
+            setChangeOpen(false);
+            toast.success('Number change requested', message);
+            loadProfileData();
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -672,6 +668,17 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+  },
+  requestChangeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 6,
+    alignSelf: 'flex-start',
+  },
+  requestChangeText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   scrollContent: {
     padding: 16,

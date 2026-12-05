@@ -37,6 +37,7 @@ loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
 
 import { getDb } from "../src/lib/db";
+import { sampleMobile } from "../src/lib/users/sample-mobile";
 import { raiseActionRequest } from "../src/lib/actions/service";
 import { provisionTenant } from "../src/lib/platform/provision";
 import { purgeTenant } from "../src/lib/platform/purge";
@@ -204,6 +205,8 @@ async function main() {
     name: NAME,
     ownerName: OWNER_NAME,
     ownerEmail: OWNER_EMAIL,
+    // Index 0 of the sample block; the staff below take 1, 2, 3 …
+    ownerMobile: sampleMobile(0),
     slug: SLUG,
     timezone: TZ,
     origin: ORIGIN,
@@ -287,7 +290,7 @@ async function main() {
     const email = `${fullName.toLowerCase().replace(/\s+/g, ".")}@${EMAIL_DOMAIN}`;
 
     const user = await db.user.create({
-      data: { email, displayName: fullName, status: "ACTIVE" },
+      data: { email, displayName: fullName, status: "ACTIVE", phone: sampleMobile(index + 1) },
     });
     const membership = await db.tenantMembership.create({
       data: {

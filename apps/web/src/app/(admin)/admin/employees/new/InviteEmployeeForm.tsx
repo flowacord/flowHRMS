@@ -2,9 +2,10 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Copy, UserPlus } from "lucide-react";
+import { Check, Copy, MessageCircle, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { MobileInput } from "@/components/forms/MobileInput";
 import { Select } from "@/components/ui/Select";
 import { Alert } from "@/components/ui/Alert";
 import { Card } from "@/components/ui/Card";
@@ -66,6 +67,8 @@ export function InviteEmployeeForm({
   /** First problem per field, from the same rules the server applies. */
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [link, setLink] = useState<string | null>(null);
+  // Opens WhatsApp with the invitation just made; only given to someone who may see the number.
+  const [waUrl, setWaUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   // Grows as the admin adds departments, designations, locations and shifts inline.
   const [opts, setOpts] = useState(initial);
@@ -95,16 +98,18 @@ export function InviteEmployeeForm({
   const name = form.displayName.trim() || "This person";
   const designation = opts.designations.find((d) => d.value === form.designationId);
 
-  const consequence = readiness.canInvite
-    ? emailConfigured
+  const hasEmail = form.email.trim().length > 0;
+  const consequence = !hasEmail
+    ? `${name} will be added with their mobile number as their sign-in. You'll get a link to send them on WhatsApp.`
+    : emailConfigured
       ? `${name} will get an email at ${form.email.trim()} to set their own password.`
-      : `${name} will be added. Email isn't set up, so you'll get a link to send them yourself.`
-    : `${name} will be added without a sign-in. You can add an email later.`;
+      : `${name} will be added. Email isn't set up, so you'll get a link to send them yourself.`;
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
     setLink(null);
+    setWaUrl(null);
     setProblems({});
     if (!form.designationId) {
       setError("Choose a designation — it decides what they can see in the app.");
@@ -149,8 +154,9 @@ export function InviteEmployeeForm({
         variant: "success",
         message: result.detail ? `${result.message} ${result.detail}` : result.message,
       });
-      if (result.inviteLink && !emailConfigured) {
+      if (result.inviteLink && (!emailConfigured || !form.email.trim())) {
         setLink(result.inviteLink);
+        setWaUrl(result.whatsappUrl ?? null);
         setError(null);
       } else {
         router.push("/admin/employees");
@@ -167,11 +173,23 @@ export function InviteEmployeeForm({
         </p>
         <CopyLink link={link} copied={copied} onCopied={() => setCopied(true)} />
         <div className="mt-5 flex flex-wrap gap-3">
+          {waUrl && (
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-10 items-center gap-2 rounded-button border-[1.5px] border-border-strong bg-surface-default px-4 text-label text-text-primary hover:bg-surface-sunken"
+            >
+              <MessageCircle className="size-4" aria-hidden="true" />
+              Send invitation on WhatsApp
+            </a>
+          )}
           <Button onClick={() => router.push("/admin/employees")}>Done</Button>
           <Button
             variant="outline"
             onClick={() => {
               setLink(null);
+              setWaUrl(null);
               setCopied(false);
               setPhotoPath(null);
               setPhotoKey((k) => k + 1);
@@ -207,15 +225,10 @@ export function InviteEmployeeForm({
             placeholder="Ravi Kumar"
             error={problems.displayName}
           />
-          <Input
-            label="Mobile number"
+          <MobileInput
+            key={photoKey}
             required
-            type="tel"
-            inputMode="tel"
-            autoComplete="tel"
-            value={form.mobile}
-            onChange={(e) => set("mobile")(e.target.value)}
-            placeholder="98765 43210"
+            onChange={(e164) => set("mobile")(e164 ?? "")}
             helper="How you'll reach them. Used to find them in search."
             error={problems.mobile}
           />

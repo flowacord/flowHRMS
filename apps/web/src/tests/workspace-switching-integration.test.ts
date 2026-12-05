@@ -92,6 +92,7 @@ import {
   throwawayEmail,
   type TestCompany,
   type TestPerson,
+  uniqueTestMobile,
 } from "./integration-fixtures";
 
 const get = (url: string, who: TestPerson, tenantId?: string) =>
@@ -232,7 +233,7 @@ describe.skipIf(!HAS_DB)("Multi-company workspaces (database)", () => {
     it("2. POST /api/v1/tenants creates a second company with an OWNER membership and keeps the first", async () => {
       const db = getDb();
       const user = await db.user.create({
-        data: { email: throwawayEmail("ws-owner"), displayName: "Multi Owner", status: "ACTIVE", authUserId: randomUUID() },
+        data: { phone: uniqueTestMobile(), email: throwawayEmail("ws-owner"), displayName: "Multi Owner", status: "ACTIVE", authUserId: randomUUID() },
       });
       const firstId = await records.addMember(db, A, user.id, "EMPLOYEE");
       const companyName = `zz-it Expansion ${randomUUID().slice(0, 8)}`;

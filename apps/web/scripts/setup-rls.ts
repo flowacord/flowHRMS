@@ -135,6 +135,12 @@ const TENANT_TABLES = [
   "identity_provisioning_operations",
   // Request counters for rate limiting (hashed keys only).
   "rate_limit_entries",
+  // Mobile number changes: the old and new number of a person (person-level,
+  // no tenantId), each company's vote on it, and password resets in progress
+  // (token hashes only). Server-only, like every table here: RLS, no policy.
+  "mobile_change_requests",
+  "mobile_change_votes",
+  "password_resets",
 ];
 
 const connectionString = process.env.DIRECT_URL ?? process.env.DATABASE_URL;

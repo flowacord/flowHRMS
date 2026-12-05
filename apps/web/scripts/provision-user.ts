@@ -4,7 +4,10 @@
  * auth account with the same email can sign in (accounts link by verified
  * email on first sign-in — see SECURITY-NOTES.md).
  *
- * Usage: npx tsx scripts/provision-user.ts <email> [roleKey] [displayName]
+ * Usage: npx tsx scripts/provision-user.ts <email> [roleKey] [displayName] [--mobile=+91XXXXXXXXXX]
+ *   --mobile is needed only when the user does not exist yet (users.phone is
+ *   required by the database). An existing user keeps their number: the
+ *   users_phone_lock trigger refuses changes outside the audited flow.
  *   roleKey: OWNER | SUPER_ADMIN | ADMIN | HR | MANAGER | TEAM_LEADER |
  *            EMPLOYEE | VIEWER   (default OWNER)
  */
@@ -14,10 +17,13 @@ import { PrismaClient } from "../src/generated/prisma/client";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 
-const [email, roleKey = "OWNER", ...nameParts] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const mobileArg = rawArgs.find((a) => a.startsWith("--mobile="));
+const mobile = mobileArg?.slice("--mobile=".length);
+const [email, roleKey = "OWNER", ...nameParts] = rawArgs.filter((a) => !a.startsWith("--mobile="));
 if (!email || !email.includes("@")) {
   console.error(
-    "Usage: npx tsx scripts/provision-user.ts <email> [roleKey] [displayName]",
+    "Usage: npx tsx scripts/provision-user.ts <email> [roleKey] [displayName] [--mobile=+91XXXXXXXXXX]",
   );
   process.exit(1);
 }
@@ -37,10 +43,16 @@ async function main() {
     where: { tenantId_key: { tenantId: tenant.id, key: roleKey } },
   });
 
+  const existing = await db.user.findUnique({ where: { email }, select: { id: true } });
+  if (!existing && !/^\+91[6-9][0-9]{9}$/.test(mobile ?? "")) {
+    console.error("New user: pass --mobile=+91XXXXXXXXXX (10 digits starting 6-9).");
+    process.exit(1);
+  }
   const user = await db.user.upsert({
     where: { email },
+    // update never sets phone: the users_phone_lock trigger refuses it.
     update: { displayName, status: "ACTIVE" },
-    create: { email, displayName },
+    create: { email, displayName, phone: mobile },
   });
 
   await db.tenantMembership.upsert({

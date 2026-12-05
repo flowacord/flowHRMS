@@ -19,6 +19,7 @@ import { OfflineProvider } from "@/lib/offline/OfflineProvider";
 import { OfflineBar } from "@/components/offline/OfflineBar";
 import { ActionQueueProvider } from "@/lib/actions/ActionQueueProvider";
 import { ActionTiles } from "@/components/actions/ActionTiles";
+import { MOBILE_CHANGE_PERMISSION } from "@/lib/users/mobile-change/policy";
 import { SupportStrip } from "@/components/shell/SupportStrip";
 
 /**
@@ -52,6 +53,7 @@ export default async function EmployeeLayout({
     !splashAlreadySeen((await cookies()).get(SPLASH_COOKIE)?.value, branding.splash.version);
   const items = employeeNavItems({
     enabledModules: enabledModuleKeys(entitlements),
+    canApproveMobileChanges: session.permissions.has(MOBILE_CHANGE_PERMISSION),
   });
   const barItems = bottomBarItems(items);
   const nav = {

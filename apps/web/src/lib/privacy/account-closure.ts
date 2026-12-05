@@ -5,6 +5,11 @@ import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { emailConfigured, sendMail } from "@/lib/email/send";
 import { applyLeaving, endSessions } from "@/lib/employees/leaving";
 import { removeStoredFile } from "@/lib/storage/remove";
+import { maskMobile } from "@flowhrms/validation";
+import type { Prisma } from "@/generated/prisma/client";
+import { maskAuditPhones, maskPhonesInText, maskStoredPhone } from "@/lib/audit/mask-phones";
+import { cancelOpenMobileChangeFor } from "@/lib/users/mobile-change/service";
+import { withMobileChangeAllowance } from "@/lib/users/mobile-lock";
 import { isAccountDeletionRequest } from "@/lib/consent/requests";
 import { buildDeletionPlan } from "./deletion-plan";
 import { readPersonSnapshot } from "./snapshot";
@@ -29,7 +34,10 @@ import {
  *    - every membership ends as "has left" (unlinked from the company:
  *      approvals released, invitations revoked, department headship
  *      cleared), route tracking switched off;
- *    - push tokens deleted, so the phone gets nothing more.
+ *    - push tokens deleted, so the phone gets nothing more;
+ *    - the mobile number is freed at once (users.phone cleared, so another
+ *      account can use it; mobile-number spec §6.8) and any pending number
+ *      change is cancelled.
  *    The rest is kept, unlinked, for about three months.
  *
  * 2. purgeClosedAccounts — the scheduled job (/api/cron/account-purge, twice
@@ -40,6 +48,8 @@ import {
  *    ("Deleted user"). Work records stay with the company; consent records,
  *    data requests and security logs are kept, as published. It also
  *    removes a deleted company's security logs once they are a year old.
+ *    The numbers in its number-change history (requests and their audit
+ *    rows) are cut down to the masked form.
  */
 
 type Db = ReturnType<typeof getDb>;
@@ -160,6 +170,20 @@ export async function closeAccount(input: {
       });
     }
 
+    // Free the number now (§6.8). The account is DELETED by the update above,
+    // which is what lets users_phone_required accept a null phone; the lock
+    // trigger needs the allowance. Nothing is kept of the number but its
+    // masked form in the closing audit event.
+    const held = (await tx.user.findUnique({ where: { id: input.userId }, select: { phone: true } }))?.phone ?? null;
+    if (held) {
+      await withMobileChangeAllowance(tx, "closing", () =>
+        tx.user.update({ where: { id: input.userId }, data: { phone: null, phoneVerifiedAt: null } }),
+      );
+    }
+    // After the memberships above (applyLeaving may already have cancelled
+    // it; this is then a no-op, and covers a person with no live membership).
+    await cancelOpenMobileChangeFor(input.userId, tx, "The account was closed.");
+
     // The phone gets nothing more (their pending pushes go with the tokens).
     await tx.pushDevice.deleteMany({ where: { userId: input.userId } });
 
@@ -189,6 +213,8 @@ export async function closeAccount(input: {
           requestIds: answering.map((r) => r.id),
           companies: snap.memberships.map((m) => ({ id: m.tenantId, name: m.tenantName })),
           erasedBy: erasedBy(now).toISOString(),
+          phoneReleased: held !== null,
+          ...(held ? { phone: maskMobile(held) } : {}),
         },
       },
     });
@@ -240,6 +266,45 @@ export async function closeAccount(input: {
 }
 
 // ------------------------------------------------------------------ purge
+
+type Tx = Prisma.TransactionClient;
+
+/**
+ * Erasing: the numbers in the person's number-change history are cut down to
+ * the masked form (+91 XXXXXXXX45), in the requests and in their
+ * user.mobile_change* audit rows (before/after and any number typed into a
+ * reason or note). The reasons, dates and who asked and decided stay.
+ * Re-running changes nothing: masked text holds no number to mask.
+ */
+async function maskNumberHistory(tx: Tx, userId: string): Promise<void> {
+  const requests = await tx.mobileChangeRequest.findMany({
+    where: { userId },
+    select: { id: true, oldPhone: true, newPhone: true, reason: true, decisionNote: true },
+  });
+  for (const r of requests) {
+    await tx.mobileChangeRequest.update({
+      where: { id: r.id },
+      data: {
+        oldPhone: maskStoredPhone(r.oldPhone),
+        newPhone: maskStoredPhone(r.newPhone),
+        reason: maskPhonesInText(r.reason),
+        ...(r.decisionNote !== null ? { decisionNote: maskPhonesInText(r.decisionNote) } : {}),
+      },
+    });
+  }
+
+  const rows = await tx.auditEvent.findMany({
+    where: { entityType: "user", entityId: userId, action: { startsWith: "user.mobile_change" } },
+    select: { id: true, before: true, after: true, metadata: true },
+  });
+  for (const row of rows) {
+    const data: Record<string, Prisma.InputJsonValue> = {};
+    for (const key of ["before", "after", "metadata"] as const) {
+      if (row[key] !== null && row[key] !== undefined) data[key] = maskAuditPhones(row[key]) as Prisma.InputJsonValue;
+    }
+    await tx.auditEvent.update({ where: { id: row.id }, data });
+  }
+}
 
 export interface PurgeReport {
   dryRun: boolean;
@@ -351,17 +416,20 @@ export async function purgeClosedAccounts(input: {
             data: { photoPath: null, bloodGroup: null, fieldVehicleKey: null, routeTracking: false },
           });
         }
-        await tx.user.update({
-          where: { id },
-          data: {
-            displayName: "Deleted user",
-            email: null,
-            phone: null,
-            phoneVerifiedAt: null,
-            authUserId: null,
-            purgedAt: now,
-          },
-        });
+        await withMobileChangeAllowance(tx, "purge", () =>
+          tx.user.update({
+            where: { id },
+            data: {
+              displayName: "Deleted user",
+              email: null,
+              phone: null,
+              phoneVerifiedAt: null,
+              authUserId: null,
+              purgedAt: now,
+            },
+          }),
+        );
+        await maskNumberHistory(tx, id);
         await tx.auditEvent.create({
           data: {
             tenantId: null,

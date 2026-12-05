@@ -20,6 +20,7 @@
  * This file is a helper, not a test: nothing here runs on import.
  */
 import { randomUUID } from "node:crypto";
+import { fixedMobile, uniqueTestMobile } from "./test-mobile";
 import type { PrismaClient } from "@/generated/prisma/client";
 import { CURRENT_DOCUMENTS } from "@/lib/consent/documents";
 import { choicesFor } from "@/lib/consent/chain";
@@ -89,6 +90,8 @@ export async function roleHolds(db: PrismaClient, roleId: string, permissionKey:
   return n > 0;
 }
 
+export { uniqueTestMobile, fixedMobile };
+
 /**
  * A fixed test person: found by address or made once, ACTIVE, linked to a
  * made-up sign-in id (no real Supabase account), with a current employee
@@ -99,7 +102,7 @@ export async function ensureFixedPerson(db: PrismaClient, tag: string): Promise<
   let user = await db.user.findUnique({ where: { email } });
   if (!user) {
     user = await db.user.create({
-      data: { email, displayName: `IT ${tag}`, status: "ACTIVE", authUserId: randomUUID() },
+      data: { email, displayName: `IT ${tag}`, status: "ACTIVE", authUserId: randomUUID(), phone: fixedMobile(tag) },
     });
   } else if (user.status !== "ACTIVE" || !user.authUserId) {
     user = await db.user.update({

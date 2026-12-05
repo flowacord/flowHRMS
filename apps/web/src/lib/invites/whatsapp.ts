@@ -38,3 +38,18 @@ export function whatsappInviteUrl(input: {
   if (!m) return null;
   return `https://wa.me/91${m[1]}?text=${encodeURIComponent(inviteWhatsAppText(input))}`;
 }
+
+/** The password-reset message, in plain words. */
+export function resetWhatsAppText(link: string): string {
+  return `Hi, here is your FlowHRMS password reset link. It works once, for 24 hours:\n${link}`;
+}
+
+/**
+ * The wa.me link for a password-reset link, or null when the number isn't an
+ * Indian mobile in the stored form (same rule as whatsappInviteUrl).
+ */
+export function whatsappResetUrl(phone: string | null | undefined, link: string): string | null {
+  const m = /^\+91([6-9]\d{9})$/.exec((phone ?? "").trim());
+  if (!m) return null;
+  return `https://wa.me/91${m[1]}?text=${encodeURIComponent(resetWhatsAppText(link))}`;
+}

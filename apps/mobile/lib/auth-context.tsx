@@ -36,7 +36,7 @@ interface AuthContextType {
   isAdmin: boolean;
   isEmployee: boolean;
   checkAuthSession: () => Promise<{ isAuthenticated: boolean; role?: UserRole }>;
-  signIn: (email: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }>;
+  signIn: (identifier: string, password: string) => Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }>;
   signUp: (payload: any) => Promise<{ ok: boolean; error?: string; code?: string; needsSignIn?: boolean; fieldErrors?: Record<string, string> }>;
   signOut: () => Promise<void>;
   updateTenantName: (name: string) => void;
@@ -358,13 +358,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /**
    * 2. Sign In (with Role Resolution)
    */
-  const signIn = async (email: string, password: string): Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }> => {
+  const signIn = async (identifier: string, password: string): Promise<{ ok: boolean; role?: UserRole; error?: string; fieldErrors?: Record<string, string> }> => {
     try {
       setIsLoading(true);
       // Never carry the previous person's session into this one.
       await clearSession();
 
-      const res = await authService.signIn(email.trim(), password);
+      const res = await authService.signIn(identifier.trim(), password);
+      // What was typed stands in for the email only when it is one: a mobile
+      // number must never be kept on the phone or sent in a header.
+      const email = identifier.includes('@') ? identifier.trim() : '';
       if (res.ok && res.data && !res.data.session?.accessToken) {
         setIsLoading(false);
         return { ok: false, error: 'Sign-in did not complete. Please try again.' };

@@ -19,8 +19,8 @@ export const metadata: Metadata = { title: "Sign in" };
  * query rather than a width check — the form is the page's job, and on a
  * phone it should be the whole page rather than something below a hero.
  *
- * Email + password only. The originally approved design specified phone
- * sign-in; that waits on the SMS/OTP provider decision (D-P1-05).
+ * Email or mobile number, plus password. There is no one-time-code sign-in:
+ * that waits on the SMS/OTP provider decision (D-P1-05).
  *
  * The "already signed in, go to your surface" redirect lives here rather
  * than in the proxy because it is only correct if the person actually has

@@ -39,7 +39,13 @@ interface RequestOptions extends RequestInit {
  * that needs a session and has none is never sent.
  */
 const STORAGE_KEY_TOKEN = "flowhrms_auth_token";
-const NO_SESSION_ENDPOINTS = ["/auth/sign-in", "/auth/sign-up", "/auth/sign-up/notices"];
+const NO_SESSION_ENDPOINTS = [
+  "/auth/sign-in",
+  "/auth/sign-up",
+  "/auth/sign-up/notices",
+  "/auth/forgot-password",
+  "/auth/reset-with-code",
+];
 
 async function storedToken(): Promise<string | null> {
   try {

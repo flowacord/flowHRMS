@@ -24,6 +24,7 @@ import { SplashScreen } from "@/components/shell/SplashScreen";
 import { cookies } from "next/headers";
 import { SPLASH_COOKIE, splashAlreadySeen } from "@/lib/branding/splash";
 import { SupportStrip } from "@/components/shell/SupportStrip";
+import { MOBILE_CHANGE_PERMISSION } from "@/lib/users/mobile-change/policy";
 
 /**
  * Admin shell: cool surface, 240px sidebar (lg+) / 72px rail (md) / drawer
@@ -55,6 +56,7 @@ export default async function AdminLayout({
       audit: session.permissions.has("audit.view"),
       billing: canManageBilling(session),
       designations: session.permissions.has("employees.manage"),
+      mobileChanges: session.permissions.has(MOBILE_CHANGE_PERMISSION),
     },
   };
   // An admin has attendance, leave and payslips of their own, and nothing

@@ -88,6 +88,55 @@ export function inviteEmail(input: InviteEmailInput): {
   return { subject, text, html };
 }
 
+export interface PasswordResetLinkEmailInput {
+  name: string;
+  url: string;
+  expiresAt: Date;
+  timeZone: string;
+}
+
+/** The reset link an admin sent, mailed too when the person has an email. */
+export function passwordResetLinkEmail(input: PasswordResetLinkEmailInput): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const firstName = input.name.trim().split(/\s+/)[0] || "there";
+  const expiry = new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: input.timeZone,
+  }).format(input.expiresAt);
+  const subject = "Reset your FlowHRMS password";
+  const text = [
+    `Hello ${firstName},`,
+    "",
+    "Your admin has sent you a link to set a new FlowHRMS password:",
+    input.url,
+    "",
+    `This link works once, until ${expiry}.`,
+    "",
+    "Don't share this link. Anyone who opens it can set the password on your account.",
+    "",
+    "If you weren't expecting this, you can ignore it. Nothing changes until the link is used.",
+  ].join("\n");
+  const html = `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:16px;line-height:1.6;color:#1A1A1A;max-width:520px">
+<p>Hello ${escapeHtml(firstName)},</p>
+<p>Your admin has sent you a link to set a new FlowHRMS password.</p>
+<p style="margin:28px 0">
+  <a href="${escapeHtml(input.url)}" style="display:inline-block;background:#7166F3;color:#FFFFFF;text-decoration:none;padding:14px 24px;border-radius:12px;font-weight:600">Set a new password</a>
+</p>
+<p style="font-size:14px;color:#5A5A5A">Or paste this into your browser:<br><span style="word-break:break-all">${escapeHtml(input.url)}</span></p>
+<p>This link works once, until <strong>${escapeHtml(expiry)}</strong>.</p>
+<p><strong>Don't share this link.</strong> Anyone who opens it can set the password on your account.</p>
+<p style="font-size:14px;color:#5A5A5A">If you weren't expecting this, you can ignore it. Nothing changes until the link is used.</p>
+</div>`;
+  return { subject, text, html };
+}
+
 export interface PasswordChangedEmailInput {
   name: string;
   at: Date;

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { maskMobile } from "@flowhrms/validation";
 import type { AppSession } from "@/lib/auth/types";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { evaluateAccess } from "@/lib/authz/flags";
@@ -435,7 +436,7 @@ export async function GET(req: NextRequest) {
           code: m.employeeCode || `EMP-${m.id.slice(0, 4)}`,
           role: m.role?.name || m.role?.key || "Employee",
           email: showContact ? m.user?.email : undefined,
-          phone: showContact ? m.user?.phone : undefined,
+          phone: showContact ? maskMobile(m.user?.phone) : undefined,
           status: m.status.toLowerCase(),
           attendanceStatus: memberAttendanceStatus,
           isCheckedIn: isMemberCheckedIn,

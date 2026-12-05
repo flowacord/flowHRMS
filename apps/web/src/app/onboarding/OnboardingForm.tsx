@@ -297,7 +297,11 @@ export function OnboardingForm({ userEmail }: OnboardingFormProps) {
       {/* Footer Account Details & Sign Out */}
       <div className="mt-8 flex items-center justify-between border-t border-slate-100 pt-5 text-xs text-slate-500">
         <div>
-          Signed in as <span className="font-medium text-slate-800">{userEmail}</span>
+          {userEmail ? (
+            <>
+              Signed in as <span className="font-medium text-slate-800">{userEmail}</span>
+            </>
+          ) : null}
         </div>
         <form action="/auth/sign-out" method="post">
           <button

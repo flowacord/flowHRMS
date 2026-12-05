@@ -43,6 +43,11 @@ export interface ProvisionInput {
   name: string;
   ownerEmail: string;
   ownerName: string;
+  /**
+   * The owner's mobile (+91, already checked). Used only when this call makes
+   * a new user; users.phone is required by the database and locked after.
+   */
+  ownerMobile?: string;
   slug?: string;
   timezone?: string;
   /** Origin the invitation link should point at. */
@@ -90,6 +95,9 @@ export type ProvisionResult =
     }
   | { ok: false; error: string };
 
+/** The same pattern as the users_phone_format CHECK. */
+const OWNER_MOBILE_FORMAT = /^\+91[6-9][0-9]{9}$/;
+
 export async function provisionTenant(
   db: PrismaClient,
   input: ProvisionInput,
@@ -126,6 +134,18 @@ export async function provisionTenant(
   // group owner. Doing it silently is not.
   const alsoOwns =
     existingUser?.memberships.map((m) => m.tenant.name).filter(Boolean) ?? [];
+
+  // A new owner needs a mobile: users.phone is required by the database and
+  // locked afterwards. Refuse here, before any write, in plain words. An
+  // existing owner keeps the number they have (the lock trigger forbids a change).
+  const newOwnerMobile = existingUser ? null : (input.ownerMobile ?? (input.trial?.ownerPhone || null));
+  if (!existingUser) {
+    if (!newOwnerMobile || !OWNER_MOBILE_FORMAT.test(newOwnerMobile)) {
+      return { ok: false, error: "Owner mobile number is required." };
+    }
+    const holder = await db.user.findFirst({ where: { phone: newOwnerMobile }, select: { id: true } });
+    if (holder) return { ok: false, error: "That mobile number is already in use by another account." };
+  }
 
   // The platform catalog must already be seeded. Read it in three queries
   // rather than one per row: this runs while a new customer watches a
@@ -251,7 +271,7 @@ export async function provisionTenant(
             email: ownerEmail,
             displayName: ownerName,
             status: "INVITED",
-            phone: input.trial?.ownerPhone ?? null,
+            phone: newOwnerMobile,
           },
         });
 

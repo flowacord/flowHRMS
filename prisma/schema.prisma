@@ -67,6 +67,8 @@ model User {
   demoRequestsHandled DemoRequest[]         @relation("demoRequestHandler")
   provisioningOperations IdentityProvisioningOperation[]
   pushDevices        PushDevice[]
+  mobileChangeRequests MobileChangeRequest[]
+  passwordResets     PasswordReset[]
 
   @@index([status, closedAt])
   @@map("users")
@@ -211,6 +213,7 @@ model Tenant {
   expenseClaims     ExpenseClaim[]
   designations      Designation[]
   fieldPlaces       FieldPlace[]
+  mobileChangeVotes MobileChangeVote[]
   fieldTrips        FieldTrip[]
   fieldVisits       FieldVisit[]
   fieldLegs         FieldLeg[]
@@ -1452,6 +1455,7 @@ enum ActionRequestKind {
   EXPENSE_CLAIM
   FIELD_TRIP
   OVERTIME_REQUEST
+  MOBILE_CHANGE
 }
 
 enum ActionRequestStatus {
@@ -2667,4 +2671,79 @@ model PushOutbox {
   @@index([notificationId])
   @@index([deviceId])
   @@map("push_outbox")
+}
+
+// ------------------------------------------------------------ mobile number
+
+enum MobileChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+/// A request to change someone's locked mobile number. Person-level, so it
+/// has NO tenantId: the number belongs to the person, not to one company.
+/// Each company the person belongs to decides in its own MobileChangeVote.
+model MobileChangeRequest {
+  id            String             @id @default(uuid()) @db.Uuid
+  userId        String             @db.Uuid
+  oldPhone      String
+  newPhone      String
+  reason        String
+  requestedById String             @db.Uuid
+  status        MobileChangeStatus @default(PENDING)
+  decidedById   String?            @db.Uuid
+  decidedAt     DateTime?
+  decisionNote  String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  user  User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  votes MobileChangeVote[]
+
+  @@index([userId, status])
+  @@map("mobile_change_requests")
+}
+
+/// One company's decision on a MobileChangeRequest.
+model MobileChangeVote {
+  id          String             @id @default(uuid()) @db.Uuid
+  requestId   String             @db.Uuid
+  tenantId    String             @db.Uuid
+  decision    MobileChangeStatus @default(PENDING)
+  decidedById String?            @db.Uuid
+  decidedAt   DateTime?
+  note        String?
+
+  request MobileChangeRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  tenant  Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([requestId, tenantId])
+  @@index([tenantId, decision])
+  @@map("mobile_change_votes")
+}
+
+enum PasswordResetKind {
+  LINK
+  SMS_CODE
+}
+
+/// A password reset in progress. Only the hash of the link token or code is
+/// kept.
+model PasswordReset {
+  id          String            @id @default(uuid()) @db.Uuid
+  userId      String            @db.Uuid
+  kind        PasswordResetKind
+  tokenHash   String            @unique
+  expiresAt   DateTime
+  attempts    Int               @default(0)
+  usedAt      DateTime?
+  createdById String?           @db.Uuid
+  createdAt   DateTime          @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_resets")
 }

@@ -7,6 +7,10 @@ import { visibleIds } from "@/lib/authz/scope";
 import { workDateInTimezone } from "@/lib/attendance/policy";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { deliverInvite, type InviteDelivery } from "@/lib/invites/deliver";
+import { canSearchByMobile, showMobileButton } from "@/lib/users/mobile-reveal";
+import { resetPasswordRefusal } from "@/lib/auth/password-reset";
+import { mayRaiseMobileChange } from "@/lib/users/mobile-change/policy";
+import { logFailure } from "@/lib/security/log-failure";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +19,7 @@ export const dynamic = "force-dynamic";
  * Connected to live PostgreSQL database.
  */
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
-import { addEmployeeSchema, fieldErrors } from "@flowhrms/validation";
+import { addEmployeeSchema, fieldErrors, maskMobile } from "@flowhrms/validation";
 import { INVITE_HELD_REASON, describeClash, invitationsHeld } from "@/lib/invites/policy";
 
 export async function GET(req: NextRequest) {
@@ -27,12 +31,32 @@ export async function GET(req: NextRequest) {
     const session = auth.session;
     const tenantId = session.tenant.id;
     const includeLeft = req.nextUrl.searchParams.get("includeLeft") === "true";
+    // Search runs here, never on the phone: the phone only ever has masked
+    // numbers. The same fields as the website's directory (admin/employees).
+    // The number is searched only for someone who could Show everyone on
+    // their list (canSearchByMobile); otherwise digit-by-digit searches would
+    // rebuild numbers they may never see.
+    const query = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 100);
+    const phoneQuery = query.replace(/[\s\-.()]/g, "");
+    const searchPhone = canSearchByMobile(session) && /^\+?\d+$/.test(phoneQuery);
+    const searchWhere =
+      query.length >= 2
+        ? {
+            OR: [
+              { user: { displayName: { contains: query, mode: "insensitive" as const } } },
+              ...(searchPhone ? [{ user: { phone: { contains: phoneQuery } } }] : []),
+              { user: { email: { contains: query, mode: "insensitive" as const } } },
+              { employeeCode: { contains: query, mode: "insensitive" as const } },
+            ],
+          }
+        : {};
 
     // Same line as the web directory (admin/employees/page.tsx): employees.view
     // plus record scope. Without it a person sees only themselves.
+    const scope = await loadRecordScope(session);
     let scopeWhere: { id?: string | { in: string[] } } = { id: session.membership.id };
     if (session.permissions.has("employees.view")) {
-      const visible = visibleIds(await loadRecordScope(session), session.membership.id);
+      const visible = visibleIds(scope, session.membership.id);
       scopeWhere = visible ? { id: { in: visible } } : {};
     }
 
@@ -40,6 +64,7 @@ export async function GET(req: NextRequest) {
       where: {
         tenantId,
         ...scopeWhere,
+        ...searchWhere,
         ...(includeLeft
           ? { status: { in: ["ACTIVE", "INVITED", "DEACTIVATED", "SUSPENDED"] } }
           : { status: { in: ["ACTIVE", "INVITED"] } }),
@@ -80,6 +105,30 @@ export async function GET(req: NextRequest) {
       });
     };
 
+    // "Reset password" (lib/auth/password-reset.ts resetPasswordRefusal): its
+    // rank rule looks at the person's role in every company. Loaded once for
+    // the whole list, and only for someone who could pass the gate at all.
+    const mayReset = session.permissions.has("employees.manage") && memberships.length > 0;
+    const rolesByUser = new Map<string, string[]>();
+    if (mayReset) {
+      const all = await db.tenantMembership.findMany({
+        where: { userId: { in: [...new Set(memberships.map((m) => m.userId))] }, status: { not: "SUPPORT" } },
+        select: { userId: true, role: { select: { key: true } } },
+      });
+      for (const row of all) {
+        rolesByUser.set(row.userId, [...(rolesByUser.get(row.userId) ?? []), row.role.key]);
+      }
+    }
+    const inLine = (membershipId: string) => scope === "all" || scope.has(membershipId);
+    const support = Boolean(session.support || session.source === "support");
+    const canResetFor = new Map<string, boolean>();
+    for (const m of memberships) {
+      canResetFor.set(
+        m.id,
+        mayReset && (await resetPasswordRefusal(session, m, scope, rolesByUser.get(m.userId) ?? [])) === null,
+      );
+    }
+
     const employees = memberships.map((m) => {
       const todayRecord = attendanceMap.get(m.id);
       const isCheckedIn = Boolean(todayRecord?.checkInAt && !todayRecord?.checkOutAt);
@@ -97,10 +146,33 @@ export async function GET(req: NextRequest) {
 
       return {
         id: m.id,
+        /** Whose number it is, for Show (POST /api/v1/users/[userId]/mobile/reveal) and number changes. */
+        userId: m.userId,
         code: m.employeeCode || `EMP-${m.id.substring(0, 4).toUpperCase()}`,
         name: m.user.displayName || m.user.email?.split("@")[0] || "Team Member",
         email: m.user.email || "",
-        phone: m.user.phone || "+91 98290 11223",
+        phone: maskMobile(m.user.phone),
+        // Worked out here with the reveal route's own rule; checked again on the press.
+        canShowMobile: showMobileButton({
+          session,
+          targetUserId: m.userId,
+          hasPhone: Boolean(m.user.phone),
+          screen: "employee",
+          sameCompany: true,
+          inReportingLine: inLine(m.id),
+        }),
+        canResetPassword: canResetFor.get(m.id) ?? false,
+        canRequestMobileChange:
+          !support &&
+          ["ACTIVE", "INVITED", "SUSPENDED"].includes(m.status) &&
+          m.user.status !== "DELETED" &&
+          mayRaiseMobileChange({
+            actorUserId: session.user.id,
+            targetUserId: m.userId,
+            actorRoleKey: session.membership.roleKey,
+            targetRoleKey: m.role?.key ?? "EMPLOYEE",
+            actorInReportingLine: inLine(m.id),
+          }),
         role: m.role?.name || "Employee",
         department: m.department?.name || "Operations",
         designation:
@@ -134,7 +206,7 @@ export async function GET(req: NextRequest) {
       data: employees,
     });
   } catch (err: unknown) {
-    console.error("[api/v1/employees GET]", err);
+    logFailure("[api/v1/employees GET]", err);
     return NextResponse.json(
       { ok: false, error: "We couldn't load your team. Try again." },
       { status: 500 }
@@ -161,7 +233,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
 
     // The shared rules (@flowhrms/validation addEmployeeSchema): a name, a
-    // valid email, and an Indian mobile if one is given.
+    // valid email and an Indian mobile (all required).
     const parsed = addEmployeeSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -170,7 +242,7 @@ export async function POST(req: NextRequest) {
       );
     }
     const { name, email } = parsed.data;
-    const phone = parsed.data.mobile ?? null;
+    const phone = parsed.data.mobile;
 
     // The access level: as on the web, a designation decides it. Without a
     // matching designation the role is picked by its key, never by name.
@@ -250,7 +322,7 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
-      console.error("[api/v1/employees POST] auth account", created.error);
+      logFailure("[api/v1/employees POST] auth account", created.error);
       return NextResponse.json(
         { ok: false, error: "The sign-in account couldn't be created. Try again." },
         { status: 500 }
@@ -312,7 +384,7 @@ export async function POST(req: NextRequest) {
               { membershipId: membership.id, employeeName: name, email, isResend: false }
             );
     } catch (err) {
-      console.error("[api/v1/employees POST] invite delivery", err);
+      logFailure("[api/v1/employees POST] invite delivery", err);
       delivery = {
         sent: false,
         link: null,
@@ -331,7 +403,7 @@ export async function POST(req: NextRequest) {
         code,
         name,
         email,
-        phone: phone ?? "",
+        phone: maskMobile(phone),
         department: membership.department?.name || "Operations",
         designation: membership.designation || "Field Specialist",
         role: membership.role?.name || "Employee",
@@ -348,7 +420,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    console.error("[api/v1/employees POST]", err);
+    logFailure("[api/v1/employees POST]", err);
     return NextResponse.json(
       { ok: false, error: "We couldn't add this person. Try again." },
       { status: 500 }

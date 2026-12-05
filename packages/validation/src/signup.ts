@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HEARD_FROM, INDUSTRIES, SIGNUP_ROLES, STATES_AND_UTS } from "./catalog";
-import { email, indianMobile, newPassword, optionalIndianMobile, optionalText, pincode, requiredText } from "./primitives";
+import { email, indianMobile, newPassword, optionalText, pincode, requiredText } from "./primitives";
 
 /**
  * Starting a free trial: the four steps of the website's /start form, and
@@ -62,15 +62,15 @@ export type SignupData = z.output<typeof signupSchema>;
 /**
  * The app's sign-up screen (POST /api/v1/auth/sign-up): the same company
  * name, person, email and mobile rules as /start, plus the password the
- * app collects up front. `mobileNumber` comes out as 10 digits, or
- * undefined when left empty. Team size and industry are the app's own
+ * app collects up front. `mobileNumber` is required and comes out
+ * as 10 digits. Team size and industry are the app's own
  * free-form choices. Consent is checked by the route.
  */
 export const appSignUpSchema = z.object({
   companyName,
   fullName: detailsStep.shape.name,
   email,
-  mobileNumber: optionalIndianMobile,
+  mobileNumber: indianMobile,
   password: newPassword,
   teamSize: z.union([z.string().trim().max(20, "Choose your team size."), z.number()]).optional(),
   industry: optionalText("the industry", 120),

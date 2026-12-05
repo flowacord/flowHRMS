@@ -188,7 +188,11 @@ async function main() {
         tenantId: tenant.id,
         userId: (
           await db.user.create({
-            data: { displayName: "Dup", status: "INVITED" },
+            data: {
+              displayName: "Dup",
+              phone: `+9198${String(Date.now()).slice(-8)}`,
+              status: "INVITED",
+            },
           })
         ).id,
         roleId: employeeRole.id,

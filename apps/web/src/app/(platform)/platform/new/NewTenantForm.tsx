@@ -6,6 +6,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
+import { MobileInput } from "@/components/forms/MobileInput";
 import { createTenantAction } from "@/lib/platform/actions";
 import { slugify } from "@/lib/platform/slug";
 import { SetupProgress } from "@/components/brand/SetupProgress";
@@ -31,6 +32,7 @@ export function NewTenantForm({
   const [name, setName] = useState(initialName ?? "");
   const [ownerName, setOwnerName] = useState(initialOwnerName ?? "");
   const [ownerEmail, setOwnerEmail] = useState("");
+  const [ownerMobile, setOwnerMobile] = useState<string | null>(null);
   const [slug, setSlug] = useState("");
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +53,7 @@ export function NewTenantForm({
         name,
         ownerName,
         ownerEmail,
+        ownerMobile: ownerMobile ?? "",
         slug: slug.trim() || undefined,
         fromDemoRequestId,
       });
@@ -164,6 +167,11 @@ export function NewTenantForm({
           value={ownerEmail}
           onChange={(e) => setOwnerEmail(e.target.value)}
         />
+        <MobileInput
+          label="Owner's mobile number"
+          helper="Their sign-in number, needed for a new owner. It can't be changed later without approval. If this email already has a FlowHRMS account, they keep their own number and this is ignored."
+          onChange={setOwnerMobile}
+        />
       </div>
 
       <div className="mt-5">
@@ -173,7 +181,7 @@ export function NewTenantForm({
           disabled={!name.trim() || !ownerName.trim() || !ownerEmail.trim()}
           disabledReason={
             !name.trim() || !ownerName.trim() || !ownerEmail.trim()
-              ? "Company name, owner's name and owner's email are all needed."
+              ? "Company name, owner's name and email are all needed."
               : undefined
           }
           onClick={submit}

@@ -79,6 +79,12 @@ export default async function PlatformLayout({
                 Data requests
               </Link>
               <Link
+                href="/platform/mobile-changes"
+                className="inline-flex min-h-11 items-center rounded-button px-3 text-label text-text-secondary hover:bg-surface-sunken hover:text-text-primary"
+              >
+                Mobile changes
+              </Link>
+              <Link
                 href="/platform/notices"
                 className="inline-flex min-h-11 items-center rounded-button px-3 text-label text-text-secondary hover:bg-surface-sunken hover:text-text-primary"
               >

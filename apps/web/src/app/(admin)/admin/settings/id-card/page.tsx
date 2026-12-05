@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { maskMobile } from "@flowhrms/validation";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ChevronLeft } from "lucide-react";
@@ -64,7 +65,7 @@ export default async function IdCardDesignPage() {
             employeeCode: m.employeeCode,
             department: m.department?.name ?? null,
             bloodGroup: m.bloodGroup,
-            phone: m.user.phone,
+            phone: maskMobile(m.user.phone),
           },
         }))}
       />
