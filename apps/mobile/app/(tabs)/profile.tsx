@@ -212,7 +212,9 @@ export default function ProfileScreen() {
           style: 'destructive',
           onPress: async () => {
             await signOut();
-            router.replace('/login' as any);
+            // No navigation here: the sign-in guard in app/_layout.tsx sends a
+            // signed-out person to /login. Navigating here as well made two screen
+            // swaps at once, which left Android on a blank white screen.
           },
         },
       ]
