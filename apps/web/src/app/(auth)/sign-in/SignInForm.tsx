@@ -5,19 +5,21 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { z } from "zod";
-import { signInSchema } from "@flowhrms/validation";
-import { safeNextPath } from "@/lib/auth/safe-next";
-import {
-  createSupabaseBrowserClient,
-  isSupabaseConfigured,
-} from "@/lib/supabase/client";
+import { z } from "zod";
+import { signInPassword } from "@flowhrms/validation";
+import { isSupabaseConfigured } from "@/lib/supabase/client";
+import { signInAction } from "./actions";
 
-// The shared sign-in rules (@flowhrms/validation): a valid email and any
-// non-empty password — never the new-password rules, so a password set
-// before those rules still signs in.
-type FormInput = z.input<typeof signInSchema>;
-type FormValues = z.output<typeof signInSchema>;
+// Something typed in the first field and any non-empty password — never the
+// new-password rules, so a password set before those rules still signs in.
+// Whether it is a real email or number is the server's call, and a miss is
+// answered the same way as a wrong password.
+const formSchema = z.object({
+  identifier: z.string().trim().min(1, "Enter your email or mobile number.").max(200),
+  password: signInPassword,
+});
+type FormInput = z.input<typeof formSchema>;
+type FormValues = z.output<typeof formSchema>;
 
 /**
  * The sign-in form, in the marketing design language.
@@ -46,26 +48,32 @@ export function SignInForm() {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
-  } = useForm<FormInput, unknown, FormValues>({ resolver: zodResolver(signInSchema) });
+  } = useForm<FormInput, unknown, FormValues>({ resolver: zodResolver(formSchema) });
 
   const supabaseReady = isSupabaseConfigured();
 
   async function onSubmit(values: FormValues) {
     setFormError(null);
-    const supabase = createSupabaseBrowserClient();
-    const { error } = await supabase.auth.signInWithPassword({
-      email: values.email,
+    // Signs in on the server (which sets the session cookies) and says where
+    // to go; "next" is checked there the same way it always was.
+    const result = await signInAction({
+      identifier: values.identifier,
       password: values.password,
+      next: searchParams.get("next") ?? undefined,
     });
-    if (error) {
-      setFormError("Wrong email or password. Try again, or ask your admin to reset it.");
+    if (!result.ok) {
+      setFormError(
+        result.error === "Wrong email/mobile or password."
+          ? "Wrong email/mobile or password. Try again, or ask your admin to reset it."
+          : result.error,
+      );
       return;
     }
-    router.replace(safeNextPath(searchParams.get("next")));
+    router.replace(result.redirectTo);
     router.refresh();
   }
 
-  const message = formError ?? errors.email?.message ?? errors.password?.message ?? null;
+  const message = formError ?? errors.identifier?.message ?? errors.password?.message ?? null;
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate>
@@ -83,18 +91,20 @@ export function SignInForm() {
       )}
 
       <label htmlFor={emailId} className="mb-2 block text-[13px] font-semibold">
-        Work email
+        Email or mobile number
       </label>
       <input
         id={emailId}
-        type="email"
-        autoComplete="email"
+        type="text"
+        autoComplete="username"
         inputMode="email"
-        placeholder="you@company.in"
+        autoCapitalize="none"
+        spellCheck={false}
+        placeholder="you@company.in or 98765 43210"
         className="m-field mb-[18px]"
-        aria-invalid={errors.email ? true : undefined}
+        aria-invalid={errors.identifier ? true : undefined}
         aria-describedby={message ? errorId : undefined}
-        {...register("email")}
+        {...register("identifier")}
       />
 
       <div className="mb-2 flex items-baseline justify-between">
