@@ -101,12 +101,10 @@ let lastExpiredRedirect = 0;
 function routeSignedOut() {
   if (Date.now() - lastExpiredRedirect < 3000) return;
   lastExpiredRedirect = Date.now();
-  try {
-    sessionExpiredHandler?.();
-    router.replace("/login" as never);
-  } catch {
-    // Navigation not ready yet: the auth gate sends a signed-out user to /login.
-  }
+  // Forgetting the person is enough: the sign-in guard in app/_layout.tsx
+  // then sends them to /login. Navigating here too made two screen swaps at
+  // once, which left Android on a blank white screen.
+  sessionExpiredHandler?.();
 }
 
 /**
