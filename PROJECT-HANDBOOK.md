@@ -160,7 +160,7 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 **Does NOT work:** `npx tsx` on scripts that import server code (use the npm scripts, run in `apps/web` or with `--workspace=@flowhrms/web`). `npm run tokens` from the root (web workspace only). The dev fixture session never writes audit rows or shows action tiles.
 
-## 5. Current state (05-12-2026)
+## 5. Current state (06-12-2026)
 
 **Mobile number as identity, 05-12-2026: MERGED and LIVE (PR #11, main `896b164`, live migration applied, phone OTA published, owner's OK for each step)**
 - Where: https://github.com/flowacord/flowHRMS/pull/11 (branch `users/mobile-number`, 28 commits on `dfc29a0`, head `6daa554`), merged by the owner 05-12-2026 14:38. Built with subagent-driven development in worktree `C:\dev\FlowHRMS-mobile` (Office PC). Spec `docs/superpowers/specs/2026-12-05-mobile-number-design.md`, plan `docs/superpowers/plans/2026-12-05-mobile-number.md` (both on main now).
@@ -174,7 +174,25 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - Checks: 2257 tests pass (255 integration tests skipped: no local DB, so the CHECKs and trigger were first exercised on live), web + mobile tsc clean, lint 0 errors; every task reviewed plus a final whole-branch review and its fix wave.
 - Release, 05-12-2026: merged → auto-deploy run 47531678336 (release `release-896b164-20261205143852156`) → migration applied → phone OTA (update group `c453817d-7a5f-46ee-beb1-4ecaf862f154`, channel production, runtime 1.0.0, Android versionCode 5+) → Supabase Auth rate limits raised by the owner (sign-ins 300 and token refreshes 600 per 5 minutes per IP; no `over_request_rate_limit` in the Auth logs). Between 14:38 and ~15:05 the screens that use the new tables failed (admin employee page, My account, the app's profile, forgot/reset password, number changes, removing an employee, closing an account).
 - Follow-ups merged and live 05-12-2026 (PR #12, main `908fe68`, deploy run 47544642787, release `release-908fe68-20261205165356222`): sign-in/support wording "email or mobile number"; the deploy migration guard (§7); the OTA script fixed (§7); **sign out everywhere** works (`endSessions` deletes the user's `auth.sessions` rows; refresh tokens cascade; checked read-only that role `postgres` may do it); **fuzzy number search** (`lib/users/mobile-search.ts`: any format, partial anywhere, the last two digits, and for 7+ digits one digit off; employees API + phone, admin employees page, platform page with 4+ digits).
-- Open (owner decides): no WhatsApp invite in the phone app; custom roles rank 0; a way to add an email for users who only have the hidden address. No browser check of the signed-in screens on live by Claude (it must not type live logins).
+- Open items merged and live 06-12-2026 (PR #13 `fix/open-items`, main `a83ad76`, deploy run 47553373538, the migration guard passed; no migration). The owner chose each answer on 05-12-2026. Plan: `docs/superpowers/plans/2026-12-05-open-items.md`.
+  - **Custom roles rank from their permissions** (`lib/roles/rank.ts`). A company's own role ranks like the highest built-in role whose default catalog permissions it fully holds, capped at Admin (3). The role screens say "Ranks like: X — based on its permissions."
+  - New rule: **you can't give or manage what you don't have** (`lacksRolePermissions`, `roleAboveActor`, `inviteRoleRefusal`; the Owner is exempt).
+  - **Add an email, confirmed by a link**, on web My account and the app profile, for people with only the hidden address:
+    - the link is a stateless HMAC token (key from `SUPABASE_SECRET_KEY` plus the purpose label `email-confirm-v1`, 24 h);
+    - the public `/confirm-email` page changes nothing until its button is pressed;
+    - `POST /api/v1/account/email` sends it, at most 5 an hour;
+    - only ACTIVE people can confirm, and confirming sets `users.email` and the Supabase Auth email.
+  - **WhatsApp invite in the phone app**: email is optional in the app's add form, and there's a "Send invitation on WhatsApp" button for invited people (`POST /api/v1/employees/[membershipId]/invite-whatsapp`, shared `lib/invites/whatsapp-service.ts`).
+  - **Overtime follow-ups**: location points from a trip away before an overtime start are cut; settle fills the minutes of an approved request that has none, so payroll can't stay blocked; the "Late by N min — made up by working longer." note on hours-counted days.
+  - **Security fix**: re-issuing an invite link follows the password-reset rank rule. Before, an HR user could get a working sign-in link for an invited Admin.
+  - **Staging logins file removed** from the repo, and `*.local.txt` is git-ignored. It stays in git history. It held the live platform admin's email; the owner changed that password on 06-12-2026. Rishabh still has to change the staging logins.
+  - The PR #13 phone screens need an OTA, published together with PR #14 (below).
+- Sign-out white screen, 06-12-2026: PR #14 (`fix/signout-white-screen`, `4e74ad6`) was open at the time of writing; the owner merges it. Phone only.
+  - Cause: signing out navigated to `/login` twice at once, from the button and from the sign-in guard in `app/_layout.tsx` (§7).
+  - Fix: Menu, Profile, My account, the consent notice and the session-expired path (`lib/api.ts`) now only clear the person, and the guard makes the one redirect.
+  - Checked: tsc only, not tested on a device. The owner tests after the OTA.
+- The owner's test phone showed the old "Work Email" sign-in on 06-12-2026, so it had none of the OTAs since 05-12. It needs the Play Store update (versionCode 5+), then a full close and reopen twice.
+- No browser check of the signed-in screens on live by Claude (it must not type live logins).
 
 **Users and mobile numbers, 05-12-2026 (live data tidied before the feature, owner's OK for each write)**
 - Owner's goal: the mobile number becomes every user's identity: always filled, unique, never editable, and usable with no email (built, see above). Before the feature `users.phone` is optional and unique; `users.email` is optional, unique and is the only sign-in (Supabase email + password); `users.id` (uuid) is the key that 7 tables point at.
@@ -418,6 +436,8 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 05-12-2026: Supabase's admin API has no "sign out user X": `admin.signOut()` takes the user's own JWT. `endSessions` (`lib/employees/leaving.ts`) therefore deletes `auth.sessions` rows by `user_id` (refresh tokens cascade). Every request checks the token with `auth.getUser()`, which refuses a deleted session, so it takes effect on the next request. Before 05-12 it silently did nothing.
 - 05-12-2026: Prisma `contains` escapes `_` and `%`, so the one-digit-off number search uses a raw `LIKE ANY(patterns)` query with bound parameters (`oneDigitOffUserIds`), scoped to the company and limited to 50 ids; a failure returns no extra ids, and the normal search still works.
 - 05-12-2026: Password resets don't use Supabase's emails: `password_resets` holds our own hashed link tokens and SMS codes, and the new password is set with the admin API. Supabase's email rate limit doesn't apply to them.
+- 06-12-2026: **Phone app: only the sign-in guard navigates on sign-out.** `AuthNavigationGate` in `app/_layout.tsx` sends anyone signed out to `/login`. A Sign out button that also called `router.replace('/login')` made two screen swaps at once, and Android was left on a blank white screen (PR #14). So after `signOut()` (or the session-expired handler), don't navigate; let the guard do it.
+- 06-12-2026: An Android phone that shows "Work Email" on the sign-in screen is running a bundle from before 05-12-2026, i.e. it isn't getting OTAs (Android builds below versionCode 5 never do). Update the app from the Play Store first, then close and reopen it twice. Expo's error reports (EAS Observe) need a paid EAS plan, so there are no device crash logs to read.
 - 06-11-2026: Hostinger's cron server runs in UTC. Jobs: push every minute; account purge `30 21 * * 0,3` (Mon/Thu 03:00 IST); orphaned-file sweep `30 22 * * 6` (Sun 04:00 IST), report-only until `ORPHAN_CLEANUP_DELETE=on`. They share `CRON_SECRET` (Bearer); logs in `$HOME/cron-*.log`.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
@@ -450,7 +470,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 05-12-2026 · FlowHRMS · (this) · Handbook only: PR #12 follow-ups merged and live (§5, §7) (Office PC)
+- 06-12-2026 · FlowHRMS · (this) · Handbook only: PR #13 merged and live, the sign-out white screen and PR #14, the test phone without OTAs (§5, §7) (Office PC)
+- 06-12-2026 · FlowHRMS · 4e74ad6 (branch `fix/signout-white-screen`, PR #14) · Phone app: stop the blank white screen after signing out; only the sign-in guard navigates (Office PC)
+- 06-12-2026 · FlowHRMS · a83ad76 · Merge PR #13 `fix/open-items` (merged by the owner): custom role ranks, add-email by link, WhatsApp invite in the app, overtime follow-ups, invite-link security fix, staging logins file removed. Deploy run 47553373538. 2367 tests, tsc clean (Office PC)
+- 05-12-2026 · FlowHRMS · 52da8d8 · Handbook only: PR #12 follow-ups merged and live (§5, §7) (Office PC)
 - 05-12-2026 · FlowHRMS · 908fe68 · Merge PR #12 `chore/release-followups` (merged by the owner 16:53): sign-in wording, the deploy migration guard, the OTA script fix, sign out everywhere (`7111269`), fuzzy number search (`b2c2c64`). Deploy run 47544642787 passed the new guard. 2288 tests, tsc clean (Office PC)
 - 05-12-2026 · FlowHRMS · 27a0c39 · Handbook only: mobile number as identity merged and live (§5), the release order and the deploy-never-migrates lesson, Supabase rate limits, test-account clean-up (§7) (Office PC)
 - 05-12-2026 · FlowHRMS · 5797f96, b0609f6, f15537b (branch `chore/release-followups`, merged in PR #12) · Follow-ups: sign-in and support pages say "email or mobile number"; the production build refuses a commit whose migrations live lacks; the OTA script fixed (§7) (Office PC)
@@ -621,5 +644,10 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
   - Live writes with the owner's OK: see §5 and §10. The platform admin is now only info@flowacord.com.
   - Then, same day: the owner chose the design, the spec and plan were written and approved, and it was built with subagent-driven development in worktree `C:\dev\FlowHRMS-mobile` (git-ignored ledger `.superpowers/sdd/2026-12-05-mobile-number/progress.md`, every ruling and deferred minor). Pushed with the owner's OK, PR #11, merged by the owner, then migration, OTA and rate limits (§5, §10).
   - PR #12 (`chore/release-followups`) merged and live the same evening. Still to do: the open owner decisions in §5; a browser check of the signed-in screens on live by the owner; worktrees `C:\dev\FlowHRMS-mobile` and `C:\dev\FlowHRMS-handbook` can go once their branches are merged.
+
+- Session 06-12-2026 (open items and sign-out):
+  - PR #13 (`fix/open-items`) was merged by the owner and is live (§5). The owner changed the live platform admin's password, because the removed staging file held that email.
+  - The owner reported a white screen after Sign out on Android. The fix is in PR #14 (§5, §7). With the owner's OK, one phone OTA carries PR #13's app screens and PR #14 once it's merged.
+  - Still to do: the owner tests the new flows on live and on a phone with the latest build; Rishabh changes the staging logins; older Play builds need the store update; iOS is paused (Apple migration); confirm the Cloudinary secret rotation; worktrees `C:\dev\FlowHRMS-mobile` and `C:\dev\FlowHRMS-handbook` can go once their branches are merged.
 
 ### (next computer — add a dated section here)
