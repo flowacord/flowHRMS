@@ -7,6 +7,7 @@ import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { Alert } from "@/components/ui/Alert";
 import { Card, CardHeader } from "@/components/ui/Card";
+import { RequestNumberChangeForm } from "@/components/users/RequestNumberChangeForm";
 import { ChangePasswordForm } from "./ChangePasswordForm";
 
 export const metadata: Metadata = { title: "Account" };
@@ -25,6 +26,14 @@ export default async function AccountPage() {
   const phone = preview
     ? null
     : (await getDb().user.findUnique({ where: { id: session.user.id }, select: { phone: true } }))?.phone ?? null;
+  // An open number-change request replaces the form (one at a time).
+  const openChange = preview
+    ? null
+    : await getDb().mobileChangeRequest.findFirst({
+        where: { userId: session.user.id, status: "PENDING" },
+        select: { newPhone: true, reason: true, createdAt: true },
+      });
+  const canRequestChange = !preview && !session.support && session.source !== "support";
   const canShowMobile = showMobileButton({
     session,
     targetUserId: session.user.id,
@@ -69,6 +78,22 @@ export default async function AccountPage() {
           them — it is how your account is matched to you.
         </p>
       </Card>
+
+      {canRequestChange && (
+        <Card>
+          <CardHeader
+            title="Request number change"
+            meta="Your mobile number is how you sign in, so a change needs approval."
+          />
+          {openChange ? (
+            <Alert variant="info" title="Waiting for approval.">
+              Requested change to {maskMobile(openChange.newPhone)}. Your number stays the same until it is approved.
+            </Alert>
+          ) : (
+            <RequestNumberChangeForm targetUserId={session.user.id} />
+          )}
+        </Card>
+      )}
 
       <Card>
         <CardHeader

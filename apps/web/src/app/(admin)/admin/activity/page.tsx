@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { describeAction, describeEntity } from "@/lib/activity-labels";
+import { mobileChangeSummary } from "@/lib/audit/mask-phones";
 import { redirect } from "next/navigation";
 import { checkAccess } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
@@ -58,6 +59,11 @@ export default async function AdminActivityPage() {
                   <p className="text-secondary text-text-secondary">
                     {event.actor?.displayName ?? "System"} · {describeEntity(event.entityType)}
                   </p>
+                  {mobileChangeSummary(event.action, event.before, event.after) && (
+                    <p className="mt-1 text-secondary text-text-secondary tabular-nums">
+                      {mobileChangeSummary(event.action, event.before, event.after)}
+                    </p>
+                  )}
                   {event.reason && (
                     <p className="mt-1 text-secondary text-text-secondary">
                       Reason: {event.reason}
@@ -109,7 +115,14 @@ export default async function AdminActivityPage() {
                     <td className="px-4 py-2.5 text-body">
                       {event.actor?.displayName ?? "System"}
                     </td>
-                    <td className="px-4 py-2.5 text-body">{describeAction(event.action)}</td>
+                    <td className="px-4 py-2.5 text-body">
+                      {describeAction(event.action)}
+                      {mobileChangeSummary(event.action, event.before, event.after) && (
+                        <span className="block text-secondary text-text-secondary tabular-nums">
+                          {mobileChangeSummary(event.action, event.before, event.after)}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-secondary text-text-secondary">
                       {describeEntity(event.entityType)}
                     </td>

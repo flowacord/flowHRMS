@@ -62,11 +62,13 @@ export interface AdminNavInput {
     billing: boolean;
     /** Can add employees, and so manage the designations they're given. */
     designations: boolean;
+    /** Holds the number-change approval permission (the page lists only what they may decide). */
+    mobileChanges?: boolean;
   };
 }
 
 /** Main admin destinations, filtered by which modules the tenant has on. */
-export function adminNavItems({ enabledModules }: AdminNavInput): NavItem[] {
+export function adminNavItems({ enabledModules, can }: AdminNavInput): NavItem[] {
   const all: Array<NavItem & { module: ModuleKey | null }> = [
     { module: null, href: "/admin", label: "Dashboard", icon: "dashboard" },
     { module: "ATTENDANCE", href: "/admin/attendance", label: "Attendance", icon: "attendance" },
@@ -81,9 +83,20 @@ export function adminNavItems({ enabledModules }: AdminNavInput): NavItem[] {
     { module: null, href: "/admin/reports", label: "Reports", icon: "reports" },
   ];
 
-  return all
+  const items = all
     .filter((item) => item.module === null || enabledModules.includes(item.module))
     .map(({ href, label, icon }) => ({ href, label, icon }));
+  return withMobileChanges(items, enabledModules, can.mobileChanges);
+}
+
+/**
+ * "Number changes" (the approval page for mobile-number requests), offered
+ * after Employees to whoever holds the approval permission, and only while
+ * the Employees module is on. The page lists just what the viewer may decide.
+ */
+function withMobileChanges(items: NavItem[], enabledModules: ModuleKey[], allowed: boolean | undefined): NavItem[] {
+  if (!allowed || !enabledModules.includes("EMPLOYEES")) return items;
+  return [...items, { href: "/mobile-changes", label: "Number changes", icon: "employees" }];
 }
 
 /** Configuration destinations, filtered by permission. */
@@ -144,6 +157,8 @@ export function adminConfigItems({ can }: AdminNavInput): NavItem[] {
 
 export interface EmployeeNavInput {
   enabledModules: ModuleKey[];
+  /** Holds the number-change approval permission. */
+  canApproveMobileChanges?: boolean;
 }
 
 /**
@@ -154,7 +169,7 @@ export interface EmployeeNavInput {
  * is a poor place to hide "when am I paid" and "am I off on Friday". A
  * sidebar and a drawer have room, so they appear there.
  */
-export function employeeNavItems({ enabledModules }: EmployeeNavInput): NavItem[] {
+export function employeeNavItems({ enabledModules, canApproveMobileChanges }: EmployeeNavInput): NavItem[] {
   const all: Array<NavItem & { module: ModuleKey | null }> = [
     { module: null, href: "/home", label: "Home", icon: "home" },
     { module: "ATTENDANCE", href: "/attendance", label: "Attendance", icon: "attendance" },
@@ -168,9 +183,10 @@ export function employeeNavItems({ enabledModules }: EmployeeNavInput): NavItem[
     { module: null, href: "/profile", label: "Profile", icon: "profile" },
   ];
 
-  return all
+  const items = all
     .filter((item) => item.module === null || enabledModules.includes(item.module))
     .map(({ href, label, icon }) => ({ href, label, icon }));
+  return withMobileChanges(items, enabledModules, canApproveMobileChanges);
 }
 
 /**

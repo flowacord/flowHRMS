@@ -334,7 +334,7 @@ export async function raiseMobileChange(
       subjectId: requestId,
       aboutMembershipId: m.id,
       title: `${target.displayName} — mobile number change`,
-      body: `From ${oldMasked} to ${newMasked}.`,
+      body: `From ${oldMasked} to ${newMasked}. Reason: ${reason}`,
       href: mobileChangeHref(requestId),
       actorUserId: session.user.id,
       recipients,
