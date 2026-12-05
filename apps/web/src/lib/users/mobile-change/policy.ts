@@ -22,6 +22,9 @@ export const MOBILE_CHANGE_SAME = "That is already this person's number.";
 export const MOBILE_CHANGE_TAKEN = "This number is already in use.";
 export const MOBILE_CHANGE_OPEN = "There is already a request waiting for this person.";
 export const MOBILE_CHANGE_NOT_ALLOWED = "You can't request a change for this person.";
+export const MOBILE_CHANGE_TOO_MANY = "Too many number change requests. Try again in an hour.";
+/** Raising a change: per person asking, website and phone app together. */
+export const MOBILE_CHANGE_RAISE_LIMIT = { maxRequests: 10, windowSeconds: 60 * 60 } as const;
 
 export const MOBILE_CHANGE_REASON_MIN = 5;
 export const MOBILE_CHANGE_REASON_MAX = 300;

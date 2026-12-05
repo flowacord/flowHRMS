@@ -149,6 +149,8 @@ async function claimAndSetPassword(
 // ----------------------------------------------------------- admin's link
 
 export const RESET_REFUSED = "You can't send a password reset link for this person.";
+export const RESET_NOT_JOINED =
+  "They haven't joined yet, so there is no password to reset. Send them their invitation instead.";
 
 /**
  * The ONE gate for "Reset password", used by the employee page (to draw the
@@ -209,6 +211,11 @@ export async function resetPasswordRefusal(
     inReportingLine: scope === "all" || scope.has(member.id),
   });
   if (!mayHaveNumber) return RESET_REFUSED;
+
+  // An invited person has never chosen a password, and a reset link would
+  // let them in without accepting the invitation (and its consents). Their
+  // invitation is the way to set one.
+  if (member.status === "INVITED") return RESET_NOT_JOINED;
 
   if (!member.user.authUserId || member.user.status === "DELETED") {
     return "They haven't set up their sign-in yet. Send them their invitation instead.";

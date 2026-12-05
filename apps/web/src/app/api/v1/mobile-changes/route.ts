@@ -10,6 +10,7 @@ import {
   MOBILE_CHANGE_OPEN,
   MOBILE_CHANGE_PERMISSION,
   MOBILE_CHANGE_TAKEN,
+  MOBILE_CHANGE_TOO_MANY,
 } from "@/lib/users/mobile-change/policy";
 
 export const dynamic = "force-dynamic";
@@ -68,6 +69,7 @@ const raiseSchema = z.object({
 function raiseStatus(error: string): number {
   if (error === MOBILE_CHANGE_NOT_ALLOWED) return 403;
   if (error === MOBILE_CHANGE_TAKEN || error === MOBILE_CHANGE_OPEN) return 409;
+  if (error === MOBILE_CHANGE_TOO_MANY) return 429;
   return 400;
 }
 
@@ -76,7 +78,8 @@ function raiseStatus(error: string): number {
  *
  * "Request number change": for yourself (profile) or for someone you are
  * above (employee card). Anyone signed in may ask; raiseMobileChange decides
- * whether this person may ask for that one.
+ * whether this person may ask for that one, and applies the rate limit
+ * (10 an hour per person asking, shared with the website).
  */
 export async function POST(req: NextRequest) {
   const auth = await resolveApiAuth(req);

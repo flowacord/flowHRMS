@@ -320,6 +320,16 @@ describe("createAdminResetLinkAction", () => {
     expect(state.resets).toHaveLength(0);
   });
 
+  it("refuses an invited member who hasn't joined: send the invitation instead", async () => {
+    state.memberships[0]!.status = "INVITED";
+    const r = await createAdminResetLinkAction("m-pri");
+    expect(r).toEqual({
+      ok: false,
+      error: "They haven't joined yet, so there is no password to reset. Send them their invitation instead.",
+    });
+    expect(state.resets).toHaveLength(0);
+  });
+
   it("refuses when access is denied", async () => {
     state.allowed = false;
     expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);

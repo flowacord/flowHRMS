@@ -228,6 +228,13 @@ describe("POST /api/v1/mobile-changes (raise)", () => {
     expect(res.status).toBe(409);
     expect(await res.text()).not.toContain(DIGITS);
   });
+
+  it("too many requests from one person is a 429 in the service's words", async () => {
+    h.raise.mockResolvedValue({ ok: false, error: "Too many number change requests. Try again in an hour." });
+    const res = await raiseChange(post("/api/v1/mobile-changes", { targetUserId: TARGET_USER, newPhone: FULL, reason: "New SIM card" }));
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ ok: false, error: "Too many number change requests. Try again in an hour." });
+  });
 });
 
 /* ---------------------------------------------------------------- decide */

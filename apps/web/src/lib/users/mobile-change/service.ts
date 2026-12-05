@@ -1,5 +1,6 @@
 import "server-only";
 
+import { NextRequest } from "next/server";
 import { maskMobile } from "@flowhrms/validation";
 import type { Prisma } from "@/generated/prisma/client";
 import { getDb } from "@/lib/db";
@@ -20,6 +21,7 @@ import { privilegeRank } from "@/lib/catalog";
 import { notify } from "@/lib/notifications";
 import { maskPhonesInText } from "@/lib/audit/mask-phones";
 import { withMobileChangeAllowance } from "@/lib/users/mobile-lock";
+import { checkRateLimit } from "@/lib/security/rate-limiter";
 import {
   cleanReason,
   MOBILE_CHANGE_NOT_ALLOWED,
@@ -27,9 +29,11 @@ import {
   MOBILE_CHANGE_NOTE_NEEDED,
   MOBILE_CHANGE_OPEN,
   MOBILE_CHANGE_PERMISSION,
+  MOBILE_CHANGE_RAISE_LIMIT,
   MOBILE_CHANGE_REASON_NEEDED,
   MOBILE_CHANGE_SUBJECT,
   MOBILE_CHANGE_TAKEN,
+  MOBILE_CHANGE_TOO_MANY,
   mobileChangeAllowanceReason,
   mobileChangeHref,
   mobileChangeRefusal,
@@ -229,6 +233,17 @@ export async function raiseMobileChange(
 
   const reason = cleanReason(input.reason);
   if (!reason) return { ok: false, error: MOBILE_CHANGE_REASON_NEEDED };
+
+  // Every raise looks the new number up ("already in use"), so it is limited
+  // per person asking — here, the one path the website action and the phone
+  // API both take. The limit is keyed on the user, so the request below only
+  // stands in for the limiter's (unused) caller address.
+  const limit = await checkRateLimit(new NextRequest("http://localhost/mobile-changes"), {
+    action: "mobile-change:raise",
+    identifier: session.user.id,
+    ...MOBILE_CHANGE_RAISE_LIMIT,
+  });
+  if (!limit.allowed) return { ok: false, error: MOBILE_CHANGE_TOO_MANY };
 
   const db = getDb();
   const [targetHere, target] = await Promise.all([
@@ -488,14 +503,16 @@ async function finalise(tx: Tx, request: RequestRow, decidedById: string | null,
   });
   await resolveTiles(tx, request.id, "Approved", decidedById);
 
-  // Invitation links that went to the old number stop working (§6.5).
+  // Invitation links that went to the old number stop working (§6.5): the
+  // WhatsApp ones (channel LINK). Emailed invitations never carried the
+  // number, so they stay valid.
   const memberships = await tx.tenantMembership.findMany({
     where: { userId: request.userId },
     select: { id: true },
   });
   if (memberships.length > 0) {
     await tx.employeeInvite.updateMany({
-      where: { membershipId: { in: memberships.map((m) => m.id) }, status: "PENDING" },
+      where: { membershipId: { in: memberships.map((m) => m.id) }, channel: "LINK", status: "PENDING" },
       data: { status: "REVOKED", revokedAt: now },
     });
   }

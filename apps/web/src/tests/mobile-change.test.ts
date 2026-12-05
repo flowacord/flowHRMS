@@ -62,9 +62,12 @@ const h = vi.hoisted(() => ({
   /** Runs once when a request's lock is taken: what committed while we waited. */
   onLock: null as null | (() => void),
   savepoint: null as unknown,
+  /** The shared rate limiter: allowed unless a test says otherwise. */
+  limit: vi.fn(async (..._args: unknown[]) => ({ allowed: true, limit: 10, remaining: 9, resetAt: 0, retryAfter: 0 })),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/security/rate-limiter", () => ({ checkRateLimit: h.limit }));
 vi.mock("@/lib/auth/fixture", () => ({ devFixtureOffline: () => false }));
 vi.mock("@/lib/supabase/admin", () => ({ getSupabaseAdmin: () => null }));
 vi.mock("@/lib/notifications", () => ({ notify: { mobileChanged: vi.fn(async () => {}) } }));
@@ -286,7 +289,7 @@ const db = {
 
 vi.mock("@/lib/db", () => ({ getDb: () => db }));
 
-import { mobileChangeRefusal } from "@/lib/users/mobile-change/policy";
+import { MOBILE_CHANGE_TOO_MANY, mobileChangeRefusal } from "@/lib/users/mobile-change/policy";
 import { raiseMobileChangeAction, decideMobileChangeAction } from "@/lib/users/mobile-change/actions";
 import {
   cancelOpenMobileChangeFor,
@@ -369,8 +372,10 @@ function seed(): State {
     votes: [],
     tiles: [],
     invites: [
-      { id: "inv-1", membershipId: "m-person-a", status: "PENDING", revokedAt: null },
-      { id: "inv-2", membershipId: "m-hr-a", status: "PENDING", revokedAt: null },
+      { id: "inv-1", membershipId: "m-person-a", channel: "LINK", status: "PENDING", revokedAt: null },
+      { id: "inv-2", membershipId: "m-hr-a", channel: "LINK", status: "PENDING", revokedAt: null },
+      // An emailed invitation never carried the number: it stays.
+      { id: "inv-3", membershipId: "m-person-a", channel: "EMAIL", status: "PENDING", revokedAt: null },
     ],
     audits: [],
     allowances: [],
@@ -540,6 +545,21 @@ describe("raising a change", () => {
     expect(h.s.requests).toHaveLength(0);
   });
 
+  it("limits raising to 10 an hour per person asking, before anything is looked up", async () => {
+    expect((await raise(U.person, A)).ok).toBe(true);
+    expect(h.limit).toHaveBeenCalledWith(expect.anything(), {
+      action: "mobile-change:raise",
+      identifier: U.person,
+      maxRequests: 10,
+      windowSeconds: 3600,
+    });
+
+    h.s = seed();
+    h.limit.mockResolvedValueOnce({ allowed: false, limit: 10, remaining: 0, resetAt: 0, retryAfter: 900 });
+    expect(await raise(U.person, A)).toEqual({ ok: false, error: MOBILE_CHANGE_TOO_MANY });
+    expect(h.s.requests).toHaveLength(0);
+  });
+
   it("refuses someone who is not above the person", async () => {
     expect(await raise(U.otherManagerA, A)).toEqual({ ok: false, error: "You can't request a change for this person." });
     expect(h.s.requests).toHaveLength(0);
@@ -577,9 +597,11 @@ describe("deciding a change", () => {
     expect(h.s.allowances).toEqual([`request:${id}`]);
     expect(onlyRequest()).toMatchObject({ status: "APPROVED", decidedById: U.ownerB });
     expect(h.s.tiles.every((t) => t.status === "RESOLVED")).toBe(true);
-    // The old invitation link is withdrawn; nobody else's.
+    // The old WhatsApp invitation link is withdrawn; nobody else's, and not
+    // an emailed invitation (it never carried the number).
     expect(h.s.invites.find((i) => i.id === "inv-1")!.status).toBe("REVOKED");
     expect(h.s.invites.find((i) => i.id === "inv-2")!.status).toBe("PENDING");
+    expect(h.s.invites.find((i) => i.id === "inv-3")!.status).toBe("PENDING");
 
     const changed = h.s.audits.filter((a) => a.action === "user.mobile_changed");
     expect(changed.map((a) => a.tenantId).sort()).toEqual([A, B].sort());
