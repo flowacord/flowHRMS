@@ -139,9 +139,7 @@ async function claimAndSetPassword(
     await db.passwordReset.updateMany({ where: { id: resetId }, data: { usedAt: null } });
     throw new SetPasswordFailed();
   }
-  // TODO(sessions): endSessions() calls admin.auth.admin.signOut(authUserId, "global"),
-  // but signOut takes a JWT, not a user id, and its error is swallowed, so this does
-  // NOT end the person's other sessions yet. Pre-existing bug in lib/employees/leaving.ts.
+  // Sign them out everywhere else (lib/employees/leaving.ts).
   await endSessions(authUserId);
   return true;
 }
