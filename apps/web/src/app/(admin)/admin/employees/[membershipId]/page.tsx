@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { checkAccess } from "@/lib/authz/guard";
 import { canSee } from "@/lib/authz/scope";
+import { canRevealMobile } from "@/lib/users/mobile-reveal";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { getDb } from "@/lib/db";
 import { devFixtureOffline } from "@/lib/auth/fixture";
@@ -79,7 +80,23 @@ export default async function EmployeeProfilePage({
   if (!member) notFound();
   // Outside a Manager's team the person does not exist for them — the same
   // answer as a wrong id, so the page reveals nothing (lib/authz/scope.ts).
-  if (!canSee(await loadRecordScope(session), session.membership.id, member.id)) notFound();
+  const scope = await loadRecordScope(session);
+  if (!canSee(scope, session.membership.id, member.id)) notFound();
+  const canShowMobile =
+    Boolean(member.user.phone) &&
+    member.status === "ACTIVE" &&
+    canRevealMobile({
+      viewer: {
+        userId: session.user.id,
+        roleKey: session.membership.roleKey,
+        isPlatformAdmin: session.user.isPlatformAdmin,
+      },
+      targetUserId: member.userId,
+      screen: "employee",
+      // member is already known to be in this company (the page looked it up there).
+      sameCompany: true,
+      inReportingLine: scope === "all" || scope.has(member.id),
+    });
 
   const latestInvite = member.invites[0];
   // Never invited, and the company's invitations wait for its owner to
@@ -247,8 +264,10 @@ export default async function EmployeeProfilePage({
       <EmployeeForm
         canManage={canManage}
         statusLock={statusLock}
+        canShowMobile={canShowMobile}
         member={{
           id: member.id,
+          userId: member.userId,
           displayName: member.user.displayName,
           email: member.user.email,
           phone: maskMobile(member.user.phone),

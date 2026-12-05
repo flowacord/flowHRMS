@@ -13,6 +13,8 @@ import { TenantStatusControl } from "../../TenantStatusControl";
 import { TrialControls, ModuleControls, PaidPlanControl, VerifyEmailControl } from "./CompanyControls";
 import { SupportControl } from "./SupportControl";
 import { supportRefusal } from "@/lib/platform/support-policy";
+import { MaskedMobile } from "@/components/users/MaskedMobile";
+import { canRevealMobile } from "@/lib/users/mobile-reveal";
 import { ownerTermsVersion } from "@/lib/platform/support-terms";
 
 export const metadata: Metadata = { title: "Company" };
@@ -38,7 +40,7 @@ export default async function PlatformCompanyPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requirePlatformAdmin();
+  const session = await requirePlatformAdmin();
   const { id } = await params;
   const db = getDb();
   const tenant = await db.tenant.findUnique({
@@ -51,7 +53,7 @@ export default async function PlatformCompanyPage({
       memberships: {
         where: { role: { key: "OWNER" }, status: { not: "SUPPORT" } },
         orderBy: { createdAt: "asc" },
-        include: { user: { select: { displayName: true, email: true, phone: true } } },
+        include: { user: { select: { id: true, displayName: true, email: true, phone: true } } },
       },
     },
   });
@@ -190,7 +192,32 @@ export default async function PlatformCompanyPage({
         <CardHeader title="Owner and sign-up details" />
         <dl className="grid gap-x-8 gap-y-2 sm:grid-cols-[12rem_1fr]">
           <Row label="Owner" value={owner ? `${owner.user.displayName} <${owner.user.email ?? "no email"}>` : "—"} />
-          <Row label="Owner's mobile" value={owner ? maskMobile(owner.user.phone) : "—"} />
+          <dt className="text-secondary text-text-secondary">Owner&apos;s mobile</dt>
+          <dd className="break-words text-body text-text-primary">
+            {owner ? (
+              <MaskedMobile
+                masked={maskMobile(owner.user.phone)}
+                userId={owner.user.id}
+                screen="platform"
+                canShow={
+                  Boolean(owner.user.phone) &&
+                  canRevealMobile({
+                    viewer: {
+                      userId: session.user.id,
+                      roleKey: session.membership.roleKey,
+                      isPlatformAdmin: session.user.isPlatformAdmin,
+                    },
+                    targetUserId: owner.user.id,
+                    screen: "platform",
+                    inReportingLine: false,
+                    sameCompany: false,
+                  })
+                }
+              />
+            ) : (
+              "—"
+            )}
+          </dd>
           <Row label="Owner joined" value={owner ? (owner.status === "ACTIVE" ? "Yes — password set" : "Not yet") : "—"} />
           <Row
             label="Email confirmed"

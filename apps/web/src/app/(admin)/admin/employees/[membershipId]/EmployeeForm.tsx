@@ -29,6 +29,7 @@ import {
  */
 interface Member {
   id: string;
+  userId: string;
   displayName: string;
   email: string | null;
   /** Already masked on the server (maskMobile): the full number never reaches this page. */
@@ -53,6 +54,7 @@ export function EmployeeForm({
   managers,
   canManage,
   statusLock = null,
+  canShowMobile = false,
 }: {
   member: Member;
   /** Departments, locations and shifts, and which of them may be added here. */
@@ -63,6 +65,8 @@ export function EmployeeForm({
   canManage: boolean;
   /** Why this viewer can't change this person's status, or null. */
   statusLock?: string | null;
+  /** Worked out on the server with canRevealMobile. */
+  canShowMobile?: boolean;
 }) {
   const router = useRouter();
   const { show } = useToast();
@@ -151,7 +155,7 @@ export function EmployeeForm({
         <div className="mb-4">
           <p className="mb-1 text-label text-text-primary">Mobile</p>
           <p className="font-mono text-data text-text-secondary">
-            <MaskedMobile masked={form.phone} screen="employee-details" />
+            <MaskedMobile masked={form.phone} userId={member.userId} screen="employee" canShow={canShowMobile} />
           </p>
           <p className="mt-1 text-caption text-text-secondary">
             Sign-in details are managed by the person&apos;s account.

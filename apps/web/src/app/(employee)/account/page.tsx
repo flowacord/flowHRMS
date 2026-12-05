@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { maskMobile } from "@flowhrms/validation";
 import { requireSession } from "@/lib/authz/guard";
+import { getDb } from "@/lib/db";
+import { canRevealMobile } from "@/lib/users/mobile-reveal";
+import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { Alert } from "@/components/ui/Alert";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { ChangePasswordForm } from "./ChangePasswordForm";
@@ -17,6 +21,23 @@ export const metadata: Metadata = { title: "Account" };
 export default async function AccountPage() {
   const session = await requireSession();
   const preview = session.source !== "supabase";
+  // Only the masked number goes to the page; Show asks the server again.
+  const phone = preview
+    ? null
+    : (await getDb().user.findUnique({ where: { id: session.user.id }, select: { phone: true } }))?.phone ?? null;
+  const canShowMobile =
+    Boolean(phone) &&
+    canRevealMobile({
+      viewer: {
+        userId: session.user.id,
+        roleKey: session.membership.roleKey,
+        isPlatformAdmin: session.user.isPlatformAdmin,
+      },
+      targetUserId: session.user.id,
+      screen: "account",
+      inReportingLine: false,
+      sameCompany: true,
+    });
 
   return (
     <div className="flex flex-col gap-4">
@@ -29,6 +50,17 @@ export default async function AccountPage() {
             <dt className="text-secondary text-text-secondary">Email</dt>
             <dd className="text-body text-text-primary">
               {session.user.email ?? "—"}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <dt className="text-secondary text-text-secondary">Mobile</dt>
+            <dd className="text-body text-text-primary">
+              <MaskedMobile
+                masked={maskMobile(phone)}
+                userId={session.user.id}
+                screen="account"
+                canShow={canShowMobile}
+              />
             </dd>
           </div>
           <div className="flex items-center justify-between gap-3">
