@@ -18,7 +18,7 @@ import { BUILT_IN_SHIFT } from "@/lib/attendance/shifts";
 import { loadAttendancePolicyMeta } from "@/lib/attendance/service";
 import { loadTodayOvertime } from "@/lib/overtime/punch";
 import { earlierOvertimeDay } from "@/lib/overtime/earlier-day";
-import { closedDayStatus, outsideAreaOverLimit } from "@/lib/overtime/screens";
+import { closedDayStatus, lateMadeUpNote, outsideAreaOverLimit } from "@/lib/overtime/screens";
 import { loadWorkPolicy } from "@/lib/overtime/service";
 
 export const dynamic = "force-dynamic";
@@ -295,6 +295,14 @@ export async function GET(req: NextRequest) {
         durationHours = Number((minutes / 60).toFixed(1));
       }
 
+      // Full or Short once the day is checked out, when days are counted
+      // by hours (overtime spec §6.10); null otherwise.
+      const dayStatus = closedDayStatus({
+        dayCountedBy: workPolicy.dayCountedBy,
+        record: r,
+        fallbackShift,
+      });
+
       return {
         id: r.id,
         workDate: r.workDate.toISOString().split("T")[0],
@@ -306,13 +314,9 @@ export async function GET(req: NextRequest) {
         lateMinutes: r.lateMinutes,
         outcome: r.checkInOutcome,
         totalHours: durationHours,
-        // Full or Short once the day is checked out, when days are counted
-        // by hours (overtime spec §6.10); null otherwise.
-        dayStatus: closedDayStatus({
-          dayCountedBy: workPolicy.dayCountedBy,
-          record: r,
-          fallbackShift,
-        }),
+        dayStatus,
+        // A late start that was made up: "Late by 30 min — made up …" (§6.12).
+        lateNote: lateMadeUpNote(r.lateMinutes, dayStatus),
         branchName: (r.branch?.name || "")
           .replace(/\(placeholder\)/gi, "")
           .replace(/placeholder/gi, "")

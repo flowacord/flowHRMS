@@ -60,6 +60,8 @@ interface HistoryItem {
   totalHours: number;
   /** Hours-counted days, once checked out: the regular hours reached the shift or not. */
   dayStatus?: 'FULL' | 'SHORT' | null;
+  /** A late start that was made up (hours-counted days that reached Full); else null. */
+  lateNote?: string | null;
   branchName: string;
 }
 
@@ -710,6 +712,11 @@ export default function AttendanceScreen() {
                           {h.checkInTime || '--'} - {h.checkOutTime || '--'}
                           {h.checkOutTime && h.autoCheckOut ? ' (auto)' : ''}
                         </Text>
+                        {h.lateNote ? (
+                          <Text style={[styles.historyHours, { color: t.colors.textSecondary }]}>
+                            {h.lateNote}
+                          </Text>
+                        ) : null}
                       </View>
 
                       <View style={styles.historyRight}>

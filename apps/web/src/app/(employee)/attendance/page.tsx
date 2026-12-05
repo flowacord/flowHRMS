@@ -22,6 +22,7 @@ import { listOvertime, loadWorkPolicy, type OvertimeView } from "@/lib/overtime/
 import {
   closedDayStatus,
   dayStatusChip,
+  lateMadeUpNote,
   monthLabel,
   overtimeStatusChip,
   overtimeTimeRange,
@@ -265,6 +266,7 @@ export default async function EmployeeAttendancePage({
                 ? closedDayStatus({ dayCountedBy: "HOURS", record, fallbackShift })
                 : null;
               if (day) statuses.push(dayStatusChip(day));
+              const lateNote = lateMadeUpNote(record.lateMinutes, day);
 
               const worked = closedDayMinutes(record);
 
@@ -323,6 +325,11 @@ export default async function EmployeeAttendancePage({
                       </div>
                     </dl>
 
+                    {lateNote && (
+                      <p className="mt-1 text-caption text-text-secondary">
+                        {lateNote}
+                      </p>
+                    )}
                     {described.branchName && (
                       <p className="mt-1 text-caption text-text-secondary">
                         Recorded at {described.branchName}
