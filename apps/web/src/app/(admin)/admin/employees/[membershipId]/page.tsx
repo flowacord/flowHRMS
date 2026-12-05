@@ -27,6 +27,7 @@ import { SensitivePanel } from "./SensitivePanel";
 import { InvitePanel } from "./InvitePanel";
 import { DesignationPanel } from "./DesignationPanel";
 import { SetSalaryCard } from "@/components/payroll/SetSalaryCard";
+import { maskMobile } from "@flowhrms/validation";
 import { getPolicy } from "@/lib/policies";
 import { resolvePayMode, type PaySetupPolicy } from "@/lib/payroll/simple";
 
@@ -250,7 +251,7 @@ export default async function EmployeeProfilePage({
           id: member.id,
           displayName: member.user.displayName,
           email: member.user.email,
-          phone: member.user.phone,
+          phone: maskMobile(member.user.phone),
           employeeCode: member.employeeCode,
           departmentId: member.departmentId,
           bloodGroup: member.bloodGroup,

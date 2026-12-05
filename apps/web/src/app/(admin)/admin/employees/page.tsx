@@ -18,6 +18,8 @@ import {
   loadBranchOptions,
   resolveBranchFilter,
 } from "@/lib/branches/scope";
+import { maskMobile } from "@flowhrms/validation";
+import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { EmployeeSearch } from "./EmployeeSearch";
 import { ExpiredInvites } from "./ExpiredInvites";
 import { expiredInvites } from "@/lib/invites/expired";
@@ -229,7 +231,7 @@ export default async function AdminEmployeesPage({
                   </p>
                   {member.user.phone && (
                     <p className="font-mono text-data text-text-secondary tabular-nums">
-                      {member.user.phone}
+                      <MaskedMobile masked={maskMobile(member.user.phone)} />
                     </p>
                   )}
                 </Card>
@@ -292,7 +294,11 @@ export default async function AdminEmployeesPage({
                       )}
                     </td>
                     <td className="px-4 py-2.5 font-mono text-data text-text-secondary tabular-nums">
-                      {member.user.phone ?? member.user.email ?? "—"}
+                      {member.user.phone ? (
+                        <MaskedMobile masked={maskMobile(member.user.phone)} />
+                      ) : (
+                        (member.user.email ?? "—")
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       <StatusChip status={displayStatus(member)} size="sm" />

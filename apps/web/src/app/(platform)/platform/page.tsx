@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { maskMobile } from "@flowhrms/validation";
 import type { Metadata } from "next";
 import { getDb } from "@/lib/db";
 import { requirePlatformAdmin } from "@/lib/authz/guard";
@@ -112,13 +113,6 @@ function dateIn(date: Date | null): string | null {
   return `${part("day")} ${part("month")} ${part("year")}`;
 }
 
-/** +919876543210 → "+91 98765 43210"; anything else as stored. */
-function phoneText(phone: string | null): string | null {
-  if (!phone) return null;
-  const m = /^\+91(\d{5})(\d{5})$/.exec(phone);
-  return m ? `+91 ${m[1]} ${m[2]}` : phone;
-}
-
 function when(date: Date | null): string {
   if (!date) return "Never";
   const days = Math.floor((Date.now() - date.getTime()) / 86_400_000);
@@ -219,7 +213,7 @@ export default async function PlatformCompaniesPage({
     expires: dateIn(t.plan === "TRIAL" ? t.trialEndsAt : t.plan === "PAID" ? t.paidUntil : null),
     ownerName: t.memberships[0]?.user.displayName ?? null,
     ownerEmail: t.memberships[0]?.user.email ?? null,
-    ownerPhone: phoneText(t.memberships[0]?.user.phone ?? null),
+    ownerPhone: t.memberships[0] ? maskMobile(t.memberships[0].user.phone) : null,
     matched: matchedBy.get(t.id) ?? null,
   }));
 

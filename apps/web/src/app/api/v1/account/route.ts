@@ -13,8 +13,7 @@ import {
 import { uploadLog } from "@/lib/cloudinary/log";
 import { recordAuditEvent } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
-import { fieldErrors, ownProfileSchema } from "@flowhrms/validation";
-import { describeClash } from "@/lib/invites/policy";
+import { fieldErrors, maskMobile, ownProfileSchema } from "@flowhrms/validation";
 import {
   PasswordAttemptLimiter,
   describeRetryWait,
@@ -131,7 +130,7 @@ export async function GET(req: NextRequest) {
         name: dbUser.displayName || dbUser.email?.split("@")[0] || "User",
         code: activeMembership?.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
         role: activeMembership?.role?.name || (isOwner ? "Owner" : "Employee"),
-        phone: dbUser.phone || "+91 (Not set)",
+        phone: maskMobile(dbUser.phone),
         department: activeMembership?.department?.name || "General",
         designation: activeMembership?.designation || activeMembership?.designationRef?.name || (isOwner ? "Managing Director" : "Team Member"),
         assignedBranch: resolvedBranchName,
@@ -322,17 +321,12 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    // Handle personal info update (displayName, phone)
-    // The shared rules (@flowhrms/validation ownProfileSchema): a name of
-    // 2–120 characters, and an Indian mobile stored as +91XXXXXXXXXX. The
-    // number already saved — or the "+91 (Not set)" GET shows for none —
-    // may come back unchanged even if it predates the Indian-only rule; it
-    // is then simply kept.
-    const sentPhone = typeof body.phone === "string" ? body.phone.trim() : body.phone;
-    const shownBack = sentPhone && sentPhone === (dbUser.phone || "+91 (Not set)");
+    // Handle personal info update (displayName only). The mobile number is
+    // the person's identity: it is never changed here, and a `phone` field
+    // sent by an older app is ignored without an error. A change goes
+    // through the approval flow instead.
     const parsed = ownProfileSchema.safeParse({
       name: typeof body.name === "string" ? body.name : undefined,
-      phone: shownBack ? undefined : sentPhone,
     });
     if (!parsed.success) {
       return NextResponse.json(
@@ -345,29 +339,9 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const updateData: { displayName?: string; phone?: string | null; phoneVerifiedAt?: null } = {};
+    const updateData: { displayName?: string } = {};
     if (parsed.data.name) {
       updateData.displayName = parsed.data.name;
-    }
-    if (parsed.data.phone !== undefined) {
-      const nextPhone = parsed.data.phone;
-      if (nextPhone !== dbUser.phone) {
-        if (nextPhone) {
-          const holder = await db.user.findFirst({
-            where: { phone: nextPhone, id: { not: dbUser.id } },
-            select: { id: true },
-          });
-          if (holder) {
-            return NextResponse.json(
-              { ok: false, error: describeClash({ inThisTenant: false, heldElsewhere: true, field: "mobile" }) },
-              { status: 409 }
-            );
-          }
-        }
-        updateData.phone = nextPhone;
-        // A new number has not been proven by a code.
-        updateData.phoneVerifiedAt = null;
-      }
     }
 
     if (Object.keys(updateData).length > 0) {
@@ -382,7 +356,6 @@ export async function PUT(req: NextRequest) {
         entityId: dbUser.id,
         metadata: {
           nameChanged: updateData.displayName !== undefined,
-          phoneChanged: updateData.phone !== undefined,
           via: "mobile",
         },
       });
@@ -393,7 +366,7 @@ export async function PUT(req: NextRequest) {
         data: {
           id: updatedUser.id,
           name: updatedUser.displayName,
-          phone: updatedUser.phone || "+91 (Not set)",
+          phone: maskMobile(updatedUser.phone),
           email: updatedUser.email,
         },
       });

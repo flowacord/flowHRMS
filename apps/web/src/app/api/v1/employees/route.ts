@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
  * Connected to live PostgreSQL database.
  */
 import { resolveApiAuth, apiAuthError } from "@/lib/auth/api-auth";
-import { addEmployeeSchema, fieldErrors } from "@flowhrms/validation";
+import { addEmployeeSchema, fieldErrors, maskMobile } from "@flowhrms/validation";
 import { INVITE_HELD_REASON, describeClash, invitationsHeld } from "@/lib/invites/policy";
 
 export async function GET(req: NextRequest) {
@@ -100,7 +100,7 @@ export async function GET(req: NextRequest) {
         code: m.employeeCode || `EMP-${m.id.substring(0, 4).toUpperCase()}`,
         name: m.user.displayName || m.user.email?.split("@")[0] || "Team Member",
         email: m.user.email || "",
-        phone: m.user.phone || "+91 98290 11223",
+        phone: maskMobile(m.user.phone),
         role: m.role?.name || "Employee",
         department: m.department?.name || "Operations",
         designation:
@@ -331,7 +331,7 @@ export async function POST(req: NextRequest) {
         code,
         name,
         email,
-        phone: phone ?? "",
+        phone: maskMobile(phone),
         department: membership.department?.name || "Operations",
         designation: membership.designation || "Field Specialist",
         role: membership.role?.name || "Employee",

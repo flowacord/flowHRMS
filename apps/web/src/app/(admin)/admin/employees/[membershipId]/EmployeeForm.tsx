@@ -8,6 +8,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
+import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { useToast } from "@/components/ui/Toast";
 import { employeeProfileSchema, fieldErrors, type EmployeeProfileInput } from "@flowhrms/validation";
 import { saveEmployeeAction } from "@/lib/employees/actions";
@@ -30,7 +31,8 @@ interface Member {
   id: string;
   displayName: string;
   email: string | null;
-  phone: string | null;
+  /** Already masked on the server (maskMobile): the full number never reaches this page. */
+  phone: string;
   employeeCode: string | null;
   departmentId: string | null;
   bloodGroup: string | null;
@@ -146,12 +148,15 @@ export function EmployeeForm({
           onChange={(e) => set("joinedOn", e.target.value)}
           error={problems.joinedOn}
         />
-        <Input
-          label="Phone"
-          readOnly
-          value={form.phone ?? "Not set"}
-          helper="Sign-in details are managed by the person's account."
-        />
+        <div className="mb-4">
+          <p className="mb-1 text-label text-text-primary">Mobile</p>
+          <p className="font-mono text-data text-text-secondary">
+            <MaskedMobile masked={form.phone} screen="employee-details" />
+          </p>
+          <p className="mt-1 text-caption text-text-secondary">
+            Sign-in details are managed by the person&apos;s account.
+          </p>
+        </div>
         <Input label="Email" readOnly value={form.email ?? "Not set"} />
       </div>
 

@@ -4,7 +4,7 @@ import { provisionTenant } from "@/lib/platform/provision";
 import { loadTrialSettings } from "@/lib/platform/settings";
 import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 import { slugify } from "@/lib/platform/slug";
-import { appSignUpSchema, fieldErrors } from "@flowhrms/validation";
+import { appSignUpSchema, fieldErrors, maskMobile } from "@flowhrms/validation";
 import { trialEndsAt } from "@/lib/signup/validate";
 import { checkAnotherCompany } from "@/lib/signup/trial-eligibility";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
@@ -416,7 +416,7 @@ export async function POST(req: NextRequest) {
         email: normEmail,
         name: fullName.trim(),
         role: "Owner",
-        mobile: formattedPhone,
+        mobile: maskMobile(formattedPhone),
       },
       session: {
         accessToken: sessionToken,

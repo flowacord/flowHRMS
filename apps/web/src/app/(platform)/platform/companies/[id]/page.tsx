@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { maskMobile } from "@flowhrms/validation";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requirePlatformAdmin } from "@/lib/authz/guard";
@@ -189,7 +190,7 @@ export default async function PlatformCompanyPage({
         <CardHeader title="Owner and sign-up details" />
         <dl className="grid gap-x-8 gap-y-2 sm:grid-cols-[12rem_1fr]">
           <Row label="Owner" value={owner ? `${owner.user.displayName} <${owner.user.email ?? "no email"}>` : "—"} />
-          <Row label="Owner's mobile" value={owner?.user.phone ?? "—"} />
+          <Row label="Owner's mobile" value={owner ? maskMobile(owner.user.phone) : "—"} />
           <Row label="Owner joined" value={owner ? (owner.status === "ACTIVE" ? "Yes — password set" : "Not yet") : "—"} />
           <Row
             label="Email confirmed"
