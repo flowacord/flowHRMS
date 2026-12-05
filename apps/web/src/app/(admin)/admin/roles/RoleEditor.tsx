@@ -30,6 +30,7 @@ export function RoleEditor({
   permissions,
   refusal,
   mine,
+  ranksLike = null,
 }: {
   roleId: string;
   roleKey: string;
@@ -42,6 +43,8 @@ export function RoleEditor({
   refusal: string | null;
   /** Permissions the viewer holds — the only ones they can add or remove. */
   mine: string[];
+  /** A company's own level: the built-in level it ranks like, or null. */
+  ranksLike?: string | null;
 }) {
   const router = useRouter();
   const { show } = useToast();
@@ -73,6 +76,11 @@ export function RoleEditor({
           {description && (
             <p className="mt-0.5 max-w-[60ch] text-secondary text-text-secondary">
               {description}
+            </p>
+          )}
+          {ranksLike && (
+            <p className="mt-0.5 text-secondary text-text-secondary">
+              Ranks like: {ranksLike} — based on its permissions.
             </p>
           )}
         </div>

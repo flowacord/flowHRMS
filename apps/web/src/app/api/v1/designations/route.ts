@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { designationSchema, fieldErrors } from "@flowhrms/validation";
-import { ROLE_PICKER_ORDER, privilegeRank } from "@/lib/catalog";
+import { ROLE_PICKER_ORDER } from "@/lib/catalog";
+import { rankOfRole, roleRankFn } from "@/lib/roles/rank";
 import { recordAuditEvent } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -48,6 +49,7 @@ export async function GET(req: NextRequest) {
     // 2. Fetch all system and tenant roles (access levels)
     const roles = await db.role.findMany({
       where: { tenantId },
+      include: { permissions: { select: { permission: { select: { key: true } } } } },
       orderBy: { createdAt: "asc" },
     });
 
@@ -79,7 +81,7 @@ export async function GET(req: NextRequest) {
       name: r.name,
       key: r.key,
       description: r.description ?? "",
-      rank: privilegeRank(r.key),
+      rank: rankOfRole(r),
     }));
 
     return NextResponse.json({
@@ -105,7 +107,8 @@ export async function POST(req: NextRequest) {
     const db = auth.db;
     const session = auth.session;
     const tenantId = session.tenant.id;
-    const myRank = privilegeRank(session.membership.roleKey);
+    const rank = await roleRankFn(db, tenantId);
+    const myRank = rank(session.membership.roleKey);
 
     const body = await req.json().catch(() => ({}));
     const { id, name, title, roleId, accessLevel } = body;
@@ -155,7 +158,7 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (privilegeRank(role.key) > myRank) {
+    if (rank(role.key) > myRank) {
       return NextResponse.json(
         { ok: false, error: `You can't create a designation with more access than your own. ${role.name} is above you.` },
         { status: 403 }
@@ -171,7 +174,7 @@ export async function POST(req: NextRequest) {
       if (!existing) {
         return NextResponse.json({ ok: false, error: "Designation not found." }, { status: 404 });
       }
-      if (privilegeRank(existing.role.key) > myRank) {
+      if (rank(existing.role.key) > myRank) {
         return NextResponse.json(
           { ok: false, error: `Only someone with ${existing.role.name} access or more can change ${existing.name}.` },
           { status: 403 }
@@ -285,7 +288,7 @@ export async function POST(req: NextRequest) {
           { status: 409 }
         );
       }
-      if (privilegeRank(clash.role.key) > myRank) {
+      if (rank(clash.role.key) > myRank) {
         return NextResponse.json(
           { ok: false, error: `Only someone with ${clash.role.name} access or more can change ${clash.name}.` },
           { status: 403 }
@@ -473,7 +476,8 @@ export async function DELETE(req: NextRequest) {
     if (!designation) {
       return NextResponse.json({ ok: false, error: "Designation not found." }, { status: 404 });
     }
-    if (privilegeRank(designation.role.key) > privilegeRank(session.membership.roleKey)) {
+    const rank = await roleRankFn(db, tenantId);
+    if (rank(designation.role.key) > rank(session.membership.roleKey)) {
       return NextResponse.json(
         { ok: false, error: `Only someone with ${designation.role.name} access or more can remove ${designation.name}.` },
         { status: 403 }

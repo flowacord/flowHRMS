@@ -7,6 +7,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { ALL_PERMISSION_KEYS } from "@/lib/catalog";
 import { matrixRequest, mergePermissions, roleEditRefusal } from "./policy";
+import { sessionRankFn } from "./rank";
 
 /**
  * Role permission changes (user-flows.md §9).
@@ -61,6 +62,7 @@ export async function saveRolePermissionsAction(
     actorRoleKey: session.membership.roleKey,
     actorRoleId: actorRole?.id ?? "",
     role: { id: role.id, key: role.key, name: role.name },
+    rank: await sessionRankFn(session),
   });
   if (refusal) return { ok: false, error: refusal };
 

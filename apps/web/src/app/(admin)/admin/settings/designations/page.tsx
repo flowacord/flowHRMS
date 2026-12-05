@@ -5,7 +5,8 @@ import { ChevronLeft } from "lucide-react";
 import { checkAccess } from "@/lib/authz/guard";
 import { getDb } from "@/lib/db";
 import { devFixtureOffline } from "@/lib/auth/fixture";
-import { ROLE_PICKER_ORDER, privilegeRank } from "@/lib/catalog";
+import { ROLE_PICKER_ORDER } from "@/lib/catalog";
+import { sessionRankFn } from "@/lib/roles/rank";
 import { loadEmployeeFormOptions } from "@/lib/employees/form-options";
 import { Alert } from "@/components/ui/Alert";
 import { DesignationsPanel } from "./DesignationsPanel";
@@ -32,7 +33,8 @@ export default async function DesignationsPage() {
     }),
     loadEmployeeFormOptions(session),
   ]);
-  const myRank = privilegeRank(session.membership.roleKey);
+  const realRank = await sessionRankFn(session);
+  const myRank = realRank(session.membership.roleKey);
   const order = (key: string) => {
     const i = ROLE_PICKER_ORDER.indexOf(key);
     return i === -1 ? ROLE_PICKER_ORDER.length : i;
@@ -64,7 +66,7 @@ export default async function DesignationsPage() {
             roleName: d.role.name,
             holders: d._count.memberships,
             isActive: d.isActive,
-            aboveYou: privilegeRank(d.role.key) > myRank,
+            aboveYou: realRank(d.role.key) > myRank,
           }))}
         accessLevels={options.accessLevels}
         canChangeAccess={session.permissions.has("roles.manage")}

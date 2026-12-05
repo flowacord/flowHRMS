@@ -92,6 +92,7 @@ vi.mock("@/lib/db", () => {
   };
   return {
     getDb: () => ({
+      role: { findMany: async () => [] },
       designation: { findFirst: async () => ({ id: "d1", name: "Driver", role: { id: "r1", key: "EMPLOYEE", name: "Employee" } }) },
       tenant: { findUnique: async () => ({ selfSignup: false, ownerEmailVerifiedAt: new Date() }) },
       department: { count: async () => 1 }, branch: { count: async () => 1 }, shift: { count: async () => 1 },

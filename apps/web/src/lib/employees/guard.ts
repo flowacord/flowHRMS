@@ -1,4 +1,5 @@
 import { privilegeRank } from "@/lib/catalog";
+import type { RankFn } from "@/lib/roles/rank";
 
 /**
  * Who may change whom — pure, so the edit form, the Deactivate button and
@@ -38,13 +39,16 @@ export function statusChangeRefusal(input: {
   person: Person;
   nextStatus: string;
   otherActiveOwners: number;
+  /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
+  rank?: RankFn;
 }): string | null {
   const { actor, person, nextStatus } = input;
+  const rank = input.rank ?? privilegeRank;
   if (nextStatus === person.status) return null;
   if (person.userId === actor.userId) {
     return "You can't change your own status. Ask another owner or admin to do it.";
   }
-  if (privilegeRank(person.roleKey) > privilegeRank(actor.roleKey)) {
+  if (rank(person.roleKey) > rank(actor.roleKey)) {
     return `${person.name} has more access than you, so only someone above them can change their status.`;
   }
   if (

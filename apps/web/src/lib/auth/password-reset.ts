@@ -9,6 +9,7 @@ import { recordAuditEvent, recordSystemAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { privilegeRank } from "@/lib/catalog";
+import { ROLE_RANK_SELECT, rankOfRole, sessionRankFn, type RankFn } from "@/lib/roles/rank";
 import { endSessions } from "@/lib/employees/leaving";
 import { sendMail } from "@/lib/email/send";
 import { passwordChangedEmail, passwordResetLinkEmail } from "@/lib/email/templates";
@@ -59,12 +60,15 @@ export function adminResetRefusal(input: {
   targetUserId: string;
   actorRoleKey: string;
   targetRoleKey: string;
+  /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
+  rank?: RankFn;
 }): string | null {
   if (!COMPANY_WIDE.has(input.actorRoleKey)) return "You can't send a password reset link.";
   if (input.actorUserId === input.targetUserId) {
     return "Use “Forgot password” on the sign-in page to reset your own password.";
   }
-  if (privilegeRank(input.targetRoleKey) > privilegeRank(input.actorRoleKey)) {
+  const rank = input.rank ?? privilegeRank;
+  if (rank(input.targetRoleKey) > rank(input.actorRoleKey)) {
     return "You can't reset the password of someone with more access than you.";
   }
   return null;
@@ -169,36 +173,40 @@ export async function resetPasswordRefusal(
   },
   scope: "all" | ReadonlySet<string>,
   /**
-   * The person's role keys in every company (non-SUPPORT memberships), when
-   * the caller has already loaded them for a whole list (the phone app's
-   * employees list): the rule is the same, only the query is skipped.
+   * What a caller that has already loaded these for a whole list (the phone
+   * app's employees list) passes in: the rule is the same, only the queries
+   * are skipped. `rank` ranks roles of this company (lib/roles/rank.ts);
+   * `allRoleRanks` is the person's rank in every company (non-SUPPORT
+   * memberships), each worked out in that company (rankOfRole).
    */
-  allRoleKeys?: readonly string[],
+  preloaded?: { rank?: RankFn; allRoleRanks?: readonly number[] },
 ): Promise<string | null> {
   if (session.support || session.source === "support") return RESET_REFUSED;
   if (!session.permissions.has("employees.manage")) return RESET_REFUSED;
   if (!["ACTIVE", "INVITED", "SUSPENDED"].includes(member.status)) return RESET_REFUSED;
   if (member.user.isPlatformAdmin) return RESET_REFUSED;
 
+  const rank = preloaded?.rank ?? (await sessionRankFn(session));
   const refusal = adminResetRefusal({
     actorUserId: session.user.id,
     targetUserId: member.userId,
     actorRoleKey: session.membership.roleKey,
     targetRoleKey: member.role.key,
+    rank,
   });
   if (refusal) return refusal;
 
   // Anyone who holds more access than the actor in any company at all.
-  const roleKeys =
-    allRoleKeys ??
+  const theirRanks =
+    preloaded?.allRoleRanks ??
     (
       await getDb().tenantMembership.findMany({
         where: { userId: member.userId, status: { not: "SUPPORT" } },
-        select: { role: { select: { key: true } } },
+        select: { role: { select: ROLE_RANK_SELECT } },
       })
-    ).map((m: { role: { key: string } }) => m.role.key);
-  const actorRank = privilegeRank(session.membership.roleKey);
-  if (roleKeys.some((key) => privilegeRank(key) > actorRank)) return RESET_REFUSED;
+    ).map((m: { role: Parameters<typeof rankOfRole>[0] }) => rankOfRole(m.role));
+  const actorRank = rank(session.membership.roleKey);
+  if (theirRanks.some((r) => r > actorRank)) return RESET_REFUSED;
 
   const mayHaveNumber = showMobileButton({
     session,

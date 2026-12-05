@@ -1,4 +1,5 @@
 import { ALL_PERMISSION_KEYS, isPermissionBuilt, privilegeRank } from "@/lib/catalog";
+import type { RankFn } from "./rank";
 
 /**
  * Who may change an access level, and which permissions they may move —
@@ -15,6 +16,8 @@ export function roleEditRefusal(input: {
   actorRoleKey: string;
   actorRoleId: string;
   role: { id: string; key: string; name: string };
+  /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
+  rank?: RankFn;
 }): string | null {
   const { role } = input;
   if (role.key === "OWNER") {
@@ -23,7 +26,8 @@ export function roleEditRefusal(input: {
   if (role.id === input.actorRoleId) {
     return `You hold ${role.name} access yourself, so someone above you has to change it.`;
   }
-  if (privilegeRank(role.key) >= privilegeRank(input.actorRoleKey)) {
+  const rank = input.rank ?? privilegeRank;
+  if (rank(role.key) >= rank(input.actorRoleKey)) {
     return `Only someone with more access than ${role.name} can change it.`;
   }
   return null;

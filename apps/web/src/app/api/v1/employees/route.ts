@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { privilegeRank } from "@/lib/catalog";
+import { ROLE_RANK_SELECT, rankOfRole, roleRankFn } from "@/lib/roles/rank";
 import { recordAuditEvent } from "@/lib/audit";
 import { loadRecordScope } from "@/lib/authz/record-scope";
 import { visibleIds } from "@/lib/authz/scope";
@@ -113,15 +113,16 @@ export async function GET(req: NextRequest) {
     // "Reset password" (lib/auth/password-reset.ts resetPasswordRefusal): its
     // rank rule looks at the person's role in every company. Loaded once for
     // the whole list, and only for someone who could pass the gate at all.
+    const rank = await roleRankFn(db, tenantId);
     const mayReset = session.permissions.has("employees.manage") && memberships.length > 0;
-    const rolesByUser = new Map<string, string[]>();
+    const ranksByUser = new Map<string, number[]>();
     if (mayReset) {
       const all = await db.tenantMembership.findMany({
         where: { userId: { in: [...new Set(memberships.map((m) => m.userId))] }, status: { not: "SUPPORT" } },
-        select: { userId: true, role: { select: { key: true } } },
+        select: { userId: true, role: { select: ROLE_RANK_SELECT } },
       });
       for (const row of all) {
-        rolesByUser.set(row.userId, [...(rolesByUser.get(row.userId) ?? []), row.role.key]);
+        ranksByUser.set(row.userId, [...(ranksByUser.get(row.userId) ?? []), rankOfRole(row.role)]);
       }
     }
     const inLine = (membershipId: string) => scope === "all" || scope.has(membershipId);
@@ -130,7 +131,7 @@ export async function GET(req: NextRequest) {
     for (const m of memberships) {
       canResetFor.set(
         m.id,
-        mayReset && (await resetPasswordRefusal(session, m, scope, rolesByUser.get(m.userId) ?? [])) === null,
+        mayReset && (await resetPasswordRefusal(session, m, scope, { rank, allRoleRanks: ranksByUser.get(m.userId) ?? [] })) === null,
       );
     }
 
@@ -172,6 +173,7 @@ export async function GET(req: NextRequest) {
           ["ACTIVE", "INVITED", "SUSPENDED"].includes(m.status) &&
           m.user.status !== "DELETED" &&
           mayRaiseMobileChange({
+            rank,
             actorUserId: session.user.id,
             targetUserId: m.userId,
             actorRoleKey: session.membership.roleKey,
@@ -269,7 +271,8 @@ export async function POST(req: NextRequest) {
       );
     }
     // Nobody may add a person with more access than they have themselves.
-    if (privilegeRank(role.key) > privilegeRank(session.membership.roleKey)) {
+    const rank = await roleRankFn(db, tenantId);
+    if (rank(role.key) > rank(session.membership.roleKey)) {
       return NextResponse.json(
         { ok: false, error: `You can't add someone with more access than your own. ${role.name} is above you.` },
         { status: 403 }

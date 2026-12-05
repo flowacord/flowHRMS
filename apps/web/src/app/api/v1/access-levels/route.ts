@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ROLE_PICKER_ORDER, isPermissionBuilt, privilegeRank } from "@/lib/catalog";
+import { ROLE_PICKER_ORDER, isPermissionBuilt } from "@/lib/catalog";
+import { rankLabel, rankOfRole, roleRankFn } from "@/lib/roles/rank";
 import { recordAuditEvent } from "@/lib/audit";
 import { matrixRequest, mergePermissions, roleEditRefusal } from "@/lib/roles/policy";
 
@@ -88,7 +89,9 @@ export async function GET(req: NextRequest) {
       name: r.name,
       description: r.description ?? "",
       scope: getScope(r.key),
-      rank: privilegeRank(r.key),
+      rank: rankOfRole(r),
+      // Custom levels only: the built-in level they rank like (shown where they are edited).
+      ranksLike: r.isSystem ? null : rankLabel(rankOfRole(r)),
       isSystem: r.isSystem,
       memberCount: r._count.memberships,
       designationCount: r._count.designations,
@@ -154,6 +157,7 @@ export async function PATCH(req: NextRequest) {
       actorRoleKey: session.membership.roleKey,
       actorRoleId: auth.membership.roleId,
       role: { id: role.id, key: role.key, name: role.name },
+      rank: await roleRankFn(db, tenantId),
     });
     if (refusal) {
       return NextResponse.json({ ok: false, error: refusal }, { status: 403 });

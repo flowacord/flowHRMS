@@ -22,6 +22,7 @@ const TARGET_USER = "33333333-3333-4333-8333-333333333333";
 
 const h = vi.hoisted(() => {
   const db = {
+    role: { findMany: vi.fn(async () => []) },
     tenantMembership: { findMany: vi.fn() },
     attendanceRecord: { findMany: vi.fn() },
   };
@@ -472,7 +473,10 @@ describe("GET /api/v1/employees — flags and search", () => {
     expect(body.data[0].canResetPassword).toBe(true);
     expect(body.data[1].canResetPassword).toBe(false);
     // The cross-company roles were handed to the gate rather than queried per person.
-    expect(h.resetRefusal).toHaveBeenCalledWith(h.session, expect.objectContaining({ id: "m3" }), "all", ["OWNER"]);
+    expect(h.resetRefusal).toHaveBeenCalledWith(h.session, expect.objectContaining({ id: "m3" }), "all", {
+      rank: expect.any(Function),
+      allRoleRanks: [5],
+    });
     expect(h.db.tenantMembership.findMany).toHaveBeenCalledTimes(2);
   });
 

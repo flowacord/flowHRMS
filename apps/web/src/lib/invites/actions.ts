@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
-import { privilegeRank } from "@/lib/catalog";
+import { sessionRankFn } from "@/lib/roles/rank";
 import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
@@ -91,7 +91,8 @@ export async function inviteEmployeeAction(
   const role = designation.role;
   // Nobody may add a person with more access than they have themselves —
   // otherwise "Add employee" is a way to mint an Owner.
-  if (privilegeRank(role.key) > privilegeRank(session.membership.roleKey)) {
+  const rank = await sessionRankFn(session);
+  if (rank(role.key) > rank(session.membership.roleKey)) {
     return {
       ok: false,
       error: `You can't add someone with more access than your own. ${designation.name} has ${role.name} access.`,
@@ -828,6 +829,7 @@ export async function deactivateEmployeeAction(
   // Not yourself, nobody above you, never the last owner — the same rules
   // as the Status field on their record (src/lib/employees/guard.ts).
   const refusal = statusChangeRefusal({
+    rank: await sessionRankFn(session),
     actor: { userId: session.user.id, roleKey: session.membership.roleKey },
     person: {
       userId: membership.userId,

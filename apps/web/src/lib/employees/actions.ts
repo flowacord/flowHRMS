@@ -7,7 +7,7 @@ import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { canSee, OUTSIDE_TEAM } from "@/lib/authz/scope";
 import { loadRecordScope } from "@/lib/authz/record-scope";
-import { privilegeRank } from "@/lib/catalog";
+import { sessionRankFn } from "@/lib/roles/rank";
 import { isSimpleStructure } from "@/lib/payroll/simple";
 import { describeWeekdays, normaliseWeekdays } from "@/lib/attendance/calendar";
 import { changeDesignationSchema, employeeProfileSchema } from "@flowhrms/validation";
@@ -141,6 +141,7 @@ export async function saveEmployeeAction(
   const statusChanges = parsed.data.status !== membership.status;
   if (statusChanges) {
     const refusal = statusChangeRefusal({
+      rank: await sessionRankFn(session),
       actor: { userId: session.user.id, roleKey: session.membership.roleKey },
       person: {
         userId: membership.userId,
@@ -481,7 +482,8 @@ export async function changeEmployeeDesignationAction(
   }
 
   const accessChanges = next.roleId !== membership.roleId;
-  const myRank = privilegeRank(session.membership.roleKey);
+  const rank = await sessionRankFn(session);
+  const myRank = rank(session.membership.roleKey);
   if (accessChanges) {
     if (membership.userId === session.user.id) {
       return {
@@ -489,13 +491,13 @@ export async function changeEmployeeDesignationAction(
         error: "You can't change your own access. Ask another owner or admin to do it.",
       };
     }
-    if (privilegeRank(next.role.key) > myRank) {
+    if (rank(next.role.key) > myRank) {
       return {
         ok: false,
         error: `You can't give someone more access than you have. ${next.name} has ${next.role.name} access, which is above yours.`,
       };
     }
-    if (privilegeRank(membership.role.key) > myRank) {
+    if (rank(membership.role.key) > myRank) {
       return {
         ok: false,
         error: `${membership.user.displayName} has more access than you, so only someone above them can change it.`,
@@ -542,7 +544,7 @@ export async function changeEmployeeDesignationAction(
   if (!accessChanges) {
     return { ok: true, message: `${membership.user.displayName} is now ${next.name}.` };
   }
-  const opensAdmin = privilegeRank(next.role.key) >= 2;
+  const opensAdmin = rank(next.role.key) >= 2;
   return {
     ok: true,
     message: `${membership.user.displayName} is now ${next.name}, with ${next.role.name} access.`,

@@ -113,6 +113,7 @@ vi.mock("@/lib/db", () => {
       findUnique: async ({ where }: { where: Record<string, unknown> }) =>
         state.users.find((u) => matches(u, where)) ?? null,
     },
+    role: { findMany: async () => [] },
     tenantMembership: {
       findFirst: async ({ where }: { where: Record<string, unknown> }) =>
         state.memberships.find((m) => matches(m, where)) ?? null,

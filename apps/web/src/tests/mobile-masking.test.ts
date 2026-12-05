@@ -13,6 +13,7 @@ const MASK_OR_NOT_SET = /^\+91 X{8}\d{2}$|^Not set$/;
 
 const h = vi.hoisted(() => {
   const db = {
+    role: { findMany: vi.fn(async () => []) },
     tenantMembership: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     attendanceRecord: { findMany: vi.fn(), findFirst: vi.fn() },
     user: { findUnique: vi.fn(), update: vi.fn(), findFirst: vi.fn() },

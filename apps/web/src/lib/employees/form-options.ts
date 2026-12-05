@@ -2,7 +2,8 @@ import "server-only";
 
 import type { AppSession } from "@/lib/auth/types";
 import { getDb } from "@/lib/db";
-import { ROLE_CONSEQUENCE, ROLE_PICKER_ORDER, privilegeRank } from "@/lib/catalog";
+import { ROLE_CONSEQUENCE, ROLE_PICKER_ORDER } from "@/lib/catalog";
+import { sessionRankFn } from "@/lib/roles/rank";
 import { companyDefaultShiftLabel } from "@/lib/attendance/shifts";
 import { getPolicy } from "@/lib/policies";
 
@@ -58,7 +59,8 @@ export async function loadEmployeeFormOptions(session: AppSession): Promise<Empl
     db.shift.findMany({ where: { tenantId }, orderBy: { startMinutes: "asc" } }),
     getPolicy<{ radiusM?: number }>(tenantId, "attendance").catch(() => null),
   ]);
-  const myRank = privilegeRank(session.membership.roleKey);
+  const realRank = await sessionRankFn(session);
+  const myRank = realRank(session.membership.roleKey);
 
   return {
     // Least access first, then A–Z: a picker that grants access must never
@@ -71,7 +73,7 @@ export async function loadEmployeeFormOptions(session: AppSession): Promise<Empl
         roleId: d.roleId,
         roleName: d.role.name,
         consequence: ROLE_CONSEQUENCE[d.role.key] ?? "Decides what they can see and do.",
-        aboveYou: privilegeRank(d.role.key) > myRank,
+        aboveYou: realRank(d.role.key) > myRank,
       })),
     accessLevels: roles
       .sort((a, b) => rank(a.key) - rank(b.key))
@@ -79,7 +81,7 @@ export async function loadEmployeeFormOptions(session: AppSession): Promise<Empl
         value: r.id,
         label: r.name,
         consequence: ROLE_CONSEQUENCE[r.key] ?? "",
-        aboveYou: privilegeRank(r.key) > myRank,
+        aboveYou: realRank(r.key) > myRank,
       })),
     departments: departments.map((d) => ({ value: d.id, label: d.name })),
     branches: branches.map((b) => ({ value: b.id, label: b.name })),

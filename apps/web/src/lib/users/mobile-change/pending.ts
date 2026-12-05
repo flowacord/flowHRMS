@@ -4,6 +4,7 @@ import { maskMobile } from "@flowhrms/validation";
 import { getDb } from "@/lib/db";
 import type { AppSession } from "@/lib/auth/types";
 import { mobileChangeDecisionRefusal } from "@/lib/authz/approvals";
+import { roleRankFn } from "@/lib/roles/rank";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { enabledModuleKeys } from "@/lib/authz/flags";
 import { loadRecordScope } from "@/lib/authz/record-scope";
@@ -69,6 +70,7 @@ export async function listDecidableMobileChanges(session: AppSession): Promise<D
   const raiserName = new Map(raisers.map((u) => [u.id, u.displayName]));
   const memberOf = new Map(members.map((m) => [m.userId, m]));
   const scope = await loadRecordScope(session);
+  const rank = await roleRankFn(db, tenantId);
 
   const items: DecidableMobileChange[] = [];
   for (const { request } of votes) {
@@ -80,6 +82,7 @@ export async function listDecidableMobileChanges(session: AppSession): Promise<D
       target: { userId: request.userId, membershipId: target.id, roleKey: target.role.key },
       raisedById: request.requestedById,
       scope,
+      rank,
     });
     if (refusal) continue;
     items.push({

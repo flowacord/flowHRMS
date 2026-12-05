@@ -164,6 +164,7 @@ function updateAll(rows: Row[], where: Row, data: Row): { count: number } {
 }
 
 const db = {
+  role: { findMany: async () => [] },
   $transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
     const saved = structuredClone(h.s);
     h.allowance = null;

@@ -1,6 +1,7 @@
 import { normaliseIndianMobile } from "@flowhrms/validation";
 import { seesWholeCompany } from "@/lib/authz/scope";
 import { privilegeRank } from "@/lib/catalog";
+import type { RankFn } from "@/lib/roles/rank";
 
 /**
  * Number-change requests — the pure rules (spec 2026-12-05-mobile-number
@@ -81,12 +82,15 @@ export function mayRaiseMobileChange(input: {
   actorRoleKey: string;
   targetRoleKey: string;
   actorInReportingLine: boolean;
+  /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
+  rank?: RankFn;
 }): boolean {
+  const rank = input.rank ?? privilegeRank;
   if (input.actorUserId === input.targetUserId) return true;
   const above =
     seesWholeCompany(input.actorRoleKey) ||
     (TEAM_ROLES.has(input.actorRoleKey) && input.actorInReportingLine);
-  return above && privilegeRank(input.actorRoleKey) >= privilegeRank(input.targetRoleKey);
+  return above && rank(input.actorRoleKey) >= rank(input.targetRoleKey);
 }
 
 /**
@@ -105,6 +109,7 @@ export function mobileChangeRefusal(input: {
   newPhone: string;
   currentPhone: string | null;
   newPhoneTaken: boolean;
+  rank?: RankFn;
 }): string | null {
   if (!mayRaiseMobileChange(input)) return MOBILE_CHANGE_NOT_ALLOWED;
 
