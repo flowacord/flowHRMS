@@ -350,25 +350,28 @@ export async function ingestRoute(
   };
 
   // Nothing recorded after the person left is kept (overtime spec §4).
-  // Before overtime starts, the after-hours points, steps and signals
-  // count only up to the moment the watch ended: the first two
-  // consecutive points outside the work area, judged over what is already
-  // stored and this batch together. Once the watch ended before this
-  // batch, none of its after-hours items are kept — so a phone that comes
-  // back online hours later can't hand over the way home.
+  // The points, steps and signals between the automatic check-out and the
+  // overtime start (or the cut-off, when overtime hasn't started) count
+  // only up to the moment the watch ended: the first two consecutive
+  // points outside the work area, judged over what is already stored and
+  // this batch together. Once the watch ended before this batch, none of
+  // its items from that window are kept — so a phone that comes back online
+  // hours later, or starts overtime after a trip away, can't hand over
+  // the way there or back. Points of the overtime punch itself are not
+  // part of the window.
   let watchAreas = areas;
   let keptUntil: Date | null = null;
   let watchOver = false;
   const watched = (at: Date, recordId: string | null) =>
     afterHours != null &&
-    !afterHours.overtimeStarted &&
     recordId === afterHours.recordId &&
-    at.getTime() >= afterHours.from.getTime();
-  if (afterHours && !afterHours.overtimeStarted && times.some((t) => watched(new Date(t), dayFor(new Date(t))))) {
+    at.getTime() >= afterHours.from.getTime() &&
+    at.getTime() < afterHours.acceptUntil.getTime();
+  if (afterHours && times.some((t) => watched(new Date(t), dayFor(new Date(t))))) {
     const window = afterHours;
     const [storedAfter, found] = await Promise.all([
       db.routePoint.findMany({
-        where: { tenantId, recordId: window.recordId, at: { gte: window.from } },
+        where: { tenantId, recordId: window.recordId, at: { gte: window.from, lt: window.acceptUntil } },
         orderBy: { at: "asc" },
         select: { at: true, lat: true, lng: true, accuracyM: true, isMocked: true },
       }),
