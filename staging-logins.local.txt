@@ -1,8 +1,0 @@
-# FlowHRMS test logins for https://staging.hrms.flowacord.com, written by npm run env:bootstrap.
-# Test accounts on a test environment only. Git-ignored: never commit or share this file.
-# email	password	role
-info@flowacord.com	yv9epKNc2Oa2e1gi	PLATFORM_ADMIN
-dev.owner@example.com	n1fww5fssqjzALP2	OWNER
-dev.admin@example.com	gSTVneymcecCWH7k	ADMIN
-dev.hr@example.com	zJukbWL57FXpeifg	HR
-dev.employee@example.com	hAcR2viZgdqDa-FA	EMPLOYEE
