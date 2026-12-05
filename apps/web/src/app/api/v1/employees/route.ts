@@ -8,6 +8,7 @@ import { workDateInTimezone } from "@/lib/attendance/policy";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
 import { deliverInvite, type InviteDelivery } from "@/lib/invites/deliver";
 import { canSearchByMobile, showMobileButton } from "@/lib/users/mobile-reveal";
+import { mobileSearchConditions } from "@/lib/users/mobile-search";
 import { resetPasswordRefusal } from "@/lib/auth/password-reset";
 import { mayRaiseMobileChange } from "@/lib/users/mobile-change/policy";
 import { logFailure } from "@/lib/security/log-failure";
@@ -37,14 +38,18 @@ export async function GET(req: NextRequest) {
     // their list (canSearchByMobile); otherwise digit-by-digit searches would
     // rebuild numbers they may never see.
     const query = (req.nextUrl.searchParams.get("q") ?? "").trim().slice(0, 100);
-    const phoneQuery = query.replace(/[\s\-.()]/g, "");
-    const searchPhone = canSearchByMobile(session) && /^\+?\d+$/.test(phoneQuery);
+    // Fuzzy number match (lib/users/mobile-search.ts): any format, partial,
+    // the last two digits, or one digit off.
+    const phoneConditions =
+      query.length >= 2 && canSearchByMobile(session)
+        ? await mobileSearchConditions(db, query, tenantId)
+        : [];
     const searchWhere =
       query.length >= 2
         ? {
             OR: [
               { user: { displayName: { contains: query, mode: "insensitive" as const } } },
-              ...(searchPhone ? [{ user: { phone: { contains: phoneQuery } } }] : []),
+              ...phoneConditions.map((user) => ({ user })),
               { user: { email: { contains: query, mode: "insensitive" as const } } },
               { employeeCode: { contains: query, mode: "insensitive" as const } },
             ],
