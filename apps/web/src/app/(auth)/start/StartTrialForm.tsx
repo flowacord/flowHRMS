@@ -410,6 +410,7 @@ export function StartTrialForm() {
             />
             <MobileInput
               required
+              defaultValue={mobile}
               error={errors.mobile}
               onChange={(e164) => setMobile(e164 ?? "")}
             />

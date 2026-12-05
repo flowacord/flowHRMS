@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mobileInputValue } from "@/components/forms/mobile-input-value";
+import { mobileInputSeed, mobileInputValue } from "@/components/forms/mobile-input-value";
 import { maskAuditPhones, maskPhonesInText, mobileChangeSummary } from "@/lib/audit/mask-phones";
 
 describe("mobileInputValue", () => {
@@ -73,5 +73,22 @@ describe("maskPhonesInText", () => {
   it("leaves other numbers and text alone", () => {
     expect(maskPhonesInText("Room 12, 3 weeks, code 123456")).toBe("Room 12, 3 weeks, code 123456");
     expect(maskPhonesInText("order 12345678901234")).toBe("order 12345678901234");
+  });
+});
+
+describe("mobile input seed", () => {
+  it("shows an empty box when there is no number", () => {
+    expect(mobileInputSeed("")).toEqual({ dial: "+91", digits: "" });
+    expect(mobileInputSeed(undefined)).toEqual({ dial: "+91", digits: "" });
+  });
+  it("splits a held +91 number into the code and ten digits", () => {
+    expect(mobileInputSeed("+919876543210")).toEqual({ dial: "+91", digits: "9876543210" });
+  });
+  it("round-trips with the value it reports", () => {
+    const seed = mobileInputSeed("+919876543210");
+    expect(mobileInputValue(seed.dial, seed.digits)).toBe("+919876543210");
+  });
+  it("ignores a number it does not recognise", () => {
+    expect(mobileInputSeed("9876543210")).toEqual({ dial: "+91", digits: "" });
   });
 });

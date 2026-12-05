@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { MOBILE_COUNTRIES } from "@flowhrms/validation";
 import { cn } from "@/lib/cn";
-import { mobileInputValue } from "./mobile-input-value";
+import { mobileInputSeed, mobileInputValue } from "./mobile-input-value";
 
 /**
  * A mobile number: a country picker (flag, name and dial code — countries
@@ -20,6 +20,8 @@ export interface MobileInputProps {
   helper?: string;
   required?: boolean;
   disabled?: boolean;
+  /** The number to start with (E.164), for a field that is shown again. */
+  defaultValue?: string;
 }
 
 const fieldBase =
@@ -27,10 +29,11 @@ const fieldBase =
   "focus:border-border-focus focus:outline-none focus:[box-shadow:var(--fh-shadow-focus-ring)] " +
   "disabled:bg-surface-disabled disabled:text-text-disabled disabled:cursor-not-allowed";
 
-export function MobileInput({ label = "Mobile number", onChange, error, helper, required, disabled }: MobileInputProps) {
+export function MobileInput({ label = "Mobile number", onChange, error, helper, required, disabled, defaultValue }: MobileInputProps) {
   const uid = useId();
-  const [dial, setDial] = useState(MOBILE_COUNTRIES.find((c) => c.enabled)?.dial ?? "+91");
-  const [digits, setDigits] = useState("");
+  const [seed] = useState(() => mobileInputSeed(defaultValue));
+  const [dial, setDial] = useState(seed.dial);
+  const [digits, setDigits] = useState(seed.digits);
   const border = error ? "border-status-error-fg" : "border-border-default hover:border-border-strong";
   const note = error ?? helper;
 
