@@ -14,6 +14,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -144,7 +145,7 @@ describe.skipIf(!HAS_DB)("expense claims stay inside the approver's team (databa
 
     const add = async (key: string, role: string, reportingTo?: string) => {
       const user = await db.user.create({
-        data: { displayName: `Expense scope ${key}`, email: `expense-scope-${key}-${stamp}@example.test`, status: "ACTIVE" },
+        data: { phone: uniqueTestMobile(), displayName: `Expense scope ${key}`, email: `expense-scope-${key}-${stamp}@example.test`, status: "ACTIVE" },
       });
       const m = await db.tenantMembership.create({
         data: {

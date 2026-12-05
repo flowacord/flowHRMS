@@ -43,6 +43,11 @@ export interface ProvisionInput {
   name: string;
   ownerEmail: string;
   ownerName: string;
+  /**
+   * The owner's mobile (+91, already checked). Used only when this call makes
+   * a new user; users.phone is required by the database and locked after.
+   */
+  ownerMobile?: string;
   slug?: string;
   timezone?: string;
   /** Origin the invitation link should point at. */
@@ -251,7 +256,7 @@ export async function provisionTenant(
             email: ownerEmail,
             displayName: ownerName,
             status: "INVITED",
-            phone: input.trial?.ownerPhone ?? null,
+            phone: input.ownerMobile ?? (input.trial?.ownerPhone || null),
           },
         });
 

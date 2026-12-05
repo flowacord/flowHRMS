@@ -237,15 +237,18 @@ async function main() {
     email: string;
     displayName: string;
     role: string;
+    /** Made-up number in the sample block; users.phone is required. */
+    phone: string;
     employeeCode?: string;
   }> = [
-    { email: "dev.owner@example.com", displayName: "Dev Owner (placeholder)", role: "OWNER" },
-    { email: "dev.admin@example.com", displayName: "Dev Admin (placeholder)", role: "ADMIN" },
-    { email: "dev.hr@example.com", displayName: "Dev HR (placeholder)", role: "HR" },
+    { email: "dev.owner@example.com", displayName: "Dev Owner (placeholder)", role: "OWNER", phone: "+917000000001" },
+    { email: "dev.admin@example.com", displayName: "Dev Admin (placeholder)", role: "ADMIN", phone: "+917000000002" },
+    { email: "dev.hr@example.com", displayName: "Dev HR (placeholder)", role: "HR", phone: "+917000000003" },
     {
       email: "dev.employee@example.com",
       displayName: "Dev Employee (placeholder)",
       role: "EMPLOYEE",
+      phone: "+917000000004",
       employeeCode: "EMP-0001",
     },
   ];
@@ -253,8 +256,10 @@ async function main() {
   for (const person of people) {
     const user = await prisma.user.upsert({
       where: { email: person.email },
+      // update never sets phone: the users_phone_lock trigger refuses it outside
+      // withMobileChangeAllowance, so an existing row keeps the number it has.
       update: { displayName: person.displayName },
-      create: { email: person.email, displayName: person.displayName },
+      create: { email: person.email, displayName: person.displayName, phone: person.phone },
     });
     await prisma.tenantMembership.upsert({
       where: {

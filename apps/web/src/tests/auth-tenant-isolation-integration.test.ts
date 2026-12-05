@@ -117,8 +117,7 @@ import {
   loadTestCompany,
   throwawayEmail,
   type TestCompany,
-  type TestPerson,
-} from "./integration-fixtures";
+  type TestPerson, uniqueTestMobile } from "./integration-fixtures";
 
 function get(url: string, who: TestPerson | null, tenantId: string | null, extra: Record<string, string> = {}) {
   return new NextRequest(`http://localhost:3000${url}`, {
@@ -176,7 +175,7 @@ describe.skipIf(!HAS_DB)("Sign-up refusals and tenant isolation (database)", () 
     const db = getDb();
     const email = throwawayEmail("existing");
     const user = await db.user.create({
-      data: { email, displayName: "IT existing", authUserId: randomUUID(), status: "ACTIVE" },
+      data: { phone: uniqueTestMobile(), email, displayName: "IT existing", authUserId: randomUUID(), status: "ACTIVE" },
     });
     records.users.add(user.id);
     const companyName = `zz-it never created ${randomUUID().slice(0, 8)}`;

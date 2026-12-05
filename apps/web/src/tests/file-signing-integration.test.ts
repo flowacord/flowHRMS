@@ -20,6 +20,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -158,7 +159,7 @@ describe.skipIf(!HAS_DB || !HAS_STORAGE)("opening private files (database + stor
 
     const add = async (key: string, roleKey: string) => {
       const user = await db.user.create({
-        data: { displayName: `Files ${key}`, email: `files-${key}-${stamp}@example.test`, status: "ACTIVE" },
+        data: { phone: uniqueTestMobile(), displayName: `Files ${key}`, email: `files-${key}-${stamp}@example.test`, status: "ACTIVE" },
       });
       const m = await db.tenantMembership.create({
         data: { tenantId: tenant.id, userId: user.id, roleId: roleId[roleKey], status: "ACTIVE" },

@@ -10,6 +10,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -79,7 +80,7 @@ describe.skipIf(!HAS_DB)("Flowacord support login (database)", () => {
     sample = await db.tenant.findUniqueOrThrow({ where: { slug: "sunrise-traders-sample" }, select: { id: true } });
     for (const n of [1, 2]) {
       const u = await db.user.create({
-        data: { displayName: `Support Tester ${n}`, email: `support-tester${n}-${stamp}@example.test`, isPlatformAdmin: true },
+        data: { phone: uniqueTestMobile(), displayName: `Support Tester ${n}`, email: `support-tester${n}-${stamp}@example.test`, isPlatformAdmin: true },
       });
       admins.push({ id: u.id, displayName: u.displayName });
     }

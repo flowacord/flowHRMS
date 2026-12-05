@@ -14,6 +14,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -90,7 +91,7 @@ describe.skipIf(!HAS_DB)("who may change whom (database)", () => {
 
     const add = async (key: string, roleKey: string, status: "ACTIVE" | "INVITED", code: string | null = null) => {
       const user = await db.user.create({
-        data: { displayName: `Guard ${key}`, email: `guard-${key}-${stamp}@example.test`, status: status === "ACTIVE" ? "ACTIVE" : "INVITED" },
+        data: { phone: uniqueTestMobile(), displayName: `Guard ${key}`, email: `guard-${key}-${stamp}@example.test`, status: status === "ACTIVE" ? "ACTIVE" : "INVITED" },
       });
       const m = await db.tenantMembership.create({
         data: { tenantId: tenant.id, userId: user.id, roleId: roleId[roleKey], status, employeeCode: code },

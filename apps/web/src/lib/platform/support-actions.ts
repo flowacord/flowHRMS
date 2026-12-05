@@ -33,6 +33,9 @@ export async function startSupportSessionAction(input: { tenantId: string }): Pr
 
   const supportSessionId = await db.$transaction(async (tx) => {
     // This admin's "Flowacord support" identity: what the company sees.
+    // Made WITHOUT a phone on purpose: the users_phone_required CHECK lets
+    // phone be null only when supportOfUserId is set (or the user is DELETED),
+    // and update is empty so the users_phone_lock trigger is never involved.
     const identity = await tx.user.upsert({
       where: { supportOfUserId: session.user.id },
       create: { displayName: SUPPORT_DISPLAY_NAME, status: "ACTIVE", supportOfUserId: session.user.id },

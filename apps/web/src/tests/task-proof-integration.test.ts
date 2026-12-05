@@ -15,6 +15,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { config as loadEnv } from "dotenv";
+import { uniqueTestMobile } from "./test-mobile";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 if (process.env.DIRECT_URL) process.env.DATABASE_URL = process.env.DIRECT_URL;
@@ -160,7 +161,7 @@ describe.skipIf(!HAS_DB)("task proof, old task links and kudos (database)", () =
 
     const add = async (key: string, roleKey: string, reportingTo?: string) => {
       const user = await db.user.create({
-        data: { displayName: `Proof ${key}`, email: `proof-${key}-${stamp}@example.test`, status: "ACTIVE" },
+        data: { phone: uniqueTestMobile(), displayName: `Proof ${key}`, email: `proof-${key}-${stamp}@example.test`, status: "ACTIVE" },
       });
       const m = await db.tenantMembership.create({
         data: {

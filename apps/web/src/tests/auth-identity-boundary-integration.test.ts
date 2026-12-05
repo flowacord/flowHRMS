@@ -121,8 +121,7 @@ import {
   fixedEmail,
   loadTestCompany,
   throwawayEmail,
-  type TestCompany,
-} from "./integration-fixtures";
+  type TestCompany, uniqueTestMobile } from "./integration-fixtures";
 
 type UserStatus = "ACTIVE" | "INVITED" | "SUSPENDED" | "DEACTIVATED";
 type MemberStatus = "ACTIVE" | "INVITED" | "SUSPENDED" | "DEACTIVATED";
@@ -141,6 +140,7 @@ let companyB: TestCompany;
 async function person(tag: string, data: { authUserId?: string | null; status?: UserStatus; email?: string } = {}) {
   const user = await getDb().user.create({
     data: {
+      phone: uniqueTestMobile(),
       email: data.email ?? throwawayEmail(tag),
       displayName: `IT ${tag}`,
       authUserId: data.authUserId ?? null,
@@ -281,7 +281,7 @@ describe.skipIf(!HAS_DB)("Security integration: identity boundaries & invitation
     await person("priya", { email: lower });
     let threw = false;
     try {
-      const dup = await getDb().user.create({ data: { email: lower.toUpperCase(), displayName: "Priya Upper" } });
+      const dup = await getDb().user.create({ data: { phone: uniqueTestMobile(), email: lower.toUpperCase(), displayName: "Priya Upper" } });
       records.users.add(dup.id);
     } catch (err) {
       threw = true;
@@ -400,7 +400,7 @@ describe.skipIf(!HAS_DB)("Security integration: identity boundaries & invitation
     const email = fixedEmail("invitee");
     let invitee = await db.user.findUnique({ where: { email } });
     if (!invitee) {
-      invitee = await db.user.create({ data: { email, displayName: "IT invitee", authUserId: randomUUID(), status: "INVITED" } });
+      invitee = await db.user.create({ data: { phone: uniqueTestMobile(), email, displayName: "IT invitee", authUserId: randomUUID(), status: "INVITED" } });
     } else {
       invitee = await db.user.update({
         where: { id: invitee.id },
@@ -754,7 +754,7 @@ describe.skipIf(!HAS_DB)("Security integration: identity boundaries & invitation
     });
     const attempt = async (raw: string) => {
       await barrier;
-      return getDb().user.create({ data: { email: raw.trim().toLowerCase(), displayName: "Concurrent" } });
+      return getDb().user.create({ data: { phone: uniqueTestMobile(), email: raw.trim().toLowerCase(), displayName: "Concurrent" } });
     };
     const p1 = attempt(`  ${base}  `);
     const p2 = attempt(base.toUpperCase());
@@ -824,7 +824,7 @@ describe.skipIf(!HAS_DB)("Security integration: identity boundaries & invitation
     await person("raw-unique", { email: `  ${base}  ` });
     let threw = false;
     try {
-      const dup = await getDb().user.create({ data: { email: base.toUpperCase(), displayName: "Raw 2" } });
+      const dup = await getDb().user.create({ data: { phone: uniqueTestMobile(), email: base.toUpperCase(), displayName: "Raw 2" } });
       records.users.add(dup.id);
     } catch (err) {
       threw = true;
