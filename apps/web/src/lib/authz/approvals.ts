@@ -14,6 +14,10 @@
  *    once cannot both succeed.
  */
 
+import { privilegeRank } from "@/lib/catalog";
+// scope.ts imports this file too; only functions cross, called at run time.
+import { decisionScopeRefusal, type RecordScope } from "./scope";
+
 /** Statuses a decision may still move a request out of. */
 export const DECIDABLE_STATUSES = ["PENDING", "DETAILS_REQUESTED"] as const;
 
@@ -66,4 +70,48 @@ export function selfDecisionRefusal(input: {
  */
 export function withoutOwn(actor: Decider): { membershipId?: { not: string } } {
   return mayDecideOwn(actor.roleKey) ? {} : { membershipId: { not: actor.membershipId } };
+}
+
+/* ------------------------------------------------------------------------
+ * Number-change requests (spec 2026-12-05-mobile-number §6.2–§6.3)
+ * --------------------------------------------------------------------- */
+
+export const MOBILE_CHANGE_OWN = "You can't decide a change to your own number.";
+export const MOBILE_CHANGE_RAISER =
+  "You asked for this change, so someone else has to decide it.";
+export const MOBILE_CHANGE_NO_PERMISSION = "You can't decide this request.";
+export const MOBILE_CHANGE_BELOW = "Only someone above them can decide a change to their number.";
+
+/**
+ * Why `decider` may not decide a change to `target`'s number in this
+ * company, or null if they may. The same rule picks the tile's audience
+ * (lib/users/mobile-change/service.ts), so a tile never reaches someone who
+ * would be refused on pressing.
+ *
+ * - The person whose number it is, and whoever raised the request, never
+ *   decide it — Owners included, and whatever permission they hold.
+ * - The decider needs `employees.mobile_change.approve`.
+ * - "Someone above them" (§6.2–§6.3): the decider's role carries at least
+ *   the person's authority (PRIVILEGE_RANK). So an Owner's number goes to
+ *   the other Owners, and a lone Admin's to nobody in the company — both
+ *   then go to Flowacord. A number decides who can sign in as someone, so
+ *   a lower role must never move a higher one's.
+ * - Managers and Team Leaders decide only for people in their reporting
+ *   line, direct or indirect (decisionScopeRefusal, record scope).
+ */
+export function mobileChangeDecisionRefusal(input: {
+  decider: { userId: string; membershipId: string; roleKey: string };
+  hasPermission: boolean;
+  target: { userId: string; membershipId: string; roleKey: string };
+  raisedById: string;
+  /** The decider's record scope (lib/authz/record-scope.ts). */
+  scope: RecordScope;
+}): string | null {
+  if (input.decider.userId === input.target.userId) return MOBILE_CHANGE_OWN;
+  if (input.decider.userId === input.raisedById) return MOBILE_CHANGE_RAISER;
+  if (!input.hasPermission) return MOBILE_CHANGE_NO_PERMISSION;
+  if (privilegeRank(input.decider.roleKey) < privilegeRank(input.target.roleKey)) {
+    return MOBILE_CHANGE_BELOW;
+  }
+  return decisionScopeRefusal(input.scope, input.decider.membershipId, input.target.membershipId);
 }

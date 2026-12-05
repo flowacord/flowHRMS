@@ -6,6 +6,8 @@ import type { AppSession } from "@/lib/auth/types";
 import { approversInScope } from "@/lib/authz/record-scope";
 import { proofReviewHref } from "@/lib/tasks/links";
 import { queuePushes, sendSoon, type PushOptions } from "@/lib/push/outbox";
+import type { Prisma } from "@/generated/prisma/client";
+import { maskMobile } from "@flowhrms/validation";
 import { formatClockTime, formatDuration } from "@/lib/attendance/policy";
 import { overtimeStartedTitle } from "@/lib/overtime/policy";
 
@@ -365,7 +367,39 @@ async function overtimeReminder(tenantId: string, userId: string): Promise<void>
   );
 }
 
+/**
+ * The person's mobile number was changed by an approved request
+ * (lib/users/mobile-change/service.ts). Sent to them in every company it
+ * was approved in, inside the transaction that changed it, so the notice
+ * and the change stand or fall together. Like a password change it is the
+ * alarm if it wasn't them, so it goes through quiet hours. The new number
+ * is shown masked, never in full.
+ */
+async function mobileChanged(
+  tx: Prisma.TransactionClient,
+  tenantIds: readonly string[],
+  userId: string,
+  newPhone: string,
+): Promise<void> {
+  if (devFixtureOffline()) return;
+  let dueNow = 0;
+  for (const tenantId of new Set(tenantIds)) {
+    const notification = await tx.notification.create({
+      data: {
+        tenantId,
+        userId,
+        title: `Your mobile number was changed to ${maskMobile(newPhone)}`,
+        body: "If this wasn't you, tell your admin now.",
+        href: "/account",
+      },
+    });
+    dueNow += await queuePushes(tx, notification, { urgent: true });
+  }
+  if (dueNow > 0) sendSoon();
+}
+
 export const notify = {
+  mobileChanged,
   passwordChanged,
   fieldVisit,
   attendanceException,
