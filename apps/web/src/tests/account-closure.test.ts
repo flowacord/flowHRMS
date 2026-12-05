@@ -173,6 +173,7 @@ beforeEach(() => {
   h.banError = null;
   h.deleteError = null;
   h.users = [];
+  h.noPhone = false;
   h.changeRequests = [];
   h.mobileAudit = [];
   h.memberships = [{ id: M, tenantId: T, status: "ACTIVE" }];
@@ -273,7 +274,6 @@ describe("closing frees the mobile number", () => {
     h.noPhone = true;
     await closeAccount({ userId: "user-1", requestId: "req-1", actor, now: NOW });
     expect(ops()).not.toContain("user.update");
-    h.noPhone = false;
   });
 });
 
@@ -374,6 +374,34 @@ describe("the scheduled purge", () => {
       { where: { id: "a2" }, data: { metadata: { requestId: "r1", reason: "The account was closed." } } },
     ]);
     expect(JSON.stringify([...reqUpdates, ...auditUpdates])).not.toMatch(/98[0-9]{8}/);
+  });
+
+  it("purge keeps already-masked history as it is, and masking twice gives the same result", async () => {
+    h.users = [{ id: "user-1" }];
+    h.snapshot = snap({ status: "DELETED", closedAt: closedLongAgo });
+    h.changeRequests = [
+      { id: "r1", oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45", reason: "Lost SIM", decisionNote: null },
+    ];
+    h.mobileAudit = [
+      {
+        id: "a1",
+        before: null,
+        after: null,
+        metadata: { oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45", reason: "Lost SIM" },
+      },
+    ];
+    await purgeClosedAccounts({ now: NOW, db: db as never });
+    const first = h.calls.filter((c) => c.op === "mobileChangeRequest.update" || c.op === "auditEvent.update").map((c) => c.args);
+    expect(first).toEqual([
+      { where: { id: "r1" }, data: { oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45", reason: "Lost SIM" } },
+      { where: { id: "a1" }, data: { metadata: { oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45", reason: "Lost SIM" } } },
+    ]);
+    // Feed the output back in: nothing changes.
+    h.calls = [];
+    h.changeRequests = [{ id: "r1", oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45", reason: "Lost SIM", decisionNote: null }];
+    await purgeClosedAccounts({ now: NOW, db: db as never });
+    const second = h.calls.filter((c) => c.op === "mobileChangeRequest.update" || c.op === "auditEvent.update").map((c) => c.args);
+    expect(second).toEqual(first);
   });
 
   it("if the sign-in can't be deleted, erases nothing and tries again next run", async () => {

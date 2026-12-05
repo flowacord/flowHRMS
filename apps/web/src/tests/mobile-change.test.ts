@@ -289,6 +289,7 @@ vi.mock("@/lib/db", () => ({ getDb: () => db }));
 import { mobileChangeRefusal } from "@/lib/users/mobile-change/policy";
 import { raiseMobileChangeAction, decideMobileChangeAction } from "@/lib/users/mobile-change/actions";
 import {
+  cancelOpenMobileChangeFor,
   dropMobileChangeVotesFor,
   listPlatformMobileChangeItems,
 } from "@/lib/users/mobile-change/service";
@@ -756,6 +757,30 @@ describe("leaving a company", () => {
 /* ------------------------------------------------------------------------
  * Flowacord
  * --------------------------------------------------------------------- */
+
+describe("cancelOpenMobileChangeFor (closing an account)", () => {
+  it("cancels a pending request, its votes and tiles, and records it", async () => {
+    await raise(U.person, A);
+    await cancelOpenMobileChangeFor(U.person, db as never, "The account was closed.");
+    expect(onlyRequest()).toMatchObject({ status: "CANCELLED", decisionNote: "The account was closed." });
+    expect(voteIn(A).decision).toBe("CANCELLED");
+    expect(voteIn(B).decision).toBe("CANCELLED");
+    expect(tileIn(A)!.status).toBe("RESOLVED");
+    expect(h.s.audits.filter((a) => a.action === "user.mobile_change_cancelled")).toHaveLength(2);
+    expect(phoneOf(U.person)).toBe(OLD);
+  });
+
+  it("does nothing once the request is already decided, or when there is none", async () => {
+    await cancelOpenMobileChangeFor(U.person, db as never, "The account was closed.");
+    expect(h.s.requests).toHaveLength(0);
+
+    await raise(U.person, A);
+    h.s.requests[0]!.status = "APPROVED";
+    await cancelOpenMobileChangeFor(U.person, db as never, "The account was closed.");
+    expect(onlyRequest().status).toBe("APPROVED");
+    expect(h.s.audits.some((a) => a.action === "user.mobile_change_cancelled")).toBe(false);
+  });
+});
 
 describe("requests nobody in the company may decide", () => {
   it("sole owner's request goes to Flowacord", async () => {

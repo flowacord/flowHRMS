@@ -7,7 +7,7 @@ import { applyLeaving, endSessions } from "@/lib/employees/leaving";
 import { removeStoredFile } from "@/lib/storage/remove";
 import { maskMobile } from "@flowhrms/validation";
 import type { Prisma } from "@/generated/prisma/client";
-import { maskAuditPhones, maskPhonesInText } from "@/lib/audit/mask-phones";
+import { maskAuditPhones, maskPhonesInText, maskStoredPhone } from "@/lib/audit/mask-phones";
 import { cancelOpenMobileChangeFor } from "@/lib/users/mobile-change/service";
 import { withMobileChangeAllowance } from "@/lib/users/mobile-lock";
 import { isAccountDeletionRequest } from "@/lib/consent/requests";
@@ -285,8 +285,8 @@ async function maskNumberHistory(tx: Tx, userId: string): Promise<void> {
     await tx.mobileChangeRequest.update({
       where: { id: r.id },
       data: {
-        oldPhone: maskMobile(r.oldPhone),
-        newPhone: maskMobile(r.newPhone),
+        oldPhone: maskStoredPhone(r.oldPhone),
+        newPhone: maskStoredPhone(r.newPhone),
         reason: maskPhonesInText(r.reason),
         ...(r.decisionNote !== null ? { decisionNote: maskPhonesInText(r.decisionNote) } : {}),
       },

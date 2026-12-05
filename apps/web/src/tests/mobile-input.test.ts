@@ -23,6 +23,13 @@ describe("mobileInputValue", () => {
 });
 
 describe("maskAuditPhones", () => {
+  it("leaves an already-masked value as it is", () => {
+    expect(maskAuditPhones({ oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45" })).toEqual({
+      oldPhone: "+91 XXXXXXXX00",
+      newPhone: "+91 XXXXXXXX45",
+    });
+  });
+
   it("masks the phone in a changed row's before and after", () => {
     expect(maskAuditPhones({ phone: "+919876543210" })).toEqual({ phone: "+91 XXXXXXXX10" });
   });

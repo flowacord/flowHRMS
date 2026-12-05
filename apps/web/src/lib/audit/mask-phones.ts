@@ -20,6 +20,18 @@ const PHONE_KEY = /phone|mobile/i;
  */
 const TYPED_NUMBER = /(?<![0-9])(?:\+?91[\s.-]*|0[\s.-]*)?[6-9](?:[\s.-]?[0-9]){9}(?![0-9])/g;
 
+/** The masked form maskMobile produces ("+91 XXXXXXXX45"). */
+const MASKED_FORM = /^\+91 X{8}\d{2}$/;
+
+/**
+ * maskMobile for a stored value that may already be masked: the masked form
+ * is kept as it is (maskMobile alone turns anything that is not a full
+ * number into "Not set"), so masking twice gives the same result.
+ */
+export function maskStoredPhone(value: string): string {
+  return MASKED_FORM.test(value) ? value : maskMobile(value);
+}
+
 /** Free text with any phone number in it masked ("+91 XXXXXXXX10"). */
 export function maskPhonesInText(text: string): string {
   return text.replace(TYPED_NUMBER, (found) => {
@@ -34,7 +46,7 @@ export function maskAuditPhones(value: unknown): unknown {
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = PHONE_KEY.test(key) && typeof v === "string" ? maskMobile(v) : maskAuditPhones(v);
+      out[key] = PHONE_KEY.test(key) && typeof v === "string" ? maskStoredPhone(v) : maskAuditPhones(v);
     }
     return out;
   }
