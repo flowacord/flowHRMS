@@ -57,6 +57,11 @@ const h = vi.hoisted(() => ({
   session: null as AppSession | null,
   ownSession: null as AppSession | null,
   ids: 0,
+  /** Companies with the Employees module switched off. */
+  employeesOff: new Set<string>(),
+  /** Runs once when a request's lock is taken: what committed while we waited. */
+  onLock: null as null | (() => void),
+  savepoint: null as unknown,
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -83,6 +88,13 @@ vi.mock("@/lib/authz/guard", () => ({
     if (!h.session) throw new Error("no session");
     return h.session;
   }),
+}));
+vi.mock("@/lib/authz/entitlements", () => ({
+  loadEntitlements: vi.fn(async (tenantId: string) => ({
+    modules: { EMPLOYEES: !h.employeesOff.has(tenantId) },
+    features: {},
+    userExceptions: {},
+  })),
 }));
 vi.mock("@/lib/auth/session", () => ({
   getAppSession: vi.fn(async () => h.session),
@@ -161,9 +173,28 @@ const db = {
       h.allowance = null;
     }
   },
-  $queryRaw: async () => [],
+  $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+    if (!strings.join("?").includes("mobile_change_requests")) return [];
+    if (h.onLock) {
+      const run = h.onLock;
+      h.onLock = null;
+      run();
+    }
+    const req = h.s.requests.find((r) => r.id === values[0]);
+    return req ? [{ status: req.status }] : [];
+  },
   $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-    if (strings.join("?").includes("set_config")) {
+    const sql = strings.join("?");
+    if (sql.startsWith("ROLLBACK TO SAVEPOINT")) {
+      h.s = h.savepoint as State;
+      h.allowance = null;
+      return 0;
+    }
+    if (sql.startsWith("SAVEPOINT")) {
+      h.savepoint = structuredClone(h.s);
+      return 0;
+    }
+    if (sql.includes("set_config")) {
       h.allowance = values[0] as string;
       h.s.allowances.push(values[0] as string);
     }
@@ -398,6 +429,8 @@ beforeEach(() => {
   h.takeOnUpdate = null;
   h.session = null;
   h.ownSession = null;
+  h.employeesOff = new Set();
+  h.onLock = null;
   vi.clearAllMocks();
 });
 
@@ -410,6 +443,7 @@ describe("mobileChangeRefusal", () => {
     actorUserId: "u1",
     targetUserId: "u1",
     actorRoleKey: "EMPLOYEE",
+    targetRoleKey: "EMPLOYEE",
     actorInReportingLine: false,
     hasOpenRequest: false,
     newPhone: "9812345645",
@@ -422,6 +456,10 @@ describe("mobileChangeRefusal", () => {
     ["an Owner on their behalf", { actorUserId: "u2", actorRoleKey: "OWNER" }, null],
     ["a Manager in their line", { actorUserId: "u2", actorRoleKey: "MANAGER", actorInReportingLine: true }, null],
     ["a Team Leader in their line", { actorUserId: "u2", actorRoleKey: "TEAM_LEADER", actorInReportingLine: true }, null],
+    ["an Admin for another Admin", { actorUserId: "u2", actorRoleKey: "ADMIN", targetRoleKey: "ADMIN" }, null],
+    ["an HR for an Admin (not above them)", { actorUserId: "u2", actorRoleKey: "HR", targetRoleKey: "ADMIN" }, "You can't request a change for this person."],
+    ["a Team Leader for a Manager in their line", { actorUserId: "u2", actorRoleKey: "TEAM_LEADER", targetRoleKey: "MANAGER", actorInReportingLine: true }, "You can't request a change for this person."],
+    ["an Admin raising for themselves", { actorRoleKey: "ADMIN", targetRoleKey: "ADMIN" }, null],
     ["a Manager outside their line", { actorUserId: "u2", actorRoleKey: "MANAGER" }, "You can't request a change for this person."],
     ["a colleague", { actorUserId: "u2", actorRoleKey: "EMPLOYEE", actorInReportingLine: true }, "You can't request a change for this person."],
     ["a Viewer", { actorUserId: "u2", actorRoleKey: "VIEWER", actorInReportingLine: true }, "You can't request a change for this person."],
@@ -663,6 +701,51 @@ describe("leaving a company", () => {
     expect(phoneOf(U.person)).toBe(OLD);
   });
 
+  it("leaves a request alone that was approved while leaving waited for the lock", async () => {
+    await raise(U.person, A);
+    const id = onlyRequest().id as string;
+    // A final approval commits between leaving reading the request and locking it.
+    h.onLock = () => {
+      h.s.requests[0]!.status = "APPROVED";
+      for (const v of h.s.votes) v.decision = "APPROVED";
+      h.s.users.find((u) => u.id === U.person)!.phone = NEW;
+    };
+    await dropMobileChangeVotesFor(U.person, B, db as never);
+    expect(onlyRequest()).toMatchObject({ id, status: "APPROVED" });
+    expect(voteIn(B).decision).toBe("APPROVED");
+    expect(h.s.allowances).toEqual([]);
+    expect(notify.mobileChanged).not.toHaveBeenCalled();
+    expect(h.s.audits.filter((a) => a.action === "user.mobile_changed")).toHaveLength(0);
+  });
+
+  it("leaves a request alone that was rejected while leaving waited for the lock", async () => {
+    await raise(U.person, A);
+    h.onLock = () => {
+      h.s.requests[0]!.status = "REJECTED";
+      voteIn(A).decision = "REJECTED";
+      voteIn(B).decision = "CANCELLED";
+    };
+    await dropMobileChangeVotesFor(U.person, B, db as never);
+    expect(onlyRequest().status).toBe("REJECTED");
+    expect(voteIn(A).decision).toBe("REJECTED");
+    expect(h.s.audits.filter((a) => a.action === "user.mobile_change_cancelled")).toHaveLength(0);
+  });
+
+  it("cancels, audited, when the number is taken as leaving changes it, and the leaving goes on", async () => {
+    await raise(U.person, A);
+    await decide(U.ownerA, A, onlyRequest().id as string, "APPROVED");
+    h.takeOnUpdate = U.someoneElse;
+
+    await applyLeaving(db as never, { tenantId: B, membershipId: "m-person-b", userId: U.person, status: "DEACTIVATED", headOf: [] });
+    expect(onlyRequest()).toMatchObject({ status: "CANCELLED", decisionNote: "The new number is no longer available." });
+    expect(phoneOf(U.person)).toBe(OLD);
+    expect(voteIn(B).decision).toBe("CANCELLED");
+    expect(notify.mobileChanged).not.toHaveBeenCalled();
+    const cancelled = h.s.audits.filter((a) => a.action === "user.mobile_change_cancelled");
+    expect(cancelled.map((a) => a.tenantId).sort()).toEqual([A, B].sort());
+    expect(cancelled[0]!.metadata).toMatchObject({ reason: "The new number is no longer available." });
+  });
+
   it("a suspension keeps the vote", async () => {
     await raise(U.person, A);
     await applyLeaving(db as never, { tenantId: B, membershipId: "m-person-b", userId: U.person, status: "SUSPENDED", headOf: [] });
@@ -720,14 +803,36 @@ describe("requests nobody in the company may decide", () => {
     expect(await listPlatformMobileChangeItems()).toHaveLength(0);
   });
 
-  it("becomes a Flowacord item when the last approver leaves", async () => {
+  it("becomes a Flowacord item when the company's last approver leaves", async () => {
     await raise(U.person, A);
-    // Everyone asked in company B leaves: its vote now goes to Flowacord.
-    for (const r of tileIn(B)!.recipients) {
-      await db.actionRequestRecipient.deleteMany({ where: { tenantId: B, userId: r.userId } });
-    }
+    h.s.members.find((m) => m.id === "m-owner-b")!.status = "DEACTIVATED";
     expect((await listPlatformMobileChangeItems()).map((i) => i.tenantId)).toEqual([B]);
   });
+
+  it("becomes a Flowacord item when the approver loses the permission, though their tile row remains", async () => {
+    await raise(U.person, A);
+    expect(tileIn(B)!.recipients.map((r) => r.userId)).toEqual([U.ownerB]);
+    h.s.members.find((m) => m.id === "m-owner-b")!.roleKey = "EMPLOYEE";
+    expect((await listPlatformMobileChangeItems()).map((i) => i.tenantId)).toEqual([B]);
+
+    const id = onlyRequest().id as string;
+    as(U.flowacord, C, { platformAdmin: true });
+    expect(await decideMobileChangeAction({ requestId: id, tenantId: B, decision: "APPROVED" })).toEqual({ ok: true, final: false });
+    expect(voteIn(B).decision).toBe("APPROVED");
+  });
+
+  it("becomes a Flowacord item when the company switches the Employees module off", async () => {
+    await raise(U.person, A);
+    const id = onlyRequest().id as string;
+    h.employeesOff.add(B);
+    expect((await listPlatformMobileChangeItems()).map((i) => i.tenantId)).toEqual([B]);
+    // Nobody in the company decides it from a hidden tile...
+    expect(await decide(U.ownerB, B, id, "APPROVED")).toEqual({ ok: false, error: "You can't decide this request." });
+    // ...Flowacord does.
+    as(U.flowacord, C, { platformAdmin: true });
+    expect(await decideMobileChangeAction({ requestId: id, tenantId: B, decision: "APPROVED" })).toEqual({ ok: true, final: false });
+  });
+
 });
 
 /* ------------------------------------------------------------------------

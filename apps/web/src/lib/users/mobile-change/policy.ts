@@ -1,5 +1,6 @@
 import { normaliseIndianMobile } from "@flowhrms/validation";
 import { seesWholeCompany } from "@/lib/authz/scope";
+import { privilegeRank } from "@/lib/catalog";
 
 /**
  * Number-change requests — the pure rules (spec 2026-12-05-mobile-number
@@ -8,7 +9,9 @@ import { seesWholeCompany } from "@/lib/authz/scope";
  *
  * Who may raise one (§6.1): the person themselves, or someone above them —
  * an Owner, Super Admin, Admin or HR anywhere in the company, a Manager or
- * Team Leader only for someone in their reporting line. Who decides is in
+ * Team Leader only for someone in their reporting line — and, on someone
+ * else's behalf, only with a role at least as senior as theirs
+ * (PRIVILEGE_RANK, the same rule as deciding). Who decides is in
  * lib/authz/approvals.ts (mobileChangeDecisionRefusal).
  *
  * Nothing here ever echoes a full number back: messages name no number.
@@ -70,6 +73,8 @@ export function mobileChangeRefusal(input: {
   actorUserId: string;
   targetUserId: string;
   actorRoleKey: string;
+  /** The person's role in the actor's company: nobody raises for someone above them. */
+  targetRoleKey: string;
   actorInReportingLine: boolean;
   hasOpenRequest: boolean;
   newPhone: string;
@@ -80,7 +85,8 @@ export function mobileChangeRefusal(input: {
   const above =
     seesWholeCompany(input.actorRoleKey) ||
     (TEAM_ROLES.has(input.actorRoleKey) && input.actorInReportingLine);
-  if (!self && !above) return MOBILE_CHANGE_NOT_ALLOWED;
+  const senior = privilegeRank(input.actorRoleKey) >= privilegeRank(input.targetRoleKey);
+  if (!self && !(above && senior)) return MOBILE_CHANGE_NOT_ALLOWED;
 
   const phone = toIndianMobileE164(input.newPhone);
   if (!phone) return MOBILE_CHANGE_INVALID;

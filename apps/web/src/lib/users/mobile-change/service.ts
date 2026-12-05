@@ -13,6 +13,8 @@ import {
   mobileChangeDecisionRefusal,
 } from "@/lib/authz/approvals";
 import { approversInScope, loadRecordScope } from "@/lib/authz/record-scope";
+import { loadEntitlements } from "@/lib/authz/entitlements";
+import { enabledModuleKeys } from "@/lib/authz/flags";
 import { seesWholeCompany } from "@/lib/authz/scope";
 import { privilegeRank } from "@/lib/catalog";
 import { notify } from "@/lib/notifications";
@@ -48,10 +50,12 @@ import {
  *
  * Flowacord ("platform") items: when nobody in a company may decide — a sole
  * Owner's own number, a lone Admin — no tile is raised there. The vote keeps
- * its tenantId and is a platform item for as long as that company has no
- * live tile with anyone on it. The test is made when it is read
- * (listPlatformMobileChangeItems), not stored, so it also catches a company
- * whose last approver left after the tile was raised.
+ * its tenantId and is a platform item for as long as nobody in that company
+ * may decide it NOW: the audience rule is run again against the company's
+ * current memberships, roles, permissions and rank, and a company with the
+ * Employees module off counts as having nobody (companyCanDecide). The test
+ * is made when it is read, not stored, so a vote never gets stuck because
+ * its approvers left, lost the permission or were outranked after the raise.
  *
  * Numbers: only the masked form (maskMobile) goes into tiles, notices,
  * errors, logs and the "requested" audit event. The "changed" audit row
@@ -79,9 +83,18 @@ function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] || name;
 }
 
-/** Serialises everything that reads and writes one request. */
-async function lockRequest(tx: Tx, requestId: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM mobile_change_requests WHERE id = ${requestId}::uuid FOR UPDATE`;
+/**
+ * Serialises everything that reads and writes one request, and returns its
+ * status as it stands once the lock is held (null: it is gone). Every path
+ * locks the person's user row first, then the request — raising, deciding,
+ * leaving and closing an account all take them in that order, so two of
+ * them can never wait on each other in a circle.
+ */
+async function lockRequest(tx: Tx, userId: string, requestId: string): Promise<string | null> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+  const rows = await tx.$queryRaw<Array<{ status: string }>>`
+    SELECT status::text AS status FROM mobile_change_requests WHERE id = ${requestId}::uuid FOR UPDATE`;
+  return rows[0]?.status ?? null;
 }
 
 /** Someone other than the person already holds this number (any row, any status). */
@@ -220,7 +233,7 @@ export async function raiseMobileChange(
   const [targetHere, target] = await Promise.all([
     db.tenantMembership.findFirst({
       where: { tenantId: session.tenant.id, userId: input.targetUserId, status: { in: [...OPEN_MEMBERSHIP_STATUSES] } },
-      select: { id: true },
+      select: { id: true, role: { select: { key: true } } },
     }),
     db.user.findUnique({
       where: { id: input.targetUserId },
@@ -245,6 +258,7 @@ export async function raiseMobileChange(
     actorUserId: session.user.id,
     targetUserId: target.id,
     actorRoleKey: session.membership.roleKey,
+    targetRoleKey: targetHere.role.key,
     actorInReportingLine: scope === "all" || scope.has(targetHere.id),
     hasOpenRequest: Boolean(open),
     newPhone: input.newPhone,
@@ -349,18 +363,38 @@ export interface PlatformMobileChangeItem {
   createdAt: Date;
 }
 
-/** The (tenant, request) pairs whose tile is live and reaches someone. */
-async function liveTiles(requestIds: readonly string[]): Promise<Set<string>> {
-  if (requestIds.length === 0) return new Set();
-  const tiles = await getDb().actionRequest.findMany({
-    where: {
-      subjectType: MOBILE_CHANGE_SUBJECT,
-      subjectId: { in: [...requestIds] },
-      status: { in: [...LIVE_TILE_STATUSES] },
-    },
-    select: { tenantId: true, subjectId: true, _count: { select: { recipients: true } } },
-  });
-  return new Set(tiles.filter((t) => t._count.recipients > 0).map((t) => `${t.tenantId}:${t.subjectId}`));
+/**
+ * Whether anyone in this company may decide the request right now. Worked
+ * out from the company as it is now — memberships, roles, permissions and
+ * rank (mobileChangeAudience) — never from the tile raised earlier, whose
+ * recipients may since have lost the permission, changed role or left. A
+ * company whose Employees module is off has nobody: its tiles are hidden
+ * (lib/actions/service.ts loadActionTiles), so nobody there would see it.
+ */
+async function companyCanDecide(
+  tenantId: string,
+  request: { userId: string; requestedById: string },
+): Promise<boolean> {
+  const db = getDb();
+  const [target, user] = await Promise.all([
+    db.tenantMembership.findFirst({
+      where: { tenantId, userId: request.userId },
+      select: { id: true, role: { select: { key: true } } },
+    }),
+    db.user.findUnique({ where: { id: request.userId }, select: { displayName: true } }),
+  ]);
+  if (!target || !user) return false;
+  if (!(await employeesModuleOn(tenantId, request.userId))) return false;
+  const audience = await mobileChangeAudience(
+    tenantId,
+    { userId: request.userId, membershipId: target.id, roleKey: target.role.key, displayName: user.displayName },
+    request.requestedById,
+  );
+  return audience.length > 0;
+}
+
+async function employeesModuleOn(tenantId: string, userId: string): Promise<boolean> {
+  return enabledModuleKeys(await loadEntitlements(tenantId, userId)).includes("EMPLOYEES");
 }
 
 /**
@@ -390,10 +424,11 @@ export async function listPlatformMobileChangeItems(): Promise<PlatformMobileCha
     },
     orderBy: { request: { createdAt: "asc" } },
   });
-  const live = await liveTiles([...new Set(votes.map((v) => v.request.id))]);
-  return votes
-    .filter((v) => !live.has(`${v.tenantId}:${v.request.id}`))
-    .map((v) => ({
+  const items: typeof votes = [];
+  for (const v of votes) {
+    if (!(await companyCanDecide(v.tenantId, v.request))) items.push(v);
+  }
+  return items.map((v) => ({
       requestId: v.request.id,
       voteId: v.id,
       tenantId: v.tenantId,
@@ -410,7 +445,11 @@ export async function listPlatformMobileChangeItems(): Promise<PlatformMobileCha
 
 /** Whether this company's vote on the request is a Flowacord item now. */
 export async function isPlatformMobileChangeItem(requestId: string, tenantId: string): Promise<boolean> {
-  return !(await liveTiles([requestId])).has(`${tenantId}:${requestId}`);
+  const vote = await getDb().mobileChangeVote.findFirst({
+    where: { requestId, tenantId, decision: "PENDING", request: { status: "PENDING" } },
+    select: { request: { select: { userId: true, requestedById: true } } },
+  });
+  return Boolean(vote) && !(await companyCanDecide(tenantId, vote!.request));
 }
 
 /* ------------------------------------------------------------------------
@@ -509,6 +548,8 @@ async function companyRefusal(
     select: { id: true, role: { select: { key: true } } },
   });
   if (!target) return MOBILE_CHANGE_CANT_DECIDE;
+  // Its tiles are hidden there, and it is then a Flowacord item (companyCanDecide).
+  if (!(await employeesModuleOn(tenantId, request.userId))) return MOBILE_CHANGE_CANT_DECIDE;
   return mobileChangeDecisionRefusal({
     decider: { userId: session.user.id, membershipId: session.membership.id, roleKey: session.membership.roleKey },
     hasPermission: session.permissions.has(MOBILE_CHANGE_PERMISSION),
@@ -573,7 +614,8 @@ export async function decideMobileChange(
 
   try {
     const final = await db.$transaction(async (tx) => {
-      await lockRequest(tx, request.id);
+      const status = await lockRequest(tx, request.userId, request.id);
+      if (status !== "PENDING") throw new Refusal(ALREADY_DECIDED);
       const now = new Date();
       const landed = await tx.mobileChangeVote.updateMany({
         where: { id: vote.id, decision: "PENDING" },
@@ -625,16 +667,23 @@ export async function decideMobileChange(
  * Leaving
  * --------------------------------------------------------------------- */
 
+export const MOBILE_CHANGE_NO_LONGER_AVAILABLE = "The new number is no longer available.";
+
 /**
  * The person has left this company (lib/employees/leaving.ts applyLeaving,
  * inside its transaction): its approval is no longer needed (§6.7).
  *
- * - That company's vote is cancelled and its tile closed.
+ * - That company's vote is cancelled and its tile closed — an approval it
+ *   gave too, since a company they have left no longer counts.
  * - No vote left (they have left every company), or the account is being
  *   closed: the request is cancelled.
  * - Every remaining vote approved: the number changes now. If someone has
  *   taken the number meanwhile, the request is cancelled instead — this
  *   must never stop the person leaving.
+ *
+ * Everything happens under the request's lock, and only if the request is
+ * still pending once the lock is held: a decision that committed while
+ * this waited is left exactly as it was.
  */
 export async function dropMobileChangeVotesFor(userId: string, tenantId: string, tx: Tx): Promise<void> {
   const open = await tx.mobileChangeRequest.findFirst({
@@ -642,7 +691,7 @@ export async function dropMobileChangeVotesFor(userId: string, tenantId: string,
     select: { id: true, userId: true, oldPhone: true, newPhone: true, reason: true, requestedById: true },
   });
   if (!open) return;
-  await lockRequest(tx, open.id);
+  if ((await lockRequest(tx, userId, open.id)) !== "PENDING") return;
 
   const now = new Date();
   await tx.mobileChangeVote.updateMany({
@@ -651,12 +700,13 @@ export async function dropMobileChangeVotesFor(userId: string, tenantId: string,
   });
   await resolveTiles(tx, open.id, "Cancelled: they left the company", null, tenantId);
 
-  const [remaining, user] = await Promise.all([
+  const [remaining, user, votes] = await Promise.all([
     tx.mobileChangeVote.findMany({
       where: { requestId: open.id, decision: { not: "CANCELLED" } },
       select: { decision: true, decidedById: true, decidedAt: true },
     }),
     tx.user.findUnique({ where: { id: userId }, select: { status: true } }),
+    tx.mobileChangeVote.findMany({ where: { requestId: open.id }, select: { tenantId: true } }),
   ]);
 
   const cancel = async (decisionNote: string) => {
@@ -669,13 +719,29 @@ export async function dropMobileChangeVotesFor(userId: string, tenantId: string,
       data: { decision: "CANCELLED", decidedAt: now },
     });
     await resolveTiles(tx, open.id, "Cancelled", null);
+    await auditEach(tx, votes.map((v) => v.tenantId), { userId: null, type: "SYSTEM" }, {
+      action: "user.mobile_change_cancelled",
+      entityId: userId,
+      metadata: { requestId: open.id, reason: decisionNote },
+    });
   };
 
   if (user?.status === "DELETED") return cancel("The account was closed.");
   if (remaining.length === 0) return cancel("They left every company.");
   if (remaining.some((v) => v.decision !== "APPROVED")) return;
 
-  if (await phoneTaken(tx, open.newPhone, userId)) return cancel(MOBILE_CHANGE_TAKEN);
+  // Checked under the person's lock; the write can still lose to someone
+  // else taking the number, so it runs inside a savepoint that a unique
+  // violation rolls back to, and leaving goes on.
+  if (await phoneTaken(tx, open.newPhone, userId)) return cancel(MOBILE_CHANGE_NO_LONGER_AVAILABLE);
   const last = [...remaining].sort((a, b) => (b.decidedAt?.getTime() ?? 0) - (a.decidedAt?.getTime() ?? 0))[0];
-  await finalise(tx, open, last?.decidedById ?? null, { userId: null, type: "SYSTEM" });
+  await tx.$executeRaw`SAVEPOINT mobile_change_finalise`;
+  try {
+    await finalise(tx, open, last?.decidedById ?? null, { userId: null, type: "SYSTEM" });
+    await tx.$executeRaw`RELEASE SAVEPOINT mobile_change_finalise`;
+  } catch (error) {
+    if (!isUniqueViolation(error) && !(error instanceof Refusal)) throw error;
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT mobile_change_finalise`;
+    await cancel(MOBILE_CHANGE_NO_LONGER_AVAILABLE);
+  }
 }
