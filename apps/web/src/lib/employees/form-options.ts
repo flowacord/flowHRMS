@@ -2,7 +2,8 @@ import "server-only";
 
 import type { AppSession } from "@/lib/auth/types";
 import { getDb } from "@/lib/db";
-import { ROLE_CONSEQUENCE, ROLE_PICKER_ORDER, privilegeRank } from "@/lib/catalog";
+import { ROLE_CONSEQUENCE, ROLE_PICKER_ORDER } from "@/lib/catalog";
+import { sessionRankFn } from "@/lib/roles/rank";
 import { companyDefaultShiftLabel } from "@/lib/attendance/shifts";
 import { getPolicy } from "@/lib/policies";
 
@@ -42,10 +43,18 @@ export interface EmployeeFormOptions {
   can: { addDepartment: boolean; addLocation: boolean; addShift: boolean; addDesignation: boolean };
 }
 
-const rank = (key: string) => {
+/** Where a role sits in the picker: built-ins by ROLE_PICKER_ORDER, a company's own role just after the last built-in step it ranks at or above. */
+export function pickerPosition(key: string, realRank: (key: string) => number): number {
   const i = ROLE_PICKER_ORDER.indexOf(key);
-  return i === -1 ? ROLE_PICKER_ORDER.length : i;
-};
+  if (i !== -1) return i;
+  const ladder = ["EMPLOYEE", "TEAM_LEADER", "MANAGER", "HR", "ADMIN"];
+  const mine = realRank(key);
+  let at = 0;
+  ladder.forEach((k, n) => {
+    if (realRank(k) <= mine) at = ROLE_PICKER_ORDER.indexOf(k) ?? n;
+  });
+  return at + 0.5;
+}
 
 export async function loadEmployeeFormOptions(session: AppSession): Promise<EmployeeFormOptions> {
   const db = getDb();
@@ -58,28 +67,29 @@ export async function loadEmployeeFormOptions(session: AppSession): Promise<Empl
     db.shift.findMany({ where: { tenantId }, orderBy: { startMinutes: "asc" } }),
     getPolicy<{ radiusM?: number }>(tenantId, "attendance").catch(() => null),
   ]);
-  const myRank = privilegeRank(session.membership.roleKey);
+  const realRank = await sessionRankFn(session);
+  const myRank = realRank(session.membership.roleKey);
 
   return {
     // Least access first, then A–Z: a picker that grants access must never
     // default to a powerful choice.
     designations: designations
-      .sort((a, b) => rank(a.role.key) - rank(b.role.key) || a.name.localeCompare(b.name))
+      .sort((a, b) => pickerPosition(a.role.key, realRank) - pickerPosition(b.role.key, realRank) || a.name.localeCompare(b.name))
       .map((d) => ({
         value: d.id,
         label: d.name,
         roleId: d.roleId,
         roleName: d.role.name,
         consequence: ROLE_CONSEQUENCE[d.role.key] ?? "Decides what they can see and do.",
-        aboveYou: privilegeRank(d.role.key) > myRank,
+        aboveYou: realRank(d.role.key) > myRank,
       })),
     accessLevels: roles
-      .sort((a, b) => rank(a.key) - rank(b.key))
+      .sort((a, b) => pickerPosition(a.key, realRank) - pickerPosition(b.key, realRank))
       .map((r) => ({
         value: r.id,
         label: r.name,
         consequence: ROLE_CONSEQUENCE[r.key] ?? "",
-        aboveYou: privilegeRank(r.key) > myRank,
+        aboveYou: realRank(r.key) > myRank,
       })),
     departments: departments.map((d) => ({ value: d.id, label: d.name })),
     branches: branches.map((b) => ({ value: b.id, label: b.name })),

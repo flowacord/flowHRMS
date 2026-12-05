@@ -137,6 +137,52 @@ export function passwordResetLinkEmail(input: PasswordResetLinkEmailInput): {
   return { subject, text, html };
 }
 
+export interface EmailConfirmationEmailInput {
+  name: string;
+  url: string;
+  expiresAt: Date;
+  timeZone: string;
+}
+
+/** Sent to the email a person typed in My account; the link makes it theirs. */
+export function emailConfirmationEmail(input: EmailConfirmationEmailInput): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const firstName = input.name.trim().split(/\s+/)[0] || "there";
+  const expiry = new Intl.DateTimeFormat("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: input.timeZone,
+  }).format(input.expiresAt);
+  const subject = "Confirm your email for FlowHRMS";
+  const text = [
+    `Hello ${firstName},`,
+    "",
+    "Someone asked to add this email to a FlowHRMS account. If that was you, confirm it here:",
+    input.url,
+    "",
+    `This link works until ${expiry}. After you confirm, you can sign in with this email or your mobile number.`,
+    "",
+    "If it wasn't you, ignore this email. Nothing changes until the link is opened.",
+  ].join("\n");
+  const html = `<div style="font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:16px;line-height:1.6;color:#1A1A1A;max-width:520px">
+<p>Hello ${escapeHtml(firstName)},</p>
+<p>Someone asked to add this email to a FlowHRMS account. If that was you, confirm it below.</p>
+<p style="margin:28px 0">
+  <a href="${escapeHtml(input.url)}" style="display:inline-block;background:#7166F3;color:#FFFFFF;text-decoration:none;padding:14px 24px;border-radius:12px;font-weight:600">Confirm my email</a>
+</p>
+<p style="font-size:14px;color:#5A5A5A">Or paste this into your browser:<br><span style="word-break:break-all">${escapeHtml(input.url)}</span></p>
+<p>This link works until <strong>${escapeHtml(expiry)}</strong>. After you confirm, you can sign in with this email or your mobile number.</p>
+<p style="font-size:14px;color:#5A5A5A">If it wasn't you, ignore this email. Nothing changes until the link is opened.</p>
+</div>`;
+  return { subject, text, html };
+}
+
 export interface PasswordChangedEmailInput {
   name: string;
   at: Date;

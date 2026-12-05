@@ -485,7 +485,12 @@ export const employeesService = {
     };
   },
 
-  /** `mobile`: the E.164 number from the mobile box (required by the server). */
+  /**
+   * `mobile`: the E.164 number from the mobile box (required by the server).
+   * Without an `email` the server invites them on WhatsApp: `whatsappUrl` is
+   * the address to open (only for someone who may see the number), and
+   * `inviteLink` the link itself, to pass on when there is no address.
+   */
   async inviteEmployee(payload: {
     name: string;
     email?: string;
@@ -506,9 +511,40 @@ export const employeesService = {
       }),
     });
     if (res.data?.ok) {
-      return { ok: true, success: true, message: res.data.message, data: { employee: res.data.employee ?? res.data } };
+      return {
+        ok: true,
+        success: true,
+        message: res.data.message,
+        whatsappUrl: typeof res.data.whatsappUrl === 'string' ? (res.data.whatsappUrl as string) : undefined,
+        inviteLink: typeof res.data.inviteLink === 'string' ? (res.data.inviteLink as string) : undefined,
+        data: { employee: res.data.employee ?? res.data },
+      };
     }
-    return { ok: false, success: false, error: res.error || 'Failed to invite employee', fieldErrors: res.fieldErrors };
+    return {
+      ok: false,
+      success: false,
+      error: res.error || 'Failed to invite employee',
+      fieldErrors: res.fieldErrors,
+      whatsappUrl: undefined,
+      inviteLink: undefined,
+    };
+  },
+
+  /**
+   * "Send invitation on WhatsApp" for someone still invited who has no email:
+   * a fresh link (the old one stops working) and the WhatsApp address to open.
+   * Only for people the server allows (the card shows the button from its
+   * canInviteOnWhatsApp).
+   */
+  async inviteOnWhatsApp(
+    membershipId: string,
+  ): Promise<{ ok: true; whatsappUrl: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; whatsappUrl?: string }>(
+      `/employees/${encodeURIComponent(membershipId)}/invite-whatsapp`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    if (res.data?.ok && res.data.whatsappUrl) return { ok: true, whatsappUrl: res.data.whatsappUrl };
+    return { ok: false, error: res.error || "Couldn't make the invitation. Try again." };
   },
 
   /**
@@ -976,6 +1012,19 @@ export const featureService = {
       return { ok: true, success: true, message: res.data.message, data: res.data.data };
     }
     return { ok: false, success: false, error: res.error || res.data?.error || 'Failed to update personal details', fieldErrors: res.fieldErrors };
+  },
+
+  /**
+   * "Add an email" for a mobile-only account: the server mails a link to it;
+   * the email becomes theirs only when they open it.
+   */
+  async addEmail(email: string): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; message?: string; error?: string }>('/account/email', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    if (res.data?.ok) return { ok: true, message: res.data.message || 'Check your inbox.' };
+    return { ok: false, error: res.error || res.data?.error || "Couldn't send the email. Try again." };
   },
 
   async changePassword(currentPassword: string, newPassword: string, confirmPassword?: string) {

@@ -53,3 +53,6 @@ yarn-error.log*
 next-env.d.ts
 
 # Design handoff bundles — vendor prototypes, reference only (see their README).
+
+# Never commit logins or other local-only notes (staging-logins.local.txt was committed by mistake, 51175a1)
+*.local.txt

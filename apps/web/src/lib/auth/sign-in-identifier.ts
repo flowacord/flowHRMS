@@ -16,6 +16,9 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
  */
 const HIDDEN_DOMAIN = "no-email.flowhrms.invalid";
 
+/** What every hidden address ends with (for a database "ends with" check). */
+export const HIDDEN_SIGN_IN_SUFFIX = `@${HIDDEN_DOMAIN}`;
+
 /** The Supabase sign-in address for a person with no email. */
 export function hiddenSignInAddress(userId: string): string {
   return `${userId}@${HIDDEN_DOMAIN}`;

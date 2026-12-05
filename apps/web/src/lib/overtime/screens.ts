@@ -118,6 +118,15 @@ export function closedDayStatus(input: {
   });
 }
 
+/**
+ * The note on an hours-counted day that started late but still reached
+ * Full (§6.10, §6.12): the late time was made up. Null otherwise.
+ */
+export function lateMadeUpNote(lateMinutes: number, status: "FULL" | "SHORT" | null): string | null {
+  if (status !== "FULL" || !(lateMinutes > 0)) return null;
+  return `Late by ${lateMinutes} min — made up by working longer.`;
+}
+
 export function dayStatusChip(status: "FULL" | "SHORT"): Status {
   return status === "FULL"
     ? { key: "day-full", label: "Full", tone: "success" }

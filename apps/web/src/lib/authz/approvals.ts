@@ -15,6 +15,7 @@
  */
 
 import { privilegeRank } from "@/lib/catalog";
+import type { RankFn } from "@/lib/roles/rank";
 // scope.ts imports this file too; only functions cross, called at run time.
 import { decisionScopeRefusal, type RecordScope } from "./scope";
 
@@ -106,11 +107,14 @@ export function mobileChangeDecisionRefusal(input: {
   raisedById: string;
   /** The decider's record scope (lib/authz/record-scope.ts). */
   scope: RecordScope;
+  /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
+  rank?: RankFn;
 }): string | null {
+  const rank = input.rank ?? privilegeRank;
   if (input.decider.userId === input.target.userId) return MOBILE_CHANGE_OWN;
   if (input.decider.userId === input.raisedById) return MOBILE_CHANGE_RAISER;
   if (!input.hasPermission) return MOBILE_CHANGE_NO_PERMISSION;
-  if (privilegeRank(input.decider.roleKey) < privilegeRank(input.target.roleKey)) {
+  if (rank(input.decider.roleKey) < rank(input.target.roleKey)) {
     return MOBILE_CHANGE_BELOW;
   }
   return decisionScopeRefusal(input.scope, input.decider.membershipId, input.target.membershipId);

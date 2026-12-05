@@ -472,8 +472,39 @@ export const PRIVILEGE_RANK: Record<string, number> = {
   OWNER: 5,
 };
 
+/** The fixed rank of a built-in role key, or undefined for any other key (own properties only). */
+export function builtInRank(roleKey: string): number | undefined {
+  return Object.hasOwn(PRIVILEGE_RANK, roleKey) ? PRIVILEGE_RANK[roleKey] : undefined;
+}
+
+/**
+ * The rank of a BUILT-IN role key. A company's own role is not in the table
+ * and gets 0 here: anything that compares ranks for real people must use
+ * lib/roles/rank.ts (roleRankFn / sessionRankFn), which ranks custom roles
+ * from their permissions.
+ */
 export function privilegeRank(roleKey: string): number {
-  return PRIVILEGE_RANK[roleKey] ?? 0;
+  return builtInRank(roleKey) ?? 0;
+}
+
+/** A custom role never ranks above Admin: Super Admin and Owner stay built-in only. */
+export const CUSTOM_ROLE_MAX_RANK = 3;
+
+/**
+ * The rank of a company's own role from what it can do: the highest built-in
+ * role (up to Admin) whose DEFAULT permission set (the template, not a
+ * company's edited copy) the role fully holds. Holding none of the
+ * templates' permissions, or only part of Team Leader's, ranks 0.
+ */
+export function rankFromPermissions(permissions: Iterable<string>): number {
+  const held = new Set(permissions);
+  let best = 0;
+  for (const tpl of ROLE_TEMPLATES) {
+    const rank = builtInRank(tpl.key);
+    if (rank === undefined || rank > CUSTOM_ROLE_MAX_RANK || rank <= best) continue;
+    if (tpl.permissions.every((p) => held.has(p))) best = rank;
+  }
+  return best;
 }
 
 /**

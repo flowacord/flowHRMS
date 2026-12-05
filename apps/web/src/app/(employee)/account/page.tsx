@@ -8,6 +8,8 @@ import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { Alert } from "@/components/ui/Alert";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { RequestNumberChangeForm } from "@/components/users/RequestNumberChangeForm";
+import { AddEmailForm } from "@/components/users/AddEmailForm";
+import { isHiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 import { ChangePasswordForm } from "./ChangePasswordForm";
 
 export const metadata: Metadata = { title: "Account" };
@@ -34,6 +36,10 @@ export default async function AccountPage() {
         select: { newPhone: true, reason: true, createdAt: true },
       });
   const canRequestChange = !preview && !session.support && session.source !== "support";
+  // A mobile-only account signs in with a hidden address: it is never shown,
+  // and the person may add a real email themselves (confirmed by a link).
+  const noRealEmail = !session.user.email || isHiddenSignInAddress(session.user.email);
+  const canAddEmail = !preview && !session.support && session.source !== "support" && noRealEmail;
   const canShowMobile = showMobileButton({
     session,
     targetUserId: session.user.id,
@@ -51,7 +57,7 @@ export default async function AccountPage() {
           <div className="flex items-center justify-between gap-3">
             <dt className="text-secondary text-text-secondary">Email</dt>
             <dd className="text-body text-text-primary">
-              {session.user.email ?? "—"}
+              {noRealEmail ? "Not added" : session.user.email}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-3">
@@ -74,10 +80,21 @@ export default async function AccountPage() {
           </div>
         </dl>
         <p className="mt-3 text-caption text-text-secondary">
-          Your email is set by your company&apos;s admin. To change it, ask
-          them — it is how your account is matched to you.
+          {noRealEmail
+            ? "You sign in with your mobile number."
+            : "Your email is set by your company's admin. To change it, ask them — it is how your account is matched to you."}
         </p>
       </Card>
+
+      {canAddEmail && (
+        <Card>
+          <CardHeader
+            title="Add an email"
+            meta="We send a link to it. It becomes your email, and a way to sign in, when you open it."
+          />
+          <AddEmailForm />
+        </Card>
+      )}
 
       {canRequestChange && (
         <Card>

@@ -47,6 +47,8 @@ const h = vi.hoisted(() => ({
   deliverInvite: vi.fn(async (..._a: unknown[]) => ({ sent: true, link: "https://hrms.example/invite/EMAILTOK" })),
   expired: [] as unknown[],
   phoneHolders: new Set<string>(),
+  permissions: new Set<string>(["employees.manage"]),
+  customRoles: [] as { key: string; permissions: { permission: { key: string } }[] }[],
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -62,7 +64,7 @@ vi.mock("@/lib/authz/guard", () => ({
       user: { id: "actor", displayName: "Asha Admin", isPlatformAdmin: false },
       tenant: { id: "t1", name: "Brightway", timezone: "Asia/Kolkata" },
       membership: { id: "m-actor", roleKey: h.roleKey },
-      permissions: new Set(["employees.manage"]),
+      permissions: h.permissions,
     },
   })),
 }));
@@ -92,6 +94,7 @@ vi.mock("@/lib/db", () => {
   };
   return {
     getDb: () => ({
+      role: { findMany: async () => h.customRoles },
       designation: { findFirst: async () => ({ id: "d1", name: "Driver", role: { id: "r1", key: "EMPLOYEE", name: "Employee" } }) },
       tenant: { findUnique: async () => ({ selfSignup: false, ownerEmailVerifiedAt: new Date() }) },
       department: { count: async () => 1 }, branch: { count: async () => 1 }, shift: { count: async () => 1 },
@@ -528,11 +531,14 @@ function resetMocks() {
   h.txError = null;
   h.expired = [];
   h.phoneHolders.clear();
+  h.permissions = new Set(["employees.manage"]);
+  h.customRoles = [];
   for (const m of [h.deliverInvite, h.audit, h.createAuthUser, h.deleteAuthUser, h.updateAuthUser, h.issueLinkInvite, h.userCreate, h.userUpdate, h.membershipCreate]) m.mockClear();
   h.createAuthUser.mockImplementation(async () => ({ data: { user: { id: "auth-1" } }, error: null }));
   h.membership = {
     id: "mem-1",
     status: "INVITED",
+    role: { key: "EMPLOYEE" },
     user: { id: "u1", email: null, phone: "+919876543210", displayName: "Ravi Kumar" },
     invites: [],
   };
@@ -713,7 +719,7 @@ describe("WhatsApp address at add time and on resends (gated and audited)", () =
   });
 
   it("resend by email: wa.me only when allowed, audited without number or link", async () => {
-    h.membership = { id: "mem-1", status: "INVITED", userId: "u1", user: { id: "u1", email: "a@b.com", phone: "+919876543210", displayName: "Ravi" }, invites: [] };
+    h.membership = { id: "mem-1", status: "INVITED", userId: "u1", role: { key: "EMPLOYEE" }, user: { id: "u1", email: "a@b.com", phone: "+919876543210", displayName: "Ravi" }, invites: [] };
     const allowed = await resendInviteAction({ membershipId: "mem-1" });
     expect(allowed.ok && allowed.whatsappUrl).toContain("https://wa.me/919876543210");
     expect(h.audit.mock.calls.filter((c) => (c[1] as { action: string }).action === "employee.invite_whatsapp_sent")).toHaveLength(1);
@@ -731,8 +737,8 @@ describe("WhatsApp address at add time and on resends (gated and audited)", () =
 
   it("bulk resend: one audit row per person whose wa.me address is returned, none for those who fail the gate", async () => {
     h.expired = [
-      { membershipId: "m1", userId: "u1", name: "Ravi", email: "a@b.com", phone: "+919876543210", resendCount: 0, lastResendAt: null },
-      { membershipId: "m2", userId: "u2", name: "Sita", email: "c@d.com", phone: "+919876543211", resendCount: 0, lastResendAt: null },
+      { membershipId: "m1", userId: "u1", roleKey: "EMPLOYEE", name: "Ravi", email: "a@b.com", phone: "+919876543210", resendCount: 0, lastResendAt: null },
+      { membershipId: "m2", userId: "u2", roleKey: "EMPLOYEE", name: "Sita", email: "c@d.com", phone: "+919876543211", resendCount: 0, lastResendAt: null },
     ];
     const r = await resendExpiredInvitesAction();
     expect(r.ok && r.results.every((x) => x.whatsappUrl?.startsWith("https://wa.me/91"))).toBe(true);
@@ -753,5 +759,62 @@ describe("WhatsApp address at add time and on resends (gated and audited)", () =
     h.membershipCreate.mockImplementationOnce(async () => { throw new Error("db down"); });
     await expect(inviteEmployeeAction({ ...NO_EMAIL_INPUT, email: "ravi@example.com" })).rejects.toThrow("db down");
     expect(h.deleteAuthUser).toHaveBeenCalledWith("auth-1");
+  });
+});
+
+describe("an invitation link is a way into the account: the password-reset rank rule applies", () => {
+  beforeEach(resetMocks);
+  const invitedAs = (key: string, email: string | null) => {
+    h.membership = {
+      id: "mem-1", status: "INVITED", userId: "u1", role: { key },
+      user: { id: "u1", email, phone: "+919876543210", displayName: "Ravi" }, invites: [],
+    };
+  };
+
+  it("HR is refused for an invited Admin: WhatsApp and Send again, nothing issued", async () => {
+    h.roleKey = "HR";
+    invitedAs("ADMIN", null);
+    const wa = await sendInviteOnWhatsAppAction("mem-1");
+    expect(wa.ok).toBe(false);
+    const again = await resendInviteAction({ membershipId: "mem-1" });
+    expect(again.ok).toBe(false);
+    expect(!again.ok && again.error).toBe("You can't invite someone with more access than you.");
+    invitedAs("ADMIN", "a@b.com");
+    expect((await resendInviteAction({ membershipId: "mem-1" })).ok).toBe(false);
+    expect(h.issueLinkInvite).not.toHaveBeenCalled();
+    expect(h.deliverInvite).not.toHaveBeenCalled();
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it("Admin is allowed for an invited Employee, and the Owner for an invited Admin", async () => {
+    invitedAs("EMPLOYEE", null);
+    expect((await sendInviteOnWhatsAppAction("mem-1")).ok).toBe(true);
+    h.roleKey = "OWNER";
+    invitedAs("ADMIN", null);
+    expect((await sendInviteOnWhatsAppAction("mem-1")).ok).toBe(true);
+    expect((await resendInviteAction({ membershipId: "mem-1" })).ok).toBe(true);
+  });
+
+  it("refuses a custom role holding permissions the actor lacks (non-Owner), allows the Owner", async () => {
+    h.roleKey = "ADMIN";
+    h.customRoles = [{ key: "ACCOUNTS", permissions: [{ permission: { key: "payroll.run" } }] }];
+    invitedAs("ACCOUNTS", null);
+    const r = await sendInviteOnWhatsAppAction("mem-1");
+    expect(!r.ok && r.error).toBe("You can't invite someone who has permissions you don't have.");
+    expect((await resendInviteAction({ membershipId: "mem-1" })).ok).toBe(false);
+    h.roleKey = "OWNER";
+    expect((await sendInviteOnWhatsAppAction("mem-1")).ok).toBe(true);
+  });
+
+  it("bulk resend skips people above the actor and issues nothing for them", async () => {
+    h.roleKey = "HR";
+    h.expired = [
+      { membershipId: "m1", userId: "u1", roleKey: "ADMIN", name: "Ravi", email: "a@b.com", phone: "+919876543210", resendCount: 0, lastResendAt: null },
+      { membershipId: "m2", userId: "u2", roleKey: "EMPLOYEE", name: "Sita", email: "c@d.com", phone: "+919876543211", resendCount: 0, lastResendAt: null },
+    ];
+    const r = await resendExpiredInvitesAction();
+    expect(r.ok && r.results.map((x) => x.sent)).toEqual([false, true]);
+    expect(r.ok && r.results[0]!.link).toBeUndefined();
+    expect(h.deliverInvite).toHaveBeenCalledTimes(1);
   });
 });

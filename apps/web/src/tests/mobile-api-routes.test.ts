@@ -14,14 +14,15 @@ import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
 
-const FULL = "+919829011223";
-const DIGITS = "9829011223";
+const FULL = "+917000000077";
+const DIGITS = "7000000077";
 const REQ_ID = "11111111-1111-4111-8111-111111111111";
 const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
 const TARGET_USER = "33333333-3333-4333-8333-333333333333";
 
 const h = vi.hoisted(() => {
   const db = {
+    role: { findMany: vi.fn(async () => []) },
     tenantMembership: { findMany: vi.fn() },
     attendanceRecord: { findMany: vi.fn() },
   };
@@ -142,7 +143,7 @@ describe("GET /api/v1/mobile-changes", () => {
         requestId: REQ_ID,
         tenantId: "t1",
         displayName: "Asha Rao",
-        oldPhone: "+91 XXXXXXXX23",
+        oldPhone: "+91 XXXXXXXX77",
         newPhone: "+91 XXXXXXXX10",
         reason: "Lost my phone, new one is +91 XXXXXXXX10",
         requestedByName: "Asha Rao",
@@ -157,7 +158,7 @@ describe("GET /api/v1/mobile-changes", () => {
     expect(body.data[0]).toMatchObject({
       requestId: REQ_ID,
       displayName: "Asha Rao",
-      oldPhone: "+91 XXXXXXXX23",
+      oldPhone: "+91 XXXXXXXX77",
       newPhone: "+91 XXXXXXXX10",
       createdAt: "2026-12-05T05:00:00.000Z",
     });
@@ -170,7 +171,7 @@ describe("GET /api/v1/mobile-changes", () => {
         requestId: REQ_ID,
         tenantId: "t1",
         displayName: "Asha Rao",
-        oldPhone: "+91 XXXXXXXX23",
+        oldPhone: "+91 XXXXXXXX77",
         newPhone: "+91 XXXXXXXX10",
         reason: `Call me on ${FULL}`,
         requestedByName: "Asha Rao",
@@ -179,7 +180,7 @@ describe("GET /api/v1/mobile-changes", () => {
     ]);
     const body = await (await listChanges(new NextRequest("http://localhost/api/v1/mobile-changes"))).json();
     expect(JSON.stringify(body)).not.toContain(DIGITS);
-    expect(body.data[0].reason).toBe("Call me on +91 XXXXXXXX23");
+    expect(body.data[0].reason).toBe("Call me on +91 XXXXXXXX77");
   });
 });
 
@@ -435,7 +436,7 @@ describe("GET /api/v1/employees — flags and search", () => {
     h.db.tenantMembership.findMany.mockResolvedValueOnce([member("m2", "u2", FULL), member("m3", "u3", null)]);
     h.resetRefusal.mockResolvedValue(null);
     const body = await (await employeesGET(new NextRequest("http://localhost/api/v1/employees"))).json();
-    expect(body.data[0]).toMatchObject({ id: "m2", userId: "u2", phone: "+91 XXXXXXXX23", canShowMobile: true });
+    expect(body.data[0]).toMatchObject({ id: "m2", userId: "u2", phone: "+91 XXXXXXXX77", canShowMobile: true });
     // No number, nothing to show.
     expect(body.data[1]).toMatchObject({ userId: "u3", phone: "Not set", canShowMobile: false });
     expect(JSON.stringify(body)).not.toContain(DIGITS);
@@ -472,7 +473,10 @@ describe("GET /api/v1/employees — flags and search", () => {
     expect(body.data[0].canResetPassword).toBe(true);
     expect(body.data[1].canResetPassword).toBe(false);
     // The cross-company roles were handed to the gate rather than queried per person.
-    expect(h.resetRefusal).toHaveBeenCalledWith(h.session, expect.objectContaining({ id: "m3" }), "all", ["OWNER"]);
+    expect(h.resetRefusal).toHaveBeenCalledWith(h.session, expect.objectContaining({ id: "m3" }), "all", {
+      rank: expect.any(Function),
+      allRoleRanks: [5],
+    });
     expect(h.db.tenantMembership.findMany).toHaveBeenCalledTimes(2);
   });
 

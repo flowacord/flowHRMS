@@ -17,7 +17,7 @@ import { approversInScope, loadRecordScope } from "@/lib/authz/record-scope";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { enabledModuleKeys } from "@/lib/authz/flags";
 import { seesWholeCompany } from "@/lib/authz/scope";
-import { privilegeRank } from "@/lib/catalog";
+import { roleRankFn, sessionRankFn } from "@/lib/roles/rank";
 import { notify } from "@/lib/notifications";
 import { maskPhonesInText } from "@/lib/audit/mask-phones";
 import { withMobileChangeAllowance } from "@/lib/users/mobile-lock";
@@ -184,6 +184,7 @@ export async function mobileChangeAudience(
   target: { userId: string; membershipId: string; roleKey: string; displayName: string },
   raisedById: string,
 ): Promise<Recipient[]> {
+  const rank = await roleRankFn(getDb(), tenantId);
   const holders = await getDb().tenantMembership.findMany({
     where: {
       tenantId,
@@ -194,7 +195,7 @@ export async function mobileChangeAudience(
   });
   const eligible = holders
     .filter((h) => h.userId !== target.userId && h.userId !== raisedById)
-    .filter((h) => privilegeRank(h.role.key) >= privilegeRank(target.roleKey))
+    .filter((h) => rank(h.role.key) >= rank(target.roleKey))
     .map((h) => ({ membershipId: h.id, userId: h.userId, roleKey: h.role.key }));
   const inScope = await approversInScope(tenantId, target.membershipId, eligible);
 
@@ -280,6 +281,7 @@ export async function raiseMobileChange(
     newPhone: input.newPhone,
     currentPhone: target.phone,
     newPhoneTaken: taken,
+    rank: await sessionRankFn(session),
   });
   if (refusal || !newPhone) return { ok: false, error: refusal ?? MOBILE_CHANGE_NOT_ALLOWED };
 
@@ -574,6 +576,7 @@ async function companyRefusal(
     target: { userId: request.userId, membershipId: target.id, roleKey: target.role.key },
     raisedById: request.requestedById,
     scope: await loadRecordScope(session),
+    rank: await sessionRankFn(session),
   });
 }
 

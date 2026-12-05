@@ -111,6 +111,13 @@ describe("proxy", () => {
     ).toBeNull();
   });
 
+  it("lets the confirm-email link through, and only that exact path and its children", async () => {
+    signedOut();
+    expect(destinationOf(await proxy(request("/confirm-email?t=sometoken")))).toBeNull();
+    expect(destinationOf(await proxy(request("/confirm-email/sometoken")))).toBeNull();
+    expect(destinationOf(await proxy(request("/confirm-emailx")))).not.toBeNull();
+  });
+
   it("leaves the app's own session to the API route, not the phone's old cookie", async () => {
     // Refreshing a cookie whose session the app has since replaced only
     // logs "Refresh Token Not Found" on every call.

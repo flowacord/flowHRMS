@@ -41,6 +41,8 @@ export interface LiveRole {
   description: string;
   scope: string;
   rank: number;
+  /** A company's own level: the built-in level it ranks like (else null). */
+  ranksLike?: string | null;
   isSystem: boolean;
   memberCount: number;
   designationCount: number;
@@ -242,6 +244,11 @@ export default function AccessLevelsScreen() {
                       {role.description ? (
                         <Text style={[styles.roleDesc, { color: t.colors.textSecondary }]} numberOfLines={2}>
                           {role.description}
+                        </Text>
+                      ) : null}
+                      {role.ranksLike ? (
+                        <Text style={[styles.roleDesc, { color: t.colors.textSecondary }]}>
+                          Ranks like: {role.ranksLike} — based on its permissions.
                         </Text>
                       ) : null}
                     </View>

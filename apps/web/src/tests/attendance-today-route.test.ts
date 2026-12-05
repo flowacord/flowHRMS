@@ -218,6 +218,25 @@ describe("GET /api/v1/attendance/today — recent days", () => {
     ]);
   });
 
+  it("adds the made-up late note to a late day that reached Full, hours mode only", async () => {
+    h.policy = { ...WORK_POLICY_DEFAULTS, dayCountedBy: "HOURS" };
+    h.db.attendanceRecord.findMany
+      .mockReset()
+      .mockResolvedValueOnce([
+        { ...closed("late-full", "2026-12-04T12:30:00.000Z"), lateMinutes: 30 },
+        { ...closed("late-short", "2026-12-04T10:30:00.000Z"), lateMinutes: 30 },
+        closed("on-time", "2026-12-04T12:30:00.000Z"),
+      ])
+      .mockResolvedValueOnce([]);
+    const res = await GET(new NextRequest("http://localhost/api/v1/attendance/today"));
+    const history = (await res.json()).data.history as Array<{ id: string; lateNote: string | null }>;
+    expect(history.map((d) => [d.id, d.lateNote])).toEqual([
+      ["late-full", "Late by 30 min — made up by working longer."],
+      ["late-short", null],
+      ["on-time", null],
+    ]);
+  });
+
   it("gives no day status when days follow the shift", async () => {
     h.db.attendanceRecord.findMany
       .mockReset()

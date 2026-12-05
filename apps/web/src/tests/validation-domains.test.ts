@@ -81,9 +81,12 @@ describe("employees", () => {
     expect(errorsOf(inviteEmployeeSchema, { ...invite, designationId: "" }).designationId).toBe("Choose a designation.");
     expect(ok(inviteEmployeeSchema, { ...invite, email: "ravi@" })).toBe(false);
   });
-  it("app add: needs a name, an email and a mobile", () => {
+  it("app add: needs a name and a mobile; the email is optional but must be valid", () => {
     expect(ok(addEmployeeSchema, { name: "Ravi Kumar", email: "Ravi@Shop.in" })).toBe(false);
     expect(ok(addEmployeeSchema, { name: "Ravi Kumar", email: "Ravi@Shop.in", mobile: "" })).toBe(false);
+    expect(addEmployeeSchema.parse({ name: "Ravi Kumar", mobile: "9876543210" }).email).toBeUndefined();
+    expect(addEmployeeSchema.parse({ name: "Ravi Kumar", email: "", mobile: "9876543210" }).email).toBeUndefined();
+    expect(ok(addEmployeeSchema, { name: "Ravi Kumar", email: "ravi@", mobile: "9876543210" })).toBe(false);
     expect(addEmployeeSchema.parse({ name: "Ravi Kumar", email: "ravi@shop.in", mobile: "9876543210" }).mobile).toBe("+919876543210");
     expect(ok(addEmployeeSchema, { name: "Ravi Kumar" })).toBe(false);
     expect(ok(addEmployeeSchema, { name: "R", email: "ravi@shop.in" })).toBe(false);

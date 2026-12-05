@@ -35,6 +35,7 @@ import { Alert } from "@/components/ui/Alert";
 import { RequestNumberChangeForm } from "@/components/users/RequestNumberChangeForm";
 import { MOBILE_CHANGE_NOT_ALLOWED, mobileChangeRefusal } from "@/lib/users/mobile-change/policy";
 import { getPolicy } from "@/lib/policies";
+import { sessionRankFn } from "@/lib/roles/rank";
 import { resolvePayMode, type PaySetupPolicy } from "@/lib/payroll/simple";
 
 /** "7 Aug 2026" in the tenant's timezone (copy-deck.md §1). */
@@ -104,6 +105,7 @@ export default async function EmployeeProfilePage({
     where: { userId: member.userId, status: "PENDING" },
     select: { newPhone: true },
   });
+  const rank = await sessionRankFn(session);
   const standIn = member.user.phone === "+916000000000" ? "+916000000001" : "+916000000000";
   const canRequestChange =
     !session.support &&
@@ -120,10 +122,11 @@ export default async function EmployeeProfilePage({
       newPhone: standIn,
       currentPhone: member.user.phone,
       newPhoneTaken: false,
+      rank,
     }) !== MOBILE_CHANGE_NOT_ALLOWED;
 
   // "Reset password": the same single gate the action uses.
-  const canResetPassword = (await resetPasswordRefusal(session, member, scope)) === null;
+  const canResetPassword = (await resetPasswordRefusal(session, member, scope, { rank })) === null;
 
   const latestInvite = member.invites[0];
   // Never invited, and the company's invitations wait for its owner to
@@ -139,7 +142,8 @@ export default async function EmployeeProfilePage({
   // the last owner — the save and the Deactivate button refuse the same.
   const statusLock = canManage
     ? statusChangeRefusal({
-        actor: { userId: session.user.id, roleKey: session.membership.roleKey },
+        rank,
+        actor: { userId: session.user.id, roleKey: session.membership.roleKey, permissions: session.permissions },
         person: {
           userId: member.userId,
           roleKey: member.role.key,

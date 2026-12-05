@@ -1,4 +1,5 @@
 import { privilegeRank } from "@/lib/catalog";
+import { MANAGE_REFUSAL, lacksRolePermissions, type RankFn } from "@/lib/roles/rank";
 
 /**
  * Who may change whom — pure, so the edit form, the Deactivate button and
@@ -16,6 +17,8 @@ import { privilegeRank } from "@/lib/catalog";
 export interface Actor {
   userId: string;
   roleKey: string;
+  /** The actor's permissions: lets the "can't manage what you don't hold" rule apply to custom roles. */
+  permissions?: ReadonlySet<string>;
 }
 
 export interface Person {
@@ -38,14 +41,20 @@ export function statusChangeRefusal(input: {
   person: Person;
   nextStatus: string;
   otherActiveOwners: number;
+  /** Real ranks, custom roles included (lib/roles/rank.ts); built-ins only when left out. */
+  rank?: RankFn;
 }): string | null {
   const { actor, person, nextStatus } = input;
+  const rank = input.rank ?? privilegeRank;
   if (nextStatus === person.status) return null;
   if (person.userId === actor.userId) {
     return "You can't change your own status. Ask another owner or admin to do it.";
   }
-  if (privilegeRank(person.roleKey) > privilegeRank(actor.roleKey)) {
+  if (rank(person.roleKey) > rank(actor.roleKey)) {
     return `${person.name} has more access than you, so only someone above them can change their status.`;
+  }
+  if (actor.permissions && lacksRolePermissions(rank, { roleKey: actor.roleKey, permissions: actor.permissions }, person.roleKey)) {
+    return `${person.name}: ${MANAGE_REFUSAL}`;
   }
   if (
     person.roleKey === "OWNER" &&

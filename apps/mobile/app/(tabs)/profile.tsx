@@ -45,6 +45,7 @@ import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-valid
 import { FieldError } from '@/components/ui/FieldError';
 import { MaskedMobile } from '@/components/ui/MaskedMobile';
 import { RequestNumberChangeSheet } from '@/components/ui/RequestNumberChangeSheet';
+import { AddEmailSheet } from '@/components/ui/AddEmailSheet';
 
 /**
  * Own details as the server checks them; this form asks only for a name.
@@ -63,6 +64,8 @@ interface LiveAccountData {
   /** Show on your own number (absent from older servers). */
   canShowMobile?: boolean;
   canRequestMobileChange?: boolean;
+  /** A mobile-only account (no real email yet) may add one, confirmed by a link. */
+  canAddEmail?: boolean;
   /** An open request: only the masked new number. */
   pendingMobileChange?: { newPhone: string } | null;
   department?: string;
@@ -90,6 +93,9 @@ export default function ProfileScreen() {
   const [editName, setEditName] = useState('');
   const [saving, setSaving] = useState(false);
   const [changeOpen, setChangeOpen] = useState(false);
+  const [addEmailOpen, setAddEmailOpen] = useState(false);
+  // Set once a link has been sent from this screen: shown until the email is confirmed.
+  const [emailSentTo, setEmailSentTo] = useState<string | null>(null);
   const editErrors = useFieldErrors();
 
   /**
@@ -351,7 +357,32 @@ export default function ProfileScreen() {
             },
           ]}
         >
-          {/* Work Email */}
+          {/* Work Email; a mobile-only account adds one here, confirmed by a link */}
+          {accountData?.canAddEmail ? (
+            <View style={styles.detailRow}>
+              <View style={styles.detailIconBox}>
+                <Mail size={16} color={t.colors.brandPrimary} />
+              </View>
+              <View style={styles.detailTextCol}>
+                <Text style={[styles.detailLabel, { color: t.colors.textTertiary }]}>
+                  Email
+                </Text>
+                <Text style={[styles.detailValue, { color: t.colors.textPrimary }]} numberOfLines={2}>
+                  {emailSentTo ? `Check your inbox: we sent a link to ${emailSentTo}.` : 'Not added'}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setAddEmailOpen(true)}
+                  style={styles.requestChangeBtn}
+                  accessibilityRole="button"
+                >
+                  <PencilLine size={12} color={t.colors.brandPrimary} />
+                  <Text style={[styles.requestChangeText, { color: t.colors.brandPrimary }]}>
+                    {emailSentTo ? 'Send the link again' : 'Add an email'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
           <TouchableOpacity
             style={styles.detailRow}
             onPress={() => copyToClipboard(displayEmail, 'email', 'Work Email')}
@@ -374,6 +405,7 @@ export default function ProfileScreen() {
               <Copy size={14} color={t.colors.textTertiary} />
             )}
           </TouchableOpacity>
+          )}
 
           <View style={[styles.cardDivider, { backgroundColor: t.colors.borderSubtle }]} />
 
@@ -648,6 +680,15 @@ export default function ProfileScreen() {
           </View>
         </View>
       </Modal>
+
+      <AddEmailSheet
+        open={addEmailOpen}
+        onClose={() => setAddEmailOpen(false)}
+        onSent={(email) => {
+          setEmailSentTo(email);
+          toast.success('Check your inbox', 'Open the link we sent to confirm your email.');
+        }}
+      />
 
       {accountData?.id ? (
         <RequestNumberChangeSheet

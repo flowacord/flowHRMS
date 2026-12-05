@@ -82,7 +82,7 @@ vi.mock("@/lib/consent/record", () => ({
   ]),
 }));
 
-type Where = { tenantId?: string; recordId?: string; at?: { gte?: Date } };
+type Where = { tenantId?: string; recordId?: string; at?: { gte?: Date; lt?: Date } };
 vi.mock("@/lib/db", () => {
   const punches = () => h.record?.punches ?? [];
   const db = {
@@ -111,7 +111,8 @@ vi.mock("@/lib/db", () => {
           let rows = h.points.filter(
             (p) =>
               (!where.recordId || p.recordId === where.recordId) &&
-              (!where.at?.gte || p.at.getTime() >= where.at.gte.getTime()),
+              (!where.at?.gte || p.at.getTime() >= where.at.gte.getTime()) &&
+              (!where.at?.lt || p.at.getTime() < where.at.lt.getTime()),
           );
           rows = rows.sort((a, b) => a.at.getTime() - b.at.getTime());
           if (orderBy?.at === "desc") rows.reverse();
@@ -462,22 +463,84 @@ describe("ingestRoute keeps nothing after the person has left (spec §4)", () =>
     ]);
   });
 
-  it("keeps the points before an overtime start as before", async () => {
+  const overtimeRunning = () => {
     h.record = {
       ...h.record!,
-      overtimeRequest: { id: "ot1", fromAt: ist(19), punchInAt: ist(19, 30) },
+      overtimeRequest: { id: "ot1", fromAt: ist(19), punchInAt: ist(20) },
       punches: [
         ...h.record!.punches,
-        { recordId: "r1", sequence: 2, kind: "OVERTIME", checkInAt: ist(19, 30), checkOutAt: null },
+        { recordId: "r1", sequence: 2, kind: "OVERTIME", checkInAt: ist(20), checkOutAt: null },
       ],
       checkOutAt: null,
     };
+  };
+
+  it("cuts the trip away before an overtime start: nothing after the first two outside points", async () => {
+    overtimeRunning();
+    h.points = [stored(inside(ist(19, 10)))];
+    // Left at 19:20, came back, started overtime at 20:00; the phone uploads
+    // everything after the start.
     const result = await ingestRoute(
       session(),
-      { points: [outside(ist(19, 10)), outside(ist(19, 11)), inside(ist(19, 20))], signals: [] },
-      ist(19, 41),
+      {
+        points: [
+          outside(ist(19, 20)),
+          outside(ist(19, 25)),
+          outside(ist(19, 40)),
+          inside(ist(19, 55)),
+          inside(ist(20, 5)),
+        ],
+        signals: [],
+      },
+      ist(20, 6),
+    );
+    expect(times()).toEqual([ist(19, 10), ist(19, 20), ist(19, 25), ist(20, 5)].map((d) => d.toISOString()));
+    expect(result.accepted).toBe(3);
+  });
+
+  it("keeps nothing from before an overtime start once the stored points already hold the pair", async () => {
+    overtimeRunning();
+    h.points = [stored(outside(ist(19, 20))), stored(outside(ist(19, 25)))];
+    await ingestRoute(session(), { points: [inside(ist(19, 50)), inside(ist(20, 5))], signals: [] }, ist(20, 6));
+    expect(times()).toEqual([ist(19, 20), ist(19, 25), ist(20, 5)].map((d) => d.toISOString()));
+  });
+
+  it("a trip away DURING overtime is not part of the cut", async () => {
+    overtimeRunning();
+    const result = await ingestRoute(
+      session(),
+      { points: [outside(ist(20, 10)), outside(ist(20, 15)), inside(ist(20, 30))], signals: [] },
+      ist(20, 31),
     );
     expect(result.accepted).toBe(3);
+  });
+
+  it("keeps the points before an overtime start while the person stayed in", async () => {
+    overtimeRunning();
+    const result = await ingestRoute(
+      session(),
+      { points: [outside(ist(19, 10)), inside(ist(19, 20)), outside(ist(19, 30)), inside(ist(19, 40))], signals: [] },
+      ist(20, 41),
+    );
+    expect(result.accepted).toBe(4);
+  });
+
+  it("cuts steps of the pre-overtime window after the pair", async () => {
+    overtimeRunning();
+    await ingestRoute(
+      session(),
+      {
+        points: [outside(ist(19, 20)), outside(ist(19, 25)), inside(ist(20, 5))],
+        steps: [
+          { at: ist(19, 22), steps: 5, headingDeg: null },
+          { at: ist(19, 50), steps: 9, headingDeg: null },
+          { at: ist(20, 5), steps: 3, headingDeg: null },
+        ],
+        signals: [],
+      },
+      ist(20, 6),
+    );
+    expect(h.steps.map((s) => s.at)).toEqual([ist(19, 22), ist(20, 5)]);
   });
 });
 

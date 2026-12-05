@@ -7,13 +7,13 @@ import { getDb } from "@/lib/db";
 import { recordAuditEvent } from "@/lib/audit";
 import { checkAccess } from "@/lib/authz/guard";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
-import { privilegeRank } from "@/lib/catalog";
+import { GIVE_REFUSAL, inviteRoleRefusal, lacksRolePermissions, sessionRankFn } from "@/lib/roles/rank";
 import { inviteEmployeeSchema, type InviteEmployeeInput } from "@flowhrms/validation";
 import { mediaExists } from "@/lib/media/urls";
 import { mediaPathOk } from "@/lib/media/bucket";
-import { deliverInvite, issueLinkInvite, type InviteDelivery, type InviteFrom } from "./deliver";
+import { deliverInvite, issueLinkInvite, type InviteDelivery } from "./deliver";
 import { BULK_RESEND_LIMIT, expiredInvites } from "./expired";
-import { whatsappInviteUrl } from "./whatsapp";
+import { fromSession, gatedWhatsappUrl, sendInviteOnWhatsApp } from "./whatsapp-service";
 import { hiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 import { showMobileButton } from "@/lib/users/mobile-reveal";
 import { visibleIds } from "@/lib/authz/scope";
@@ -91,7 +91,11 @@ export async function inviteEmployeeAction(
   const role = designation.role;
   // Nobody may add a person with more access than they have themselves —
   // otherwise "Add employee" is a way to mint an Owner.
-  if (privilegeRank(role.key) > privilegeRank(session.membership.roleKey)) {
+  const rank = await sessionRankFn(session);
+  if (lacksRolePermissions(rank, { roleKey: session.membership.roleKey, permissions: session.permissions }, role.key)) {
+    return { ok: false, error: GIVE_REFUSAL };
+  }
+  if (rank(role.key) > rank(session.membership.roleKey)) {
     return {
       ok: false,
       error: `You can't add someone with more access than your own. ${designation.name} has ${role.name} access.`,
@@ -330,62 +334,8 @@ export async function inviteEmployeeAction(
 
 // ------------------------------------------------------- issue / resend
 
-/**
- * The wa.me address for a link just issued, only for a viewer who may see
- * this person's number (the Show button's rule). It carries the full number,
- * so each one returned is audited, naming the membership and never the
- * number or the link. Anyone else gets undefined and still has the link.
- */
-async function gatedWhatsappUrl(
-  session: IssueInput["session"],
-  scope: "all" | ReadonlySet<string>,
-  p: {
-    membershipId: string;
-    userId: string;
-    phone: string | null;
-    name: string;
-    link: string;
-    inviteId?: string;
-    inReportingLine?: boolean;
-  },
-): Promise<string | undefined> {
-  const may = showMobileButton({
-    session,
-    targetUserId: p.userId,
-    hasPhone: Boolean(p.phone),
-    screen: "employee",
-    sameCompany: true,
-    inReportingLine: p.inReportingLine ?? (scope === "all" || scope.has(p.membershipId)),
-  });
-  if (!may) return undefined;
-  const url = whatsappInviteUrl({
-    phone: p.phone,
-    employeeName: p.name,
-    companyName: session.tenant.name,
-    link: p.link,
-  });
-  if (!url) return undefined;
-  await recordAuditEvent(session, {
-    action: "employee.invite_whatsapp_sent",
-    entityType: "membership",
-    entityId: p.membershipId,
-    metadata: { membershipId: p.membershipId, ...(p.inviteId ? { inviteId: p.inviteId } : {}) },
-  });
-  return url;
-}
-
 /** The sign-in account step failed; its message is safe to show. */
 class SignInSetupError extends Error {}
-
-function fromSession(session: IssueInput["session"]): InviteFrom {
-  return {
-    tenantId: session.tenant.id,
-    companyName: session.tenant.name,
-    timeZone: session.tenant.timezone,
-    invitedByUserId: session.user.id,
-    invitedByName: session.user.displayName,
-  };
-}
 
 interface IssueInput {
   session: Awaited<ReturnType<typeof checkAccess>>["session"];
@@ -443,10 +393,18 @@ export async function resendInviteAction(input: {
     where: { id: input.membershipId, tenantId: session.tenant.id },
     include: {
       user: true,
+      role: { select: { key: true } },
       invites: { orderBy: { createdAt: "desc" }, take: 1 },
     },
   });
   if (!membership) return { ok: false, error: "That employee is no longer available." };
+  // A fresh link is a way into their account: the password-reset rule applies.
+  const roleRefusal = inviteRoleRefusal(
+    await sessionRankFn(session),
+    { roleKey: session.membership.roleKey, permissions: session.permissions },
+    membership.role.key,
+  );
+  if (roleRefusal) return { ok: false, error: roleRefusal };
   const latest = membership.invites[0];
   if (latest) {
     const gate = canResendInvite(
@@ -558,67 +516,13 @@ export async function sendInviteOnWhatsAppAction(
   if (!decision.allowed) {
     return { ok: false, error: decision.message ?? "You don't have access to this." };
   }
-
-  const db = getDb();
-  const membership = await db.tenantMembership.findFirst({
-    where: { id: membershipId, tenantId: session.tenant.id },
-    include: { user: true, invites: { orderBy: { createdAt: "desc" }, take: 1 } },
-  });
-  if (!membership) return { ok: false, error: "That employee is no longer available." };
-
-  const scope = await loadRecordScope(session);
-  const mayReadNumber = showMobileButton({
-    session,
-    targetUserId: membership.userId,
-    hasPhone: Boolean(membership.user.phone),
-    screen: "employee",
-    sameCompany: true,
-    inReportingLine: scope === "all" || scope.has(membership.id),
-  });
-  if (!mayReadNumber) return { ok: false, error: "You can't send this invitation on WhatsApp." };
-
-  if (membership.user.email) {
-    return { ok: false, error: "They have an email address, so their invitation goes by email. Use Send again." };
+  // The rules and the work are shared with the phone app's route (whatsapp-service.ts).
+  const result = await sendInviteOnWhatsApp(session, membershipId);
+  if (result.ok) {
+    revalidatePath("/admin/employees");
+    revalidatePath(`/admin/employees/${membershipId}`);
   }
-  if (membership.status !== "INVITED") {
-    return { ok: false, error: `${membership.user.displayName} has already joined.` };
-  }
-
-  const latest = membership.invites[0];
-  if (latest) {
-    const gate = canResendInvite(
-      { status: latest.status, resendCount: latest.resendCount, lastResendAt: latest.lastResendAt },
-      new Date(),
-    );
-    if (!gate.allowed) return { ok: false, error: gate.reason };
-  }
-
-  const message = {
-    phone: membership.user.phone,
-    employeeName: membership.user.displayName,
-    companyName: session.tenant.name,
-  };
-  // Check the number is one WhatsApp can use before a link is made for it.
-  if (!whatsappInviteUrl({ ...message, link: "https://invalid.example/" })) {
-    return { ok: false, error: "There's no valid mobile number on file for them." };
-  }
-
-  const issued = await issueLinkInvite(fromSession(session), {
-    membershipId: membership.id,
-    isResend: Boolean(latest),
-  });
-  const url = whatsappInviteUrl({ ...message, link: issued.link })!;
-
-  await recordAuditEvent(session, {
-    action: "employee.invite_whatsapp_sent",
-    entityType: "membership",
-    entityId: membership.id,
-    metadata: { membershipId: membership.id, inviteId: issued.inviteId },
-  });
-
-  revalidatePath("/admin/employees");
-  revalidatePath(`/admin/employees/${membership.id}`);
-  return { ok: true, url };
+  return result.ok ? { ok: true, url: result.url } : { ok: false, error: result.error };
 }
 
 // ------------------------------------------------- resend every expired
@@ -674,9 +578,19 @@ export async function resendExpiredInvitesAction(): Promise<BulkResendResult> {
   const batch = everyone.slice(0, BULK_RESEND_LIMIT);
 
   const results: BulkResendRow[] = [];
+  const rank = await sessionRankFn(session);
   for (const person of batch) {
     const row: BulkResendRow = { membershipId: person.membershipId, name: person.name, email: person.email, sent: false };
     results.push(row);
+    const roleRefusal = inviteRoleRefusal(
+      rank,
+      { roleKey: session.membership.roleKey, permissions: session.permissions },
+      person.roleKey,
+    );
+    if (roleRefusal) {
+      row.reason = roleRefusal;
+      continue;
+    }
     if (!person.email) {
       // Their invitation goes by WhatsApp, made when the admin presses it.
       // The list is already limited to people this viewer can see.
@@ -828,7 +742,8 @@ export async function deactivateEmployeeAction(
   // Not yourself, nobody above you, never the last owner — the same rules
   // as the Status field on their record (src/lib/employees/guard.ts).
   const refusal = statusChangeRefusal({
-    actor: { userId: session.user.id, roleKey: session.membership.roleKey },
+    rank: await sessionRankFn(session),
+    actor: { userId: session.user.id, roleKey: session.membership.roleKey, permissions: session.permissions },
     person: {
       userId: membership.userId,
       roleKey: membership.role.key,

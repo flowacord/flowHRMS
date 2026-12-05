@@ -7,6 +7,7 @@ import { GRANTABLE_PERMISSIONS, isPermissionBuilt, ROLE_TEMPLATES } from "@/lib/
 import { Alert } from "@/components/ui/Alert";
 import { Card } from "@/components/ui/Card";
 import { roleEditRefusal } from "@/lib/roles/policy";
+import { rankLabel, rankOfRole, sessionRankFn } from "@/lib/roles/rank";
 import { RoleEditor } from "./RoleEditor";
 
 export const metadata: Metadata = { title: "Access levels" };
@@ -54,6 +55,7 @@ export default async function RolesPage() {
   // hold are shown but can't be moved (src/lib/roles/policy.ts).
   const myRoleId = roles.find((r) => r.key === session.membership.roleKey)?.id ?? "";
   const mine = [...session.permissions] as string[];
+  const rank = await sessionRankFn(session);
 
   return (
     <div className="flex flex-col gap-5">
@@ -92,7 +94,10 @@ export default async function RolesPage() {
                 actorRoleKey: session.membership.roleKey,
                 actorRoleId: myRoleId,
                 role: { id: role.id, key: role.key, name: role.name },
+                rank,
               })}
+              // A company's own level: which built-in one it ranks like.
+              ranksLike={role.isSystem ? null : rankLabel(rankOfRole(role))}
               mine={mine}
               permissions={GRANTABLE_PERMISSIONS.map((p) => ({
                 key: p.key,

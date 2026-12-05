@@ -3,6 +3,7 @@ import {
   OVERTIME_CSV_HEADERS,
   closedDayStatus,
   dayStatusChip,
+  lateMadeUpNote,
   monthLabel,
   monthOptions,
   outsideAreaChip,
@@ -180,6 +181,18 @@ describe("closedDayStatus", () => {
         fallbackShift: shift,
       }),
     ).toBeNull();
+  });
+});
+
+describe("lateMadeUpNote", () => {
+  it("says a late day was made up once it reached Full", () => {
+    expect(lateMadeUpNote(45, "FULL")).toBe("Late by 45 min — made up by working longer.");
+  });
+
+  it("says nothing for a Short day, an on-time day, or a day counted by the shift", () => {
+    expect(lateMadeUpNote(45, "SHORT")).toBeNull();
+    expect(lateMadeUpNote(0, "FULL")).toBeNull();
+    expect(lateMadeUpNote(45, null)).toBeNull();
   });
 });
 
