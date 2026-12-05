@@ -1,16 +1,26 @@
 import React from 'react';
 import { StyleSheet, View, Text, TouchableOpacity, Linking, Image } from 'react-native';
-import { Phone, Mail, MapPin, MoreVertical, ChevronRight } from 'lucide-react-native';
+import { Phone, Mail, MapPin, MoreVertical, KeyRound, PencilLine } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { hoursMinutes } from '@/lib/time';
+import { MaskedMobile } from '@/components/ui/MaskedMobile';
 
 export interface EmployeeData {
   id: string;
   name: string;
   code?: string;
   role: string;
+  /** Always the masked form from the server ("+91 XXXXXXXX45" or "Not set"); never a full number. */
   phone?: string;
+  /** Whose number it is (users.id), for Show and number changes. Absent from older servers. */
+  userId?: string;
+  /** The server's answer to "may this person see the full number" (the Show button). */
+  canShowMobile?: boolean;
+  /** The server's answer to "may this person send a password reset link". */
+  canResetPassword?: boolean;
+  /** The server's answer to "may this person ask for a change to this number". */
+  canRequestMobileChange?: boolean;
   email?: string;
   location?: string;
   photoUrl?: string;
@@ -38,6 +48,11 @@ interface EmployeeCardProps {
   onQuickAction?: () => void;
   quickActionLabel?: string;
   onMorePress?: () => void;
+  /** "Request number change" — shown only when the server allows it and this is given. */
+  onRequestNumberChange?: () => void;
+  /** "Reset password" — shown only when the server allows it and this is given. */
+  onResetPassword?: () => void;
+  resettingPassword?: boolean;
 }
 
 /**
@@ -50,6 +65,9 @@ export function EmployeeCard({
   onQuickAction,
   quickActionLabel,
   onMorePress,
+  onRequestNumberChange,
+  onResetPassword,
+  resettingPassword,
 }: EmployeeCardProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
@@ -62,12 +80,6 @@ export function EmployeeCard({
       .join('')
       .substring(0, 2)
       .toUpperCase();
-
-  const handlePhone = () => {
-    if (employee.phone) {
-      Linking.openURL(`tel:${employee.phone}`);
-    }
-  };
 
   const handleEmail = () => {
     if (employee.email) {
@@ -320,7 +332,8 @@ export function EmployeeCard({
       {/* Bottom Contact & Action Row */}
       <View style={styles.bottomRow}>
         {employee.phone ? (
-          <TouchableOpacity
+          // Masked; Call and WhatsApp only once someone allowed has pressed Show.
+          <View
             style={[
               styles.contactBtn,
               {
@@ -328,16 +341,17 @@ export function EmployeeCard({
                 borderColor: t.colors.borderSubtle,
               },
             ]}
-            onPress={handlePhone}
-            activeOpacity={0.7}
           >
-            <Phone size={13} color={t.colors.brandPrimary} />
-            <Text
-              style={[styles.contactText, { color: t.colors.textPrimary }]}
-            >
-              {employee.phone}
-            </Text>
-          </TouchableOpacity>
+            <Phone size={13} color={t.colors.brandPrimary} style={styles.contactIcon} />
+            <MaskedMobile
+              masked={employee.phone}
+              userId={employee.userId}
+              screen="employee"
+              canShow={Boolean(employee.canShowMobile)}
+              contactActions
+              compact
+            />
+          </View>
         ) : employee.email ? (
           <TouchableOpacity
             style={[
@@ -389,6 +403,31 @@ export function EmployeeCard({
           </TouchableOpacity>
         )}
       </View>
+
+      {/* Number and sign-in actions the server allows for this person */}
+      {(employee.canRequestMobileChange && onRequestNumberChange) || (employee.canResetPassword && onResetPassword) ? (
+        <View style={styles.adminRow}>
+          {employee.canRequestMobileChange && onRequestNumberChange ? (
+            <TouchableOpacity style={styles.adminBtn} onPress={onRequestNumberChange} accessibilityRole="button">
+              <PencilLine size={12} color={t.colors.brandPrimary} />
+              <Text style={[styles.adminText, { color: t.colors.brandPrimary }]}>Request number change</Text>
+            </TouchableOpacity>
+          ) : null}
+          {employee.canResetPassword && onResetPassword ? (
+            <TouchableOpacity
+              style={[styles.adminBtn, resettingPassword && { opacity: 0.5 }]}
+              onPress={onResetPassword}
+              disabled={resettingPassword}
+              accessibilityRole="button"
+            >
+              <KeyRound size={12} color={t.colors.brandPrimary} />
+              <Text style={[styles.adminText, { color: t.colors.brandPrimary }]}>
+                {resettingPassword ? 'Making link…' : 'Reset password'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -566,6 +605,26 @@ const styles = StyleSheet.create({
   contactText: {
     fontSize: 12,
     fontWeight: '600',
+  },
+  contactIcon: {
+    alignSelf: 'flex-start',
+    marginTop: 2,
+  },
+  adminRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+    marginTop: 10,
+  },
+  adminBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 2,
+  },
+  adminText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   quickActionBtn: {
     paddingHorizontal: 12,

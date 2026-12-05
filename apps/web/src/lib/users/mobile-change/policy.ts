@@ -65,6 +65,28 @@ export function cleanReason(raw: string | null | undefined): string | null {
 }
 
 /**
+ * Whether this person may ask for a change to the target's number at all
+ * (§6.1), before the number itself is looked at: themselves, or someone above
+ * them — company-wide roles anywhere, Managers and Team Leaders in their
+ * reporting line — whose role is at least as senior. The phone app's
+ * employees list uses it for its "Request number change" flag; the request
+ * itself is checked in full by mobileChangeRefusal.
+ */
+export function mayRaiseMobileChange(input: {
+  actorUserId: string;
+  targetUserId: string;
+  actorRoleKey: string;
+  targetRoleKey: string;
+  actorInReportingLine: boolean;
+}): boolean {
+  if (input.actorUserId === input.targetUserId) return true;
+  const above =
+    seesWholeCompany(input.actorRoleKey) ||
+    (TEAM_ROLES.has(input.actorRoleKey) && input.actorInReportingLine);
+  return above && privilegeRank(input.actorRoleKey) >= privilegeRank(input.targetRoleKey);
+}
+
+/**
  * Why this request may not be raised, or null when it may. Checked in this
  * order: who is asking, the number itself, then the person's other requests
  * and whether someone else already has the number.
@@ -81,12 +103,7 @@ export function mobileChangeRefusal(input: {
   currentPhone: string | null;
   newPhoneTaken: boolean;
 }): string | null {
-  const self = input.actorUserId === input.targetUserId;
-  const above =
-    seesWholeCompany(input.actorRoleKey) ||
-    (TEAM_ROLES.has(input.actorRoleKey) && input.actorInReportingLine);
-  const senior = privilegeRank(input.actorRoleKey) >= privilegeRank(input.targetRoleKey);
-  if (!self && !(above && senior)) return MOBILE_CHANGE_NOT_ALLOWED;
+  if (!mayRaiseMobileChange(input)) return MOBILE_CHANGE_NOT_ALLOWED;
 
   const phone = toIndianMobileE164(input.newPhone);
   if (!phone) return MOBILE_CHANGE_INVALID;

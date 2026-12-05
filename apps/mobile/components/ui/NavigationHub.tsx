@@ -35,6 +35,7 @@ import {
   Footprints,
   Route,
   Timer,
+  Smartphone,
 } from 'lucide-react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { buildInfoLines } from '@/lib/build-info';
@@ -43,7 +44,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import { useAuth } from '@/lib/auth-context';
 import { useRouteTracking } from '@/lib/route-context';
 import { useFieldHome } from '@/lib/use-field-home';
-import { overtimeService } from '@/lib/api-service';
+import { mobileService, overtimeService } from '@/lib/api-service';
 import { currentMonth } from '@/lib/overtime';
 
 interface NavigationHubProps {
@@ -92,11 +93,17 @@ export function NavigationHub({
   // Overtime is for everyone with the Attendance module: shown once the
   // server answers (it refuses when the module is off), like field visits.
   const [overtimeOn, setOvertimeOn] = useState(false);
+  // Number changes: for people who may approve them (employees.mobile_change.approve).
+  // The server refuses everyone else, so the item shows once it answers, like overtime.
+  const [mobileChanges, setMobileChanges] = useState<number | null>(null);
   useFocusEffect(
     useCallback(() => {
       let live = true;
       void overtimeService.list('mine', currentMonth()).then((res) => {
         if (live) setOvertimeOn(res.ok);
+      });
+      void mobileService.listChanges().then((res) => {
+        if (live) setMobileChanges(res.ok ? res.items.length : null);
       });
       return () => {
         live = false;
@@ -383,7 +390,7 @@ export function NavigationHub({
       items: [
         {
           title: 'Account Settings',
-          subtitle: 'Password, phone number, and preferences',
+          subtitle: 'Password and preferences',
           icon: Lock,
           route: '/account',
         },
@@ -441,7 +448,20 @@ export function NavigationHub({
         },
       ]
     : [];
+  const approvalItems: MenuItem[] =
+    mobileChanges !== null
+      ? [
+          {
+            title: 'Number changes',
+            subtitle: 'Approve or reject new mobile numbers',
+            icon: Smartphone,
+            route: '/mobile-changes',
+            ...(mobileChanges > 0 ? { badge: String(mobileChanges), badgeColor: '#D97706' } : {}),
+          },
+        ]
+      : [];
   const sections = [
+    ...(approvalItems.length ? [{ title: 'Approvals', items: approvalItems }] : []),
     ...(overtimeItems.length ? [{ title: 'Attendance', items: overtimeItems }] : []),
     ...(routeItems.length ? [{ title: 'Field team', items: routeItems }] : []),
     ...(isAdmin ? adminSections : employeeSections),

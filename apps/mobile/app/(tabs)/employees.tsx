@@ -12,6 +12,8 @@ import {
   Modal,
   KeyboardAvoidingView,
   Platform,
+  Alert as RNAlert,
+  Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -23,7 +25,6 @@ import {
   Users,
   X,
   Mail,
-  Phone,
   Briefcase,
   Building,
 } from 'lucide-react-native';
@@ -36,6 +37,8 @@ import { useAuth } from '@/lib/auth-context';
 import { addEmployeeSchema } from '@flowhrms/validation';
 import { shownFieldErrors, useFieldErrors, validateForm } from '@/lib/form-validation';
 import { FieldError } from '@/components/ui/FieldError';
+import { MobileInput } from '@/components/ui/MobileInput';
+import { RequestNumberChangeSheet } from '@/components/ui/RequestNumberChangeSheet';
 
 /** The add-employee fields with an input on this screen. */
 const SHOWN_FIELDS = ['name', 'email', 'mobile', 'designation'] as const;
@@ -51,14 +54,22 @@ export default function EmployeesScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  // What the server was last asked for: search runs there, never on the
+  // phone (which only ever has masked numbers).
+  const [serverQuery, setServerQuery] = useState('');
   const [includeLeft, setIncludeLeft] = useState(false);
+  const [changingFor, setChangingFor] = useState<EmployeeData | null>(null);
+  const [resettingId, setResettingId] = useState<string | null>(null);
 
   // Add Employee Modal Form State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formName, setFormName] = useState('');
   const [formEmail, setFormEmail] = useState('');
-  const [formPhone, setFormPhone] = useState('');
+  /** The E.164 number from the mobile box, or null while it isn't a valid one. */
+  const [formPhone, setFormPhone] = useState<string | null>(null);
+  // Remounts the mobile box (empty) after a successful add.
+  const [formKey, setFormKey] = useState(0);
   const [formDesignation, setFormDesignation] = useState('');
   const [formDepartment, setFormDepartment] = useState('');
   const [formRole, setFormRole] = useState<'Employee' | 'Admin'>('Employee');
@@ -69,7 +80,7 @@ export default function EmployeesScreen() {
     else setIsLoading(true);
 
     try {
-      const res = await employeesService.getEmployees(includeLeft);
+      const res = await employeesService.getEmployees(includeLeft, serverQuery);
       if (res.success && Array.isArray(res.data?.employees)) {
         setEmployees(res.data.employees);
       }
@@ -79,11 +90,46 @@ export default function EmployeesScreen() {
       setIsLoading(false);
       setRefreshing(false);
     }
-  }, [includeLeft, toast]);
+  }, [includeLeft, serverQuery, toast]);
 
   useEffect(() => {
     loadEmployees();
   }, [loadEmployees]);
+
+  // Ask the server once typing pauses; one letter does not filter (as on the website).
+  useEffect(() => {
+    const q = searchQuery.trim();
+    const next = q.length >= 2 ? q : '';
+    const timer = setTimeout(() => setServerQuery(next), 350);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  /** "Reset password": the server makes a one-time link and gives the WhatsApp address to open. */
+  const handleResetPassword = (emp: EmployeeData) => {
+    RNAlert.alert(
+      'Reset password',
+      `Send ${emp.name} a one-time link to choose a new password? It works for 24 hours and opens in WhatsApp.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Make link',
+          onPress: async () => {
+            setResettingId(emp.id);
+            const res = await employeesService.resetPassword(emp.id);
+            setResettingId(null);
+            if (!res.ok) {
+              toast.error("Couldn't reset password", res.error);
+              return;
+            }
+            toast.success('Reset link ready', res.emailed ? 'It was emailed to them too.' : 'Send it on WhatsApp.');
+            Linking.openURL(res.whatsappUrl).catch(() => {
+              toast.error("Couldn't open WhatsApp", 'Check that WhatsApp is installed on this phone.');
+            });
+          },
+        },
+      ],
+    );
+  };
 
   const handleRefresh = () => {
     loadEmployees(true);
@@ -95,7 +141,8 @@ export default function EmployeesScreen() {
     const checked = validateForm(addEmployeeSchema, {
       name: formName,
       email: formEmail,
-      mobile: formPhone,
+      // Null (not a valid number yet) fails the shared rule with its own message.
+      mobile: formPhone ?? '',
       department: formDepartment,
       designation: formDesignation,
       role: formRole,
@@ -127,7 +174,8 @@ export default function EmployeesScreen() {
         setIsAddModalOpen(false);
         setFormName('');
         setFormEmail('');
-        setFormPhone('');
+        setFormPhone(null);
+        setFormKey((k) => k + 1);
         setFormDesignation('');
         // Reload list directly from PostgreSQL
         await loadEmployees(true);
@@ -143,17 +191,8 @@ export default function EmployeesScreen() {
     }
   };
 
-  const filteredEmployees = employees.filter((emp) => {
-    const query = searchQuery.toLowerCase().trim();
-    if (!query) return true;
-    return (
-      (emp.name && emp.name.toLowerCase().includes(query)) ||
-      (emp.phone && emp.phone.includes(query)) ||
-      (emp.email && emp.email.toLowerCase().includes(query)) ||
-      (emp.code && emp.code.toLowerCase().includes(query)) ||
-      (emp.role && emp.role.toLowerCase().includes(query))
-    );
-  });
+  // The server has already searched (?q=); nothing is matched on the phone.
+  const filteredEmployees = employees;
 
   return (
     <View style={[styles.container, { backgroundColor: t.colors.surfaceCanvasWarm }]}>
@@ -250,7 +289,7 @@ export default function EmployeesScreen() {
             )}
           </View>
           <Text style={[styles.searchHelp, { color: t.colors.textTertiary }]}>
-            Searches the loaded employee list.
+            Type at least 2 characters.
           </Text>
 
           {/* Filter Checkbox */}
@@ -275,7 +314,7 @@ export default function EmployeesScreen() {
               </Text>
             </View>
             <Text style={[styles.counterText, { color: t.colors.textTertiary }]}>
-              {filteredEmployees.length} of {employees.length}
+              {employees.length} {employees.length === 1 ? 'person' : 'people'}
             </Text>
           </View>
         </View>
@@ -301,10 +340,10 @@ export default function EmployeesScreen() {
           >
             <Users size={32} color={t.colors.textTertiary} />
             <Text style={[styles.emptyTitle, { color: t.colors.textPrimary }]}>
-              {searchQuery ? 'No matching employees' : 'No staff members registered'}
+              {serverQuery ? 'No matching employees' : 'No staff members registered'}
             </Text>
             <Text style={[styles.emptySubtitle, { color: t.colors.textSecondary }]}>
-              {searchQuery
+              {serverQuery
                 ? 'Try searching with a different name, code, or phone number.'
                 : 'Tap "Add employee" above to invite your first team member.'}
             </Text>
@@ -313,7 +352,13 @@ export default function EmployeesScreen() {
           /* Employee Cards List */
           <View style={styles.listSection}>
             {filteredEmployees.map((emp) => (
-              <EmployeeCard key={emp.id} employee={emp} />
+              <EmployeeCard
+                key={emp.id}
+                employee={emp}
+                onRequestNumberChange={emp.userId ? () => setChangingFor(emp) : undefined}
+                onResetPassword={() => handleResetPassword(emp)}
+                resettingPassword={resettingId === emp.id}
+              />
             ))}
           </View>
         )}
@@ -449,30 +494,18 @@ export default function EmployeesScreen() {
                 <FieldError message={formErrors.errors.email} />
               </View>
 
-              {/* Phone */}
-              <View style={styles.formGroup}>
-                <Text style={[styles.formLabel, { color: t.colors.textPrimary }]}>
-                  Phone Number
-                </Text>
-                <TextInput
-                  style={[
-                    styles.formInput,
-                    {
-                      backgroundColor: t.colors.surfaceSunken,
-                      borderColor: formErrors.errors.mobile ? t.colors.status.error.fg : t.colors.borderDefault,
-                      color: t.colors.textPrimary,
-                    },
-                  ]}
-                  placeholder="+91 98000 00000"
-                  placeholderTextColor={t.colors.textTertiary}
-                  value={formPhone}
-                  onChangeText={(v) => {
+              {/* Mobile: required, unique, how they sign in */}
+              <View style={styles.formGroup} key={`mobile-${formKey}`}>
+                <MobileInput
+                  label="Mobile number"
+                  required
+                  defaultValue={formPhone ?? undefined}
+                  onChange={(v) => {
                     setFormPhone(v);
                     formErrors.clearError('mobile');
                   }}
-                  keyboardType="phone-pad"
+                  error={formErrors.errors.mobile}
                 />
-                <FieldError message={formErrors.errors.mobile} />
               </View>
 
               {/* Designation */}
@@ -569,6 +602,19 @@ export default function EmployeesScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {changingFor?.userId ? (
+        <RequestNumberChangeSheet
+          open={Boolean(changingFor)}
+          onClose={() => setChangingFor(null)}
+          targetUserId={changingFor.userId}
+          personName={changingFor.name}
+          onSent={(message) => {
+            setChangingFor(null);
+            toast.success('Number change requested', message);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

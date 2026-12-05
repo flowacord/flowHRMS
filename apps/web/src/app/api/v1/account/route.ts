@@ -14,6 +14,7 @@ import { uploadLog } from "@/lib/cloudinary/log";
 import { recordAuditEvent } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
 import { fieldErrors, maskMobile, ownProfileSchema } from "@flowhrms/validation";
+import { showMobileButton } from "@/lib/users/mobile-reveal";
 import {
   PasswordAttemptLimiter,
   describeRetryWait,
@@ -93,6 +94,15 @@ export async function GET(req: NextRequest) {
         })
       : "Not changed recently";
 
+    // The number itself stays masked; Show asks the reveal route (screen
+    // "account"). An open number-change request replaces the request form.
+    const session = auth.session;
+    const support = Boolean(session.support || session.source === "support");
+    const openChange = await db.mobileChangeRequest.findFirst({
+      where: { userId: dbUser.id, status: "PENDING" },
+      select: { newPhone: true },
+    });
+
     // Only a short-lived link, and only for a file in this company's folder.
     const storedPhoto = activeMembership?.photoPath;
     const photoUrl =
@@ -131,6 +141,14 @@ export async function GET(req: NextRequest) {
         code: activeMembership?.employeeCode || (isOwner ? "ADM-001" : "EMP-001"),
         role: activeMembership?.role?.name || (isOwner ? "Owner" : "Employee"),
         phone: maskMobile(dbUser.phone),
+        canShowMobile: showMobileButton({
+          session,
+          targetUserId: dbUser.id,
+          hasPhone: Boolean(dbUser.phone),
+          screen: "account",
+        }),
+        canRequestMobileChange: !support,
+        pendingMobileChange: openChange ? { newPhone: maskMobile(openChange.newPhone) } : null,
         department: activeMembership?.department?.name || "General",
         designation: activeMembership?.designation || activeMembership?.designationRef?.name || (isOwner ? "Managing Director" : "Team Member"),
         assignedBranch: resolvedBranchName,

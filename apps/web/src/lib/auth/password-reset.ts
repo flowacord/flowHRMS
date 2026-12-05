@@ -168,6 +168,12 @@ export async function resetPasswordRefusal(
     user: { phone: string | null; authUserId: string | null; status: string; isPlatformAdmin: boolean };
   },
   scope: "all" | ReadonlySet<string>,
+  /**
+   * The person's role keys in every company (non-SUPPORT memberships), when
+   * the caller has already loaded them for a whole list (the phone app's
+   * employees list): the rule is the same, only the query is skipped.
+   */
+  allRoleKeys?: readonly string[],
 ): Promise<string | null> {
   if (session.support || session.source === "support") return RESET_REFUSED;
   if (!session.permissions.has("employees.manage")) return RESET_REFUSED;
@@ -183,12 +189,16 @@ export async function resetPasswordRefusal(
   if (refusal) return refusal;
 
   // Anyone who holds more access than the actor in any company at all.
-  const all = await getDb().tenantMembership.findMany({
-    where: { userId: member.userId, status: { not: "SUPPORT" } },
-    select: { role: { select: { key: true } } },
-  });
+  const roleKeys =
+    allRoleKeys ??
+    (
+      await getDb().tenantMembership.findMany({
+        where: { userId: member.userId, status: { not: "SUPPORT" } },
+        select: { role: { select: { key: true } } },
+      })
+    ).map((m: { role: { key: string } }) => m.role.key);
   const actorRank = privilegeRank(session.membership.roleKey);
-  if (all.some((m: { role: { key: string } }) => privilegeRank(m.role.key) > actorRank)) return RESET_REFUSED;
+  if (roleKeys.some((key) => privilegeRank(key) > actorRank)) return RESET_REFUSED;
 
   const mayHaveNumber = showMobileButton({
     session,
@@ -220,6 +230,16 @@ export type AdminResetResult =
 export async function createAdminResetLinkAction(membershipId: string): Promise<AdminResetResult> {
   const { session, decision } = await checkAccess({ module: "EMPLOYEES", permission: "employees.manage" });
   if (!decision.allowed) return { ok: false, error: decision.message ?? "You don't have access to this." };
+  return createAdminResetLink(session, membershipId);
+}
+
+/**
+ * The same, for a session the caller has already checked for the Employees
+ * module and employees.manage: the web through createAdminResetLinkAction
+ * above, the phone app through POST /api/v1/employees/[membershipId]/reset-password
+ * (resolveApiAuth applies the same module and permission gate).
+ */
+export async function createAdminResetLink(session: AppSession, membershipId: string): Promise<AdminResetResult> {
   const db = getDb();
   const member = await db.tenantMembership.findFirst({
     where: { id: String(membershipId), tenantId: session.tenant.id, status: { not: "SUPPORT" } },

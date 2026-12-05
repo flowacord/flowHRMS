@@ -98,7 +98,8 @@ function AuthNavigationGate({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (!user && firstSegment !== 'login') {
+    // Signed out: only sign-in and forgot password.
+    if (!user && firstSegment !== 'login' && firstSegment !== 'forgot-password') {
       router.replace('/login');
     }
   }, [user, isLoading, segments, router]);
@@ -146,6 +147,8 @@ function RootLayoutNav() {
               <Stack.Screen name="splash" options={{ headerShown: false }} />
               <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
               <Stack.Screen name="login" options={{ headerShown: false }} />
+              <Stack.Screen name="forgot-password" options={{ headerShown: false }} />
+              <Stack.Screen name="mobile-changes" options={{ headerShown: false }} />
               <Stack.Screen name="payroll" options={{ headerShown: false }} />
               <Stack.Screen name="daily-report" options={{ headerShown: false }} />
               <Stack.Screen name="reports" options={{ headerShown: false }} />

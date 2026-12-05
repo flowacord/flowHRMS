@@ -112,6 +112,8 @@ export function appPathFor(href: unknown): string {
   if (under('/admin/field-visits')) return '/team-routes';
   if (under('/field-visits') || under('/my-day')) return '/field-visits';
   if (under('/account')) return '/account';
+  // A number change waiting for a decision (lib/users/mobile-change/policy.ts mobileChangeHref).
+  if (under('/mobile-changes')) return '/mobile-changes';
   return '/(tabs)';
 }
 

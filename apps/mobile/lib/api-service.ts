@@ -16,10 +16,11 @@ export interface ApiResponse<T = unknown> {
 
 // 1. Authentication Service
 export const authService = {
-  async signIn(email: string, password: string) {
+  /** `identifier`: an email or an Indian mobile number, as typed. */
+  async signIn(identifier: string, password: string) {
     const res = await apiClient<any>('/auth/sign-in', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ identifier, password }),
     });
     if (res.data?.ok) {
       return { ok: true, data: res.data, message: 'Signed in successfully.' };
@@ -54,6 +55,42 @@ export const authService = {
       code: res.code ?? res.data?.code,
       fieldErrors: res.fieldErrors,
     };
+  },
+};
+
+/**
+ * Forgot password (POST /api/v1/auth/forgot-password, no session). What comes
+ * next depends only on what was typed, never on whether an account exists:
+ * 'email' (ask Supabase for the reset email from the phone), 'code' (an SMS
+ * code may be on its way) or 'ask-admin' (SMS reset is off).
+ */
+export type ForgotPasswordNext = 'email' | 'code' | 'ask-admin';
+
+export const passwordResetService = {
+  async forgotPassword(
+    identifier: string,
+  ): Promise<{ ok: true; next: ForgotPasswordNext } | { ok: false; error: string; fieldErrors?: Record<string, string> }> {
+    const res = await apiClient<{ ok: boolean; next?: ForgotPasswordNext }>('/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ identifier }),
+    });
+    const next = res.data?.next;
+    if (res.data?.ok && (next === 'email' || next === 'code' || next === 'ask-admin')) return { ok: true, next };
+    return { ok: false, error: res.error || 'Something went wrong. Try again.', fieldErrors: res.fieldErrors };
+  },
+
+  /** The 6-digit SMS code and a new password (POST /api/v1/auth/reset-with-code). */
+  async resetWithCode(body: {
+    identifier: string;
+    code: string;
+    password: string;
+  }): Promise<{ ok: true } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean }>('/auth/reset-with-code', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    if (res.data?.ok) return { ok: true };
+    return { ok: false, error: res.error || 'Wrong or expired code.' };
   },
 };
 
@@ -431,10 +468,15 @@ export const tasksService = {
 
 // 6. Employees Service
 export const employeesService = {
-  async getEmployees(includeLeft?: boolean) {
+  /** `query` is searched on the server (name, number, email, code): the phone only has masked numbers. */
+  async getEmployees(includeLeft?: boolean, query?: string) {
+    const q = query?.trim();
     const res = await apiClient<any>('/employees', {
       method: 'GET',
-      params: includeLeft ? { includeLeft: 'true' } : undefined,
+      params: {
+        includeLeft: includeLeft ? 'true' : undefined,
+        q: q && q.length >= 2 ? q : undefined,
+      },
     });
     return {
       ok: res.data?.ok ?? true,
@@ -443,11 +485,11 @@ export const employeesService = {
     };
   },
 
+  /** `mobile`: the E.164 number from the mobile box (required by the server). */
   async inviteEmployee(payload: {
     name: string;
     email?: string;
-    mobile?: string;
-    phone?: string;
+    mobile: string;
     department?: string;
     designation?: string;
     role?: string;
@@ -457,7 +499,7 @@ export const employeesService = {
       body: JSON.stringify({
         name: payload.name,
         email: payload.email,
-        mobile: payload.mobile || payload.phone,
+        mobile: payload.mobile,
         department: payload.department,
         designation: payload.designation,
         role: payload.role,
@@ -467,6 +509,87 @@ export const employeesService = {
       return { ok: true, success: true, message: res.data.message, data: { employee: res.data.employee ?? res.data } };
     }
     return { ok: false, success: false, error: res.error || 'Failed to invite employee', fieldErrors: res.fieldErrors };
+  },
+
+  /**
+   * "Reset password" for someone else: a one-time link for them, opened in
+   * WhatsApp (and emailed when they have a real email). Only for people the
+   * server allows (the card shows the button from its canResetPassword).
+   */
+  async resetPassword(
+    membershipId: string,
+  ): Promise<{ ok: true; whatsappUrl: string; emailed: boolean } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; whatsappUrl?: string; emailed?: boolean }>(
+      `/employees/${encodeURIComponent(membershipId)}/reset-password`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    if (res.data?.ok && res.data.whatsappUrl) {
+      return { ok: true, whatsappUrl: res.data.whatsappUrl, emailed: Boolean(res.data.emailed) };
+    }
+    return { ok: false, error: res.error || "Couldn't make the reset link. Try again." };
+  },
+};
+
+// 6b. Mobile numbers: Show, and number-change requests (spec 2026-12-05-mobile-number)
+
+export type RevealScreen = 'employee' | 'account';
+
+/** One request on the "Number changes" screen; numbers already masked by the server. */
+export interface MobileChangeItem {
+  requestId: string;
+  displayName: string;
+  oldPhone: string;
+  newPhone: string;
+  reason: string;
+  requestedByName: string;
+  createdAt: string;
+}
+
+export const mobileService = {
+  /**
+   * Show: the one call that returns a full number. The server decides who
+   * may see it and records each press; nothing here keeps or logs it.
+   */
+  async reveal(userId: string, screen: RevealScreen): Promise<{ ok: true; phone: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; phone?: string }>(
+      `/users/${encodeURIComponent(userId)}/mobile/reveal`,
+      { method: 'POST', body: JSON.stringify({ screen }) },
+    );
+    if (res.data?.ok && typeof res.data.phone === 'string') return { ok: true, phone: res.data.phone };
+    return { ok: false, error: res.error || "Couldn't show the number." };
+  },
+
+  /** Requests this person may decide now; refused (403) for anyone without the approval permission. */
+  async listChanges(): Promise<{ ok: true; items: MobileChangeItem[] } | { ok: false; error: string; status?: number }> {
+    const res = await apiClient<{ ok: boolean; data?: MobileChangeItem[] }>('/mobile-changes', { method: 'GET' });
+    if (res.data?.ok && Array.isArray(res.data.data)) return { ok: true, items: res.data.data };
+    return { ok: false, error: res.error || "Couldn't load the number changes. Try again.", status: res.status };
+  },
+
+  /** "Request number change", for yourself or someone you are above. */
+  async raiseChange(body: {
+    targetUserId: string;
+    newPhone: string;
+    reason: string;
+  }): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; message?: string }>('/mobile-changes', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    if (res.data?.ok) return { ok: true, message: res.data.message || 'Number change requested.' };
+    return { ok: false, error: res.error || "Couldn't send the request. Try again." };
+  },
+
+  async decideChange(
+    requestId: string,
+    body: { decision: 'APPROVED' | 'REJECTED'; note?: string },
+  ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+    const res = await apiClient<{ ok: boolean; message?: string }>(
+      `/mobile-changes/${encodeURIComponent(requestId)}/decide`,
+      { method: 'POST', body: JSON.stringify(body) },
+    );
+    if (res.data?.ok) return { ok: true, message: res.data.message || 'Saved.' };
+    return { ok: false, error: res.error || "Couldn't save the decision. Try again." };
   },
 };
 
@@ -843,7 +966,8 @@ export const featureService = {
     return res.data?.data ?? null;
   },
 
-  async updateAccount(payload: { name?: string; phone?: string }) {
+  /** Your name. The mobile number is locked: it changes only through "Request number change". */
+  async updateAccount(payload: { name?: string }) {
     const res = await apiClient<any>('/account', {
       method: 'PUT',
       body: JSON.stringify(payload),

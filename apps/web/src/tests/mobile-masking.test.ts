@@ -17,6 +17,7 @@ const h = vi.hoisted(() => {
     attendanceRecord: { findMany: vi.fn(), findFirst: vi.fn() },
     user: { findUnique: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
     auditEvent: { findFirst: vi.fn() },
+    mobileChangeRequest: { findFirst: vi.fn() },
     branch: { count: vi.fn(), findFirst: vi.fn() },
     shift: { findFirst: vi.fn() },
     overtimeRequest: { groupBy: vi.fn() },
@@ -40,7 +41,10 @@ vi.mock("@/lib/auth/api-auth", () => ({
   apiAuthError: vi.fn(() => new Response(JSON.stringify({ ok: false }), { status: 401 })),
 }));
 vi.mock("@/lib/authz/record-scope", () => ({ loadRecordScope: vi.fn(async () => "all") }));
-vi.mock("@/lib/authz/scope", () => ({ visibleIds: vi.fn(() => null) }));
+vi.mock("@/lib/authz/scope", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz/scope")>()),
+  visibleIds: vi.fn(() => null),
+}));
 vi.mock("@/lib/authz/entitlements", () => ({ loadEntitlements: vi.fn(async () => ({})) }));
 vi.mock("@/lib/authz/flags", () => ({ evaluateAccess: vi.fn(() => ({ allowed: true })) }));
 vi.mock("@/lib/attendance/auto-checkout", () => ({ settleAutoCheckOuts: vi.fn(async () => undefined) }));
@@ -85,6 +89,7 @@ beforeEach(() => {
   h.db.shift.findFirst.mockResolvedValue(null);
   h.db.overtimeRequest.groupBy.mockResolvedValue([]);
   h.db.auditEvent.findFirst.mockResolvedValue(null);
+  h.db.mobileChangeRequest.findFirst.mockResolvedValue(null);
 });
 
 describe("employees GET", () => {
@@ -132,6 +137,24 @@ describe("account", () => {
     const body = await res.json();
     expect(body.data.phone).toBe("+91 XXXXXXXX23");
     expect(JSON.stringify(body)).not.toContain("9829011223");
+  });
+
+  it("GET offers Show on your own number and a masked open request", async () => {
+    h.db.mobileChangeRequest.findFirst.mockResolvedValue({ newPhone: "+919876543210" });
+    const res = await accountGET(new NextRequest("http://localhost/api/v1/account"));
+    const body = await res.json();
+    expect(body.data.canShowMobile).toBe(true);
+    expect(body.data.canRequestMobileChange).toBe(true);
+    expect(body.data.pendingMobileChange).toEqual({ newPhone: "+91 XXXXXXXX10" });
+    expect(JSON.stringify(body)).not.toContain("9876543210");
+    expect(JSON.stringify(body)).not.toContain("9829011223");
+  });
+
+  it("GET has no Show and no open request when there is no number or request", async () => {
+    h.db.user.findUnique.mockResolvedValue({ id: "u1", email: null, displayName: "Me", phone: null });
+    const body = await (await accountGET(new NextRequest("http://localhost/api/v1/account"))).json();
+    expect(body.data.canShowMobile).toBe(false);
+    expect(body.data.pendingMobileChange).toBeNull();
   });
 
   it("GET says Not set for no phone", async () => {
