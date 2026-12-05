@@ -13,6 +13,9 @@ const h = vi.hoisted(() => ({
   punchUpdates: [] as Array<{ id: string; at: Date }>,
   recordUpdates: [] as Array<{ id: string; data: Row }>,
   finish: vi.fn(),
+  fill: vi.fn(),
+  /** Approved, finished requests that never got their minutes. */
+  unpaid: [] as Row[],
   /** Overtime requests whose visit is closed but never finished. */
   stuck: [] as Row[],
   findArgs: [] as Row[],
@@ -24,7 +27,7 @@ vi.mock("@/lib/policies", () => ({
   getPolicyVersion: vi.fn(async () => 3),
 }));
 vi.mock("@/lib/audit", () => ({ recordSystemAuditEvent: vi.fn(async () => undefined) }));
-vi.mock("@/lib/overtime/service", () => ({ finishOvertime: h.finish }));
+vi.mock("@/lib/overtime/service", () => ({ finishOvertime: h.finish, fillApprovedMinutes: h.fill }));
 vi.mock("@/lib/db", () => {
   const tx = {
     attendancePunch: {
@@ -50,7 +53,7 @@ vi.mock("@/lib/db", () => {
     overtimeRequest: {
       findMany: vi.fn(async (args: Row) => {
         h.requestArgs.push(args);
-        return h.stuck;
+        return (args.where as Row).status === "APPROVED" ? h.unpaid : h.stuck;
       }),
     },
     shift: { findFirst: vi.fn(async () => null) },
@@ -92,6 +95,9 @@ beforeEach(() => {
   h.punchUpdates = [];
   h.recordUpdates = [];
   h.stuck = [];
+  h.unpaid = [];
+  h.fill.mockReset();
+  h.fill.mockResolvedValue(undefined);
   h.findArgs = [];
   h.requestArgs = [];
   h.finish.mockReset();
@@ -297,6 +303,42 @@ describe("settleAutoCheckOuts", () => {
       });
       expect(h.finish).toHaveBeenCalledWith("t1", "req7", ist(20), "PERSON");
       expect(h.finish).toHaveBeenCalledWith("t1", "req8", ist(22), "CUTOFF");
+    });
+
+    it("fills the minutes of an approved, finished request that has none", async () => {
+      h.unpaid = [{ id: "req9" }, { id: "req10" }];
+      await settleAutoCheckOuts({ tenantId: "t1", timezone: IST, now: ist(23), membershipId: "m1" });
+      expect(h.requestArgs[1]).toMatchObject({
+        where: {
+          tenantId: "t1",
+          status: "APPROVED",
+          approvedMinutes: null,
+          toAt: { not: null },
+          membershipId: "m1",
+          punch: { checkOutAt: { not: null } },
+        },
+      });
+      expect(h.fill).toHaveBeenCalledWith("t1", "req9");
+      expect(h.fill).toHaveBeenCalledWith("t1", "req10");
+    });
+
+    it("does nothing for approved requests when none is waiting, and with Auto check-out off", async () => {
+      h.policy = { autoCheckOut: false };
+      await run(ist(23));
+      expect(h.fill).not.toHaveBeenCalled();
+      h.unpaid = [{ id: "req9" }];
+      await run(ist(23));
+      expect(h.fill).toHaveBeenCalledWith("t1", "req9");
+    });
+
+    it("a failure filling the minutes is logged, the next one still runs, nothing is thrown", async () => {
+      const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      h.unpaid = [{ id: "req9" }, { id: "req10" }];
+      h.fill.mockRejectedValueOnce(new Error("boom"));
+      await expect(run(ist(23))).resolves.toEqual([]);
+      expect(h.fill).toHaveBeenCalledTimes(2);
+      expect(spy.mock.calls[0][0]).toContain("[overtime]");
+      spy.mockRestore();
     });
 
     it("runs with Auto check-out off too, and a failure is logged, not thrown", async () => {

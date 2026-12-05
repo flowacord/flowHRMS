@@ -375,7 +375,7 @@ export async function startOvertime(
  * gets them now. Run after either write (the finish, or an approval while
  * it ran), so whichever of the two lands second fills them.
  */
-async function fillApprovedMinutes(tenantId: string, requestId: string): Promise<void> {
+export async function fillApprovedMinutes(tenantId: string, requestId: string): Promise<void> {
   const db = getDb();
   const request = await db.overtimeRequest.findFirst({
     where: { id: requestId, tenantId, status: "APPROVED", approvedMinutes: null, toAt: { not: null } },

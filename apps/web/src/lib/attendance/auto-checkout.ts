@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db";
 import { recordSystemAuditEvent } from "@/lib/audit";
 import { getPolicy, getPolicyVersion } from "@/lib/policies";
 import { cutoffAfter, readWorkPolicy } from "@/lib/overtime/policy";
-import { finishOvertime } from "@/lib/overtime/service";
+import { fillApprovedMinutes, finishOvertime } from "@/lib/overtime/service";
 import { BUILT_IN_SHIFT } from "./shifts";
 import {
   autoCheckOutTime,
@@ -256,7 +256,11 @@ async function settleOpenVisits(input: {
  * Self-heal: an overtime request whose visit is closed but which was never
  * finished — finishOvertime failed at check-out or at the cut-off — is
  * finished now, at the visit's check-out (finishOvertime does nothing to
- * one already finished). Errors are logged, never thrown.
+ * one already finished). The same goes for an approved request that was
+ * finished but never got its minutes — an approval racing the finish, then
+ * an error — which would block payroll for good: its minutes are filled
+ * here (fillApprovedMinutes does nothing to one already filled). Errors
+ * are logged, never thrown.
  */
 async function finishUnfinishedOvertime(tenantId: string, membershipId?: string): Promise<void> {
   try {
@@ -286,5 +290,28 @@ async function finishUnfinishedOvertime(tenantId: string, membershipId?: string)
     }
   } catch (error) {
     console.error("[overtime] could not look for unfinished overtime", { error });
+  }
+  try {
+    const unpaid = await getDb().overtimeRequest.findMany({
+      where: {
+        tenantId,
+        status: "APPROVED",
+        approvedMinutes: null,
+        toAt: { not: null },
+        ...(membershipId ? { membershipId } : {}),
+        punch: { checkOutAt: { not: null } },
+      },
+      select: { id: true },
+      take: BATCH,
+    });
+    for (const request of unpaid) {
+      try {
+        await fillApprovedMinutes(tenantId, request.id);
+      } catch (error) {
+        console.error("[overtime] could not fill the approved minutes", { requestId: request.id, error });
+      }
+    }
+  } catch (error) {
+    console.error("[overtime] could not look for approved overtime without minutes", { error });
   }
 }
