@@ -6,7 +6,9 @@ import { loadRecordScope } from "@/lib/authz/record-scope";
 import { visibleIds } from "@/lib/authz/scope";
 import { workDateInTimezone } from "@/lib/attendance/policy";
 import { getSupabaseAdmin, ADMIN_KEY_MISSING } from "@/lib/supabase/admin";
-import { deliverInvite, type InviteDelivery } from "@/lib/invites/deliver";
+import { deliverInvite, issueLinkInvite, type InviteDelivery } from "@/lib/invites/deliver";
+import { fromSession, gatedWhatsappUrl } from "@/lib/invites/whatsapp-service";
+import { hiddenSignInAddress } from "@/lib/auth/sign-in-identifier";
 import { canSearchByMobile, showMobileButton } from "@/lib/users/mobile-reveal";
 import { mobileSearchConditions } from "@/lib/users/mobile-search";
 import { resetPasswordRefusal } from "@/lib/auth/password-reset";
@@ -168,6 +170,20 @@ export async function GET(req: NextRequest) {
           inReportingLine: inLine(m.id),
         }),
         canResetPassword: canResetFor.get(m.id) ?? false,
+        // "Send invitation on WhatsApp" (POST .../invite-whatsapp): still INVITED with no
+        // email, and the viewer may invite AND see the number (the route checks again).
+        canInviteOnWhatsApp:
+          session.permissions.has("employees.manage") &&
+          m.status === "INVITED" &&
+          !m.user.email &&
+          showMobileButton({
+            session,
+            targetUserId: m.userId,
+            hasPhone: Boolean(m.user.phone),
+            screen: "employee",
+            sameCompany: true,
+            inReportingLine: inLine(m.id),
+          }),
         canRequestMobileChange:
           !support &&
           ["ACTIVE", "INVITED", "SUSPENDED"].includes(m.status) &&
@@ -224,7 +240,13 @@ export async function GET(req: NextRequest) {
 /**
  * Add a person — the web's invitation flow (lib/invites/actions.ts
  * inviteEmployeeAction): they start INVITED, get a fresh sign-in account
- * and an emailed invitation, and become ACTIVE only by accepting it.
+ * and an invitation, and become ACTIVE only by accepting it.
+ *
+ * With an email the invitation is emailed. Without one (the same choice the
+ * website has) they sign in with their mobile: nothing is emailed, a link
+ * invitation is made and the WhatsApp address to open comes back — only for
+ * a viewer who may see the number (the Show button's rule); anyone else
+ * gets the link itself.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -239,8 +261,8 @@ export async function POST(req: NextRequest) {
     const tenantId = session.tenant.id;
     const body = await req.json().catch(() => ({}));
 
-    // The shared rules (@flowhrms/validation addEmployeeSchema): a name, a
-    // valid email and an Indian mobile (all required).
+    // The shared rules (@flowhrms/validation addEmployeeSchema): a name and an
+    // Indian mobile, and an email if they have one.
     const parsed = addEmployeeSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -315,49 +337,90 @@ export async function POST(req: NextRequest) {
       if (message) return NextResponse.json({ ok: false, error: message }, { status: 409 });
     }
 
-    const admin = getSupabaseAdmin();
-    if (!admin) {
-      return NextResponse.json({ ok: false, error: ADMIN_KEY_MISSING }, { status: 503 });
-    }
-    const created = await admin.auth.admin.createUser({
-      email,
-      email_confirm: true,
-      // Unguessable and never shown. Replaced when they accept.
-      password: randomBytes(24).toString("base64url"),
-      user_metadata: { invited_by: session.user.displayName, tenant: session.tenant.name },
-    });
-    if (created.error) {
-      if (/already|registered|exists/i.test(created.error.message ?? "")) {
+    // With an email the sign-in account is made up front. Without one the
+    // mobile is their identity: the account is made inside the records'
+    // transaction below under a hidden address nobody sees, so a failure
+    // leaves nothing behind.
+    const inviter = { invited_by: session.user.displayName, tenant: session.tenant.name };
+    let authUserId: string | null = null;
+    if (email) {
+      const admin = getSupabaseAdmin();
+      if (!admin) {
+        return NextResponse.json({ ok: false, error: ADMIN_KEY_MISSING }, { status: 503 });
+      }
+      const created = await admin.auth.admin.createUser({
+        email,
+        email_confirm: true,
+        // Unguessable and never shown. Replaced when they accept.
+        password: randomBytes(24).toString("base64url"),
+        user_metadata: inviter,
+      });
+      if (created.error) {
+        if (/already|registered|exists/i.test(created.error.message ?? "")) {
+          return NextResponse.json(
+            { ok: false, error: "This email address can't be used here. Use a different one for this person." },
+            { status: 409 }
+          );
+        }
+        logFailure("[api/v1/employees POST] auth account", created.error);
         return NextResponse.json(
-          { ok: false, error: "This email address can't be used here. Use a different one for this person." },
-          { status: 409 }
+          { ok: false, error: "The sign-in account couldn't be created. Try again." },
+          { status: 500 }
         );
       }
-      logFailure("[api/v1/employees POST] auth account", created.error);
-      return NextResponse.json(
-        { ok: false, error: "The sign-in account couldn't be created. Try again." },
-        { status: 500 }
-      );
+      authUserId = created.data.user?.id ?? null;
     }
-    const authUserId = created.data.user?.id ?? null;
 
-    const membership = await db.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: { authUserId, email, phone, displayName: name, status: "INVITED" },
-      });
-      return tx.tenantMembership.create({
-        data: {
-          tenantId,
-          userId: user.id,
-          roleId: role.id,
-          status: "INVITED",
-          departmentId,
-          designation: designation?.name ?? (designationName || null),
-          designationId: designation?.id ?? null,
-        },
-        include: { user: true, role: true, department: true },
-      });
-    });
+    // Whichever sign-in account this call made, so a failure can delete it.
+    const made: { authId: string | null } = { authId: authUserId };
+    let membership;
+    try {
+      membership = await db.$transaction(async (tx) => {
+        const user = await tx.user.create({
+          data: { authUserId, email: email ?? null, phone, displayName: name, status: "INVITED" },
+        });
+        if (!email) {
+          const admin = getSupabaseAdmin();
+          if (!admin) throw new SignInSetupError(ADMIN_KEY_MISSING);
+          const created = await admin.auth.admin.createUser({
+            email: hiddenSignInAddress(user.id),
+            email_confirm: true,
+            password: randomBytes(24).toString("base64url"),
+            user_metadata: inviter,
+          });
+          if (created.error || !created.data.user) {
+            throw new SignInSetupError("The sign-in account couldn't be created. Try again.");
+          }
+          made.authId = created.data.user.id;
+          await tx.user.update({ where: { id: user.id }, data: { authUserId: made.authId } });
+        }
+        return tx.tenantMembership.create({
+          data: {
+            tenantId,
+            userId: user.id,
+            roleId: role.id,
+            status: "INVITED",
+            departmentId,
+            designation: designation?.name ?? (designationName || null),
+            designationId: designation?.id ?? null,
+          },
+          include: { user: true, role: true, department: true },
+        });
+      }, { timeout: 15_000, maxWait: 10_000 });
+    } catch (err) {
+      // The rows rolled back; do not leave the sign-in account we just made.
+      if (made.authId) {
+        try {
+          await getSupabaseAdmin()?.auth.admin.deleteUser(made.authId);
+        } catch {
+          console.error("[INVITE_AUTH_CLEANUP_FAILED] A sign-in account made for a failed invitation could not be deleted.");
+        }
+      }
+      if (err instanceof SignInSetupError) {
+        return NextResponse.json({ ok: false, error: err.message }, { status: err.message === ADMIN_KEY_MISSING ? 503 : 500 });
+      }
+      throw err;
+    }
 
     await recordAuditEvent(session, {
       action: "employee.invited",
@@ -368,10 +431,67 @@ export async function POST(req: NextRequest) {
         role: role.name,
         designation: membership.designation,
         employeeCode: null,
-        hasEmail: true,
+        hasEmail: Boolean(email),
       },
-      metadata: { channel: "EMAIL", authAccount: Boolean(authUserId), via: "mobile" },
+      metadata: { channel: email ? "EMAIL" : "LINK", authAccount: Boolean(authUserId), via: "mobile" },
     });
+
+    const code = membership.employeeCode || `EMP-${membership.id.substring(0, 4).toUpperCase()}`;
+    const employee = {
+      id: membership.id,
+      code,
+      name,
+      email: email ?? "",
+      phone: maskMobile(phone),
+      department: membership.department?.name || "Operations",
+      designation: membership.designation || "Field Specialist",
+      role: membership.role?.name || "Employee",
+      status: "inactive",
+      location: "Assigned Branch",
+      attendanceStatus: "not_recorded",
+      initials: name
+        .split(" ")
+        .filter(Boolean)
+        .map((n: string) => n[0])
+        .join("")
+        .substring(0, 2)
+        .toUpperCase(),
+    };
+
+    if (!email) {
+      // Nothing is emailed: the link goes on WhatsApp (or is passed on as it is).
+      try {
+        const issued = await issueLinkInvite(fromSession(session), {
+          membershipId: membership.id,
+          isResend: false,
+        });
+        // The token just issued is opened in WhatsApp as it is: no second one.
+        const whatsappUrl = await gatedWhatsappUrl(session, await loadRecordScope(session), {
+          membershipId: membership.id,
+          userId: membership.userId,
+          phone: membership.user.phone,
+          name,
+          link: issued.link,
+          inviteId: issued.inviteId,
+        });
+        return NextResponse.json({
+          ok: true,
+          message: whatsappUrl
+            ? `${name} is on your team. Send them the invitation on WhatsApp. They'll sign in with their mobile number.`
+            : `${name} is on your team. You can't send on WhatsApp for them, so pass on the link. They'll sign in with their mobile number.`,
+          whatsappUrl,
+          inviteLink: issued.link,
+          employee,
+        }, { headers: { "Cache-Control": "no-store" } });
+      } catch (err) {
+        logFailure("[api/v1/employees POST] link invitation", err);
+        return NextResponse.json({
+          ok: true,
+          message: `${name} is on your team. The invitation couldn't be made just now. Open their card and press Send invitation on WhatsApp.`,
+          employee,
+        });
+      }
+    }
 
     // issueInvite (lib/invites/actions.ts): held until a self-serve owner
     // confirms their email, otherwise sent now.
@@ -403,32 +523,12 @@ export async function POST(req: NextRequest) {
       };
     }
 
-    const code = membership.employeeCode || `EMP-${membership.id.substring(0, 4).toUpperCase()}`;
     return NextResponse.json({
       ok: true,
       message: delivery.sent
         ? `${name} is on your team. An invitation is on its way to ${email}.`
         : `${name} is on your team. ${delivery.reason ?? "The invitation hasn't been sent yet."}`,
-      employee: {
-        id: membership.id,
-        code,
-        name,
-        email,
-        phone: maskMobile(phone),
-        department: membership.department?.name || "Operations",
-        designation: membership.designation || "Field Specialist",
-        role: membership.role?.name || "Employee",
-        status: "inactive",
-        location: "Assigned Branch",
-        attendanceStatus: "not_recorded",
-        initials: name
-          .split(" ")
-          .filter(Boolean)
-          .map((n: string) => n[0])
-          .join("")
-          .substring(0, 2)
-          .toUpperCase(),
-      },
+      employee,
     });
   } catch (err: unknown) {
     logFailure("[api/v1/employees POST]", err);
@@ -438,3 +538,6 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+/** The hidden sign-in account step failed; its message is safe to show. */
+class SignInSetupError extends Error {}

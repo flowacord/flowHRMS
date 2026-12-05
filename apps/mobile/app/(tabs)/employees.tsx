@@ -14,6 +14,7 @@ import {
   Platform,
   Alert as RNAlert,
   Linking,
+  Share,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -60,6 +61,7 @@ export default function EmployeesScreen() {
   const [includeLeft, setIncludeLeft] = useState(false);
   const [changingFor, setChangingFor] = useState<EmployeeData | null>(null);
   const [resettingId, setResettingId] = useState<string | null>(null);
+  const [invitingId, setInvitingId] = useState<string | null>(null);
 
   // Add Employee Modal Form State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -131,6 +133,39 @@ export default function EmployeesScreen() {
     );
   };
 
+  /** Opens WhatsApp with the invitation typed out (same as Reset password). */
+  const openWhatsApp = (url: string) => {
+    Linking.openURL(url).catch(() => {
+      toast.error("Couldn't open WhatsApp", 'Check that WhatsApp is installed on this phone.');
+    });
+  };
+
+  /** "Send invitation on WhatsApp": a fresh link for someone still invited with no email. */
+  const handleInviteOnWhatsApp = (emp: EmployeeData) => {
+    RNAlert.alert(
+      'Send invitation on WhatsApp',
+      `Make a new invitation link for ${emp.name} and open it in WhatsApp? Their earlier link will stop working.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Make link',
+          onPress: async () => {
+            setInvitingId(emp.id);
+            const res = await employeesService.inviteOnWhatsApp(emp.id);
+            setInvitingId(null);
+            if (!res.ok) {
+              toast.error("Couldn't send invitation", res.error);
+              return;
+            }
+            toast.success('Invitation ready', 'Send it on WhatsApp.');
+            openWhatsApp(res.whatsappUrl);
+            await loadEmployees(true);
+          },
+        },
+      ],
+    );
+  };
+
   const handleRefresh = () => {
     loadEmployees(true);
   };
@@ -140,6 +175,7 @@ export default function EmployeesScreen() {
     // optional fields come out undefined, the mobile as +91XXXXXXXXXX.
     const checked = validateForm(addEmployeeSchema, {
       name: formName,
+      // Blank is fine: they are then invited on WhatsApp and sign in with their mobile.
       email: formEmail,
       // Null (not a valid number yet) fails the shared rule with its own message.
       mobile: formPhone ?? '',
@@ -171,6 +207,13 @@ export default function EmployeesScreen() {
           'Employee Added',
           res.message || `${formName} added to directory.`
         );
+        // No email: the invitation goes on WhatsApp. Without the right to see
+        // their number, the link itself is passed on (the share sheet).
+        if (res.whatsappUrl) {
+          openWhatsApp(res.whatsappUrl);
+        } else if (res.inviteLink) {
+          Share.share({ message: res.inviteLink }).catch(() => undefined);
+        }
         setIsAddModalOpen(false);
         setFormName('');
         setFormEmail('');
@@ -358,6 +401,8 @@ export default function EmployeesScreen() {
                 onRequestNumberChange={emp.userId ? () => setChangingFor(emp) : undefined}
                 onResetPassword={() => handleResetPassword(emp)}
                 resettingPassword={resettingId === emp.id}
+                onInviteOnWhatsApp={() => handleInviteOnWhatsApp(emp)}
+                invitingOnWhatsApp={invitingId === emp.id}
               />
             ))}
           </View>
@@ -385,7 +430,7 @@ export default function EmployeesScreen() {
             Need to onboard more staff?
           </Text>
           <Text style={[styles.inviteDesc, { color: t.colors.textSecondary }]}>
-            Add staff from this screen. Each person is invited by email.
+            Add staff from this screen. Each person is invited by email, or on WhatsApp if they have no email.
           </Text>
           <TouchableOpacity
             style={styles.shareLinkRow}
@@ -469,7 +514,7 @@ export default function EmployeesScreen() {
               {/* Email */}
               <View style={styles.formGroup}>
                 <Text style={[styles.formLabel, { color: t.colors.textPrimary }]}>
-                  Work Email *
+                  Work Email (optional)
                 </Text>
                 <TextInput
                   style={[
@@ -492,6 +537,11 @@ export default function EmployeesScreen() {
                   autoCorrect={false}
                 />
                 <FieldError message={formErrors.errors.email} />
+                <Text style={[styles.modalSubtitle, { color: t.colors.textSecondary, marginTop: 6 }]}>
+                  {formEmail.trim()
+                    ? `They'll get an email at ${formEmail.trim()} to set their own password.`
+                    : "No email? They'll sign in with their mobile number, and you'll send them the invitation on WhatsApp."}
+                </Text>
               </View>
 
               {/* Mobile: required, unique, how they sign in */}

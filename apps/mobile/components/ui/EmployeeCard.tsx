@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet, View, Text, TouchableOpacity, Linking, Image } from 'react-native';
-import { Phone, Mail, MapPin, MoreVertical, KeyRound, PencilLine } from 'lucide-react-native';
+import { Phone, Mail, MapPin, MoreVertical, KeyRound, MessageCircle, PencilLine } from 'lucide-react-native';
 import { getTheme } from '@/constants/Theme';
 import { useColorScheme } from '@/components/useColorScheme';
 import { hoursMinutes } from '@/lib/time';
@@ -19,6 +19,8 @@ export interface EmployeeData {
   canShowMobile?: boolean;
   /** The server's answer to "may this person send a password reset link". */
   canResetPassword?: boolean;
+  /** The server's answer to "may this person send this invitation on WhatsApp" (still invited, no email). */
+  canInviteOnWhatsApp?: boolean;
   /** The server's answer to "may this person ask for a change to this number". */
   canRequestMobileChange?: boolean;
   email?: string;
@@ -53,6 +55,8 @@ interface EmployeeCardProps {
   /** "Reset password" — shown only when the server allows it and this is given. */
   onResetPassword?: () => void;
   resettingPassword?: boolean;
+  onInviteOnWhatsApp?: () => void;
+  invitingOnWhatsApp?: boolean;
 }
 
 /**
@@ -68,6 +72,8 @@ export function EmployeeCard({
   onRequestNumberChange,
   onResetPassword,
   resettingPassword,
+  onInviteOnWhatsApp,
+  invitingOnWhatsApp,
 }: EmployeeCardProps) {
   const colorScheme = useColorScheme();
   const t = getTheme(colorScheme);
@@ -405,7 +411,9 @@ export function EmployeeCard({
       </View>
 
       {/* Number and sign-in actions the server allows for this person */}
-      {(employee.canRequestMobileChange && onRequestNumberChange) || (employee.canResetPassword && onResetPassword) ? (
+      {(employee.canRequestMobileChange && onRequestNumberChange) ||
+      (employee.canResetPassword && onResetPassword) ||
+      (employee.canInviteOnWhatsApp && onInviteOnWhatsApp) ? (
         <View style={styles.adminRow}>
           {employee.canRequestMobileChange && onRequestNumberChange ? (
             <TouchableOpacity style={styles.adminBtn} onPress={onRequestNumberChange} accessibilityRole="button">
@@ -423,6 +431,19 @@ export function EmployeeCard({
               <KeyRound size={12} color={t.colors.brandPrimary} />
               <Text style={[styles.adminText, { color: t.colors.brandPrimary }]}>
                 {resettingPassword ? 'Making link…' : 'Reset password'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+          {employee.canInviteOnWhatsApp && onInviteOnWhatsApp ? (
+            <TouchableOpacity
+              style={[styles.adminBtn, invitingOnWhatsApp && { opacity: 0.5 }]}
+              onPress={onInviteOnWhatsApp}
+              disabled={invitingOnWhatsApp}
+              accessibilityRole="button"
+            >
+              <MessageCircle size={12} color={t.colors.brandPrimary} />
+              <Text style={[styles.adminText, { color: t.colors.brandPrimary }]}>
+                {invitingOnWhatsApp ? 'Making link…' : 'Send invitation on WhatsApp'}
               </Text>
             </TouchableOpacity>
           ) : null}
