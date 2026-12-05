@@ -9,14 +9,27 @@ import { maskMobile } from "@flowhrms/validation";
  *
  * - A value under a phone-like key ("phone", "oldPhone", "newPhone", …)
  *   becomes maskMobile(value), which never echoes what it cannot read.
- * - A full +91 number inside any other string is masked in place.
+ * - A phone number, however typed, inside any other string is masked in place.
  */
 
 const PHONE_KEY = /phone|mobile/i;
-const FULL_NUMBER = /\+91[6-9][0-9]{9}/g;
+/**
+ * An Indian mobile number as people type it: optional +91 / 91 / 0 in front,
+ * ten digits starting 6-9, with spaces, dashes or dots between them
+ * ("+91 98765 43210", "9876543210", "098765-43210", "91 9876543210").
+ */
+const TYPED_NUMBER = /(?<![0-9])(?:\+?91[\s.-]*|0[\s.-]*)?[6-9](?:[\s.-]?[0-9]){9}(?![0-9])/g;
+
+/** Free text with any phone number in it masked ("+91 XXXXXXXX10"). */
+export function maskPhonesInText(text: string): string {
+  return text.replace(TYPED_NUMBER, (found) => {
+    const digits = found.replace(/[^0-9]/g, "");
+    return maskMobile(`+91${digits.slice(-10)}`);
+  });
+}
 
 export function maskAuditPhones(value: unknown): unknown {
-  if (typeof value === "string") return value.replace(FULL_NUMBER, (m) => maskMobile(m));
+  if (typeof value === "string") return maskPhonesInText(value);
   if (Array.isArray(value)) return value.map((v) => maskAuditPhones(v));
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};

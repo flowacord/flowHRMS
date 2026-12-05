@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ApprovalCard } from "@/components/approvals/ApprovalCard";
 import { STATUS } from "@/lib/status";
 import { decideMobileChangeAction } from "@/lib/users/mobile-change/actions";
@@ -26,18 +26,19 @@ export interface MobileChangeQueueItem {
 }
 
 export function MobileChangeQueue({ items, highlight }: { items: MobileChangeQueueItem[]; highlight: string | null }) {
+  const marked = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
-    if (!highlight) return;
-    const el = document.querySelector<HTMLElement>(`[data-mobile-change="${CSS.escape(highlight)}"]`);
-    if (!el) return;
-    el.classList.add("ring-2", "ring-brand-primary", "rounded-surface");
-    el.scrollIntoView({ block: "center" });
+    marked.current?.scrollIntoView({ block: "center" });
   }, [highlight]);
 
   return (
     <ul className="flex flex-col gap-4">
       {items.map((item) => (
-        <li key={`${item.requestId}:${item.tenantId}`} data-mobile-change={item.requestId}>
+        <li
+          key={`${item.requestId}:${item.tenantId}`}
+          ref={item.requestId === highlight ? marked : undefined}
+          className={item.requestId === highlight ? "rounded-surface ring-2 ring-brand-primary" : undefined}
+        >
           <ApprovalCard
             requesterName={item.displayName}
             requesterMeta={item.companyName}

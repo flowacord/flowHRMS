@@ -18,6 +18,7 @@ import { enabledModuleKeys } from "@/lib/authz/flags";
 import { seesWholeCompany } from "@/lib/authz/scope";
 import { privilegeRank } from "@/lib/catalog";
 import { notify } from "@/lib/notifications";
+import { maskPhonesInText } from "@/lib/audit/mask-phones";
 import { withMobileChangeAllowance } from "@/lib/users/mobile-lock";
 import {
   cleanReason,
@@ -334,7 +335,7 @@ export async function raiseMobileChange(
       subjectId: requestId,
       aboutMembershipId: m.id,
       title: `${target.displayName} — mobile number change`,
-      body: `From ${oldMasked} to ${newMasked}. Reason: ${reason}`,
+      body: `From ${oldMasked} to ${newMasked}. Reason: ${maskPhonesInText(reason)}`,
       href: mobileChangeHref(requestId),
       actorUserId: session.user.id,
       recipients,
@@ -355,7 +356,7 @@ export interface PlatformMobileChangeItem {
   tenantName: string;
   userId: string;
   displayName: string;
-  /** Masked; the platform page's Show button is the only way to the full number. */
+  /** Masked; the platform page shows masked numbers only. */
   oldPhone: string;
   newPhone: string;
   reason: string;
@@ -437,7 +438,7 @@ export async function listPlatformMobileChangeItems(): Promise<PlatformMobileCha
       displayName: v.request.user.displayName,
       oldPhone: maskMobile(v.request.oldPhone),
       newPhone: maskMobile(v.request.newPhone),
-      reason: v.request.reason,
+      reason: maskPhonesInText(v.request.reason),
       requestedById: v.request.requestedById,
       createdAt: v.request.createdAt,
     }));

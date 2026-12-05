@@ -7,6 +7,7 @@ import { mobileChangeDecisionRefusal } from "@/lib/authz/approvals";
 import { loadEntitlements } from "@/lib/authz/entitlements";
 import { enabledModuleKeys } from "@/lib/authz/flags";
 import { loadRecordScope } from "@/lib/authz/record-scope";
+import { maskPhonesInText } from "@/lib/audit/mask-phones";
 import { MOBILE_CHANGE_PERMISSION } from "./policy";
 
 /**
@@ -87,7 +88,7 @@ export async function listDecidableMobileChanges(session: AppSession): Promise<D
       displayName: request.user.displayName,
       oldPhone: maskMobile(request.oldPhone),
       newPhone: maskMobile(request.newPhone),
-      reason: request.reason,
+      reason: maskPhonesInText(request.reason),
       requestedByName: raiserName.get(request.requestedById) ?? "Someone",
       createdAt: request.createdAt,
     });

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { requireSession } from "@/lib/authz/guard";
 import { devFixtureOffline } from "@/lib/auth/fixture";
+import { Alert } from "@/components/ui/Alert";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { listDecidableMobileChanges } from "@/lib/users/mobile-change/pending";
@@ -34,6 +35,11 @@ export default async function MobileChangesPage({
   return (
     <div className="flex flex-col gap-5">
       <h1 className="mt-2 font-heading text-h1 text-text-primary">Number changes</h1>
+      {highlight && !items.some((i) => i.requestId === highlight) && (
+        <Alert variant="info" title="That request is no longer waiting.">
+          It may have been decided, withdrawn, or is not one you can decide.
+        </Alert>
+      )}
       <section aria-labelledby="mobile-changes-waiting">
         <h2 id="mobile-changes-waiting" className="mb-3 font-heading text-h2 text-text-primary">
           Waiting ({items.length})

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mobileInputValue } from "@/components/forms/mobile-input-value";
-import { maskAuditPhones, mobileChangeSummary } from "@/lib/audit/mask-phones";
+import { maskAuditPhones, maskPhonesInText, mobileChangeSummary } from "@/lib/audit/mask-phones";
 
 describe("mobileInputValue", () => {
   it("joins the dial code and ten digits into E.164", () => {
@@ -52,5 +52,19 @@ describe("mobileChangeSummary", () => {
       mobileChangeSummary("user.mobile_changed", { phone: "+919876543210" }, { phone: "+919876543245" }),
     ).toBe("+91 XXXXXXXX10 \u2192 +91 XXXXXXXX45");
     expect(mobileChangeSummary("user.updated", { phone: "+919876543210" }, null)).toBeNull();
+  });
+});
+
+describe("maskPhonesInText", () => {
+  it.each(["+91 98765 43210", "9876543210", "098765-43210", "91 9876543210", "+919876543210", "98765.43210"])(
+    "masks %s",
+    (typed) => {
+      expect(maskPhonesInText(`call ${typed} now`)).toBe("call +91 XXXXXXXX10 now");
+    },
+  );
+
+  it("leaves other numbers and text alone", () => {
+    expect(maskPhonesInText("Room 12, 3 weeks, code 123456")).toBe("Room 12, 3 weeks, code 123456");
+    expect(maskPhonesInText("order 12345678901234")).toBe("order 12345678901234");
   });
 });
