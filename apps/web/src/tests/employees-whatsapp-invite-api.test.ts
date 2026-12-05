@@ -16,7 +16,7 @@ import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
 
-const DIGITS = "9829011223";
+const DIGITS = "7000000077";
 const FULL = `+91${DIGITS}`;
 const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
 const LINK = "https://hrms.example.com/invite/tok123";
@@ -33,7 +33,7 @@ const h = vi.hoisted(() => {
         employeeCode: null,
         designation: data.designation ?? null,
         userId: "new-user",
-        user: { id: "new-user", displayName: "Asha Verma", phone: "+919829011223", email: null },
+        user: { id: "new-user", displayName: "Asha Verma", phone: "+917000000077", email: null },
         role: { name: "Employee" },
         department: null,
       })),

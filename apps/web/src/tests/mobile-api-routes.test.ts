@@ -14,8 +14,8 @@ import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
 
-const FULL = "+919829011223";
-const DIGITS = "9829011223";
+const FULL = "+917000000077";
+const DIGITS = "7000000077";
 const REQ_ID = "11111111-1111-4111-8111-111111111111";
 const MEMBER_ID = "22222222-2222-4222-8222-222222222222";
 const TARGET_USER = "33333333-3333-4333-8333-333333333333";

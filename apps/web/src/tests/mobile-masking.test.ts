@@ -8,7 +8,7 @@ import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
 
-const FULL = "+919829011223";
+const FULL = "+917000000077";
 const MASK_OR_NOT_SET = /^\+91 X{8}\d{2}$|^Not set$/;
 
 const h = vi.hoisted(() => {
@@ -101,7 +101,7 @@ describe("employees GET", () => {
     expect(body.data).toHaveLength(2);
     for (const e of body.data) expect(e.phone).toMatch(MASK_OR_NOT_SET);
     expect(body.data[0].phone).toBe("+91 XXXXXXXX23");
-    expect(JSON.stringify(body)).not.toContain("9829011223");
+    expect(JSON.stringify(body)).not.toContain("7000000077");
   });
 
   it("returns Not set, not a made-up number, for no phone", async () => {
@@ -137,7 +137,7 @@ describe("account", () => {
     const res = await accountGET(new NextRequest("http://localhost/api/v1/account"));
     const body = await res.json();
     expect(body.data.phone).toBe("+91 XXXXXXXX23");
-    expect(JSON.stringify(body)).not.toContain("9829011223");
+    expect(JSON.stringify(body)).not.toContain("7000000077");
   });
 
   it("GET offers Show on your own number and a masked open request", async () => {
@@ -148,7 +148,7 @@ describe("account", () => {
     expect(body.data.canRequestMobileChange).toBe(true);
     expect(body.data.pendingMobileChange).toEqual({ newPhone: "+91 XXXXXXXX10" });
     expect(JSON.stringify(body)).not.toContain("9876543210");
-    expect(JSON.stringify(body)).not.toContain("9829011223");
+    expect(JSON.stringify(body)).not.toContain("7000000077");
   });
 
   it("GET has no Show and no open request when there is no number or request", async () => {
@@ -204,7 +204,7 @@ describe("attendance roster", () => {
     const roster = body.data.teamRoster as Array<{ phone: string }>;
     expect(roster).toHaveLength(2);
     for (const r of roster) expect(r.phone).toMatch(MASK_OR_NOT_SET);
-    expect(JSON.stringify(body)).not.toContain("9829011223");
+    expect(JSON.stringify(body)).not.toContain("7000000077");
   });
 });
 
@@ -222,7 +222,7 @@ describe("a failure is logged without the number", () => {
     const res = await employeesGET(new NextRequest("http://localhost/api/v1/employees"));
     expect(res.status).toBe(500);
     expect(spy).toHaveBeenCalled();
-    expect(logged(spy)).not.toContain("9829011223");
+    expect(logged(spy)).not.toContain("7000000077");
     expect(logged(spy)).toContain("P2002");
     spy.mockRestore();
   });
@@ -233,7 +233,7 @@ describe("a failure is logged without the number", () => {
     const res = await accountGET(new NextRequest("http://localhost/api/v1/account"));
     expect(res.status).toBe(500);
     expect(spy).toHaveBeenCalled();
-    expect(logged(spy)).not.toContain("9829011223");
+    expect(logged(spy)).not.toContain("7000000077");
     spy.mockRestore();
   });
 });
