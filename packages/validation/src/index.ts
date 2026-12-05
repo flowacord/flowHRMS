@@ -4,7 +4,8 @@
  * with the same messages.
  *
  *   primitives    email, Indian mobile, passwords, names, pincode, dates
- *   catalog       fixed option lists (industries, states, blood groups, …)
+ *   mobile        masking a mobile number, sign-in identifier, country list
+ *   catalog      fixed option lists (industries, states, blood groups, …)
  *   auth          sign in, forgot password, set and change password, invitations
  *   signup        start a free trial (website steps, app sign-up)
  *   employees     add a person, edit their record
@@ -15,6 +16,7 @@
  *   company       company name, time zone, brand and registration details
  */
 export * from "./primitives";
+export * from "./mobile";
 export * from "./catalog";
 export * from "./auth";
 export * from "./signup";
