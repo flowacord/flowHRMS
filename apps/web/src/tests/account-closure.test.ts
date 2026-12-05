@@ -26,6 +26,9 @@ const h = vi.hoisted(() => ({
   bans: [] as Array<{ id: string; attrs: unknown }>,
   deleted: [] as string[],
   mails: [] as Array<{ to: string; subject: string }>,
+  changeRequests: [] as Array<{ id: string; oldPhone: string; newPhone: string; reason: string; decisionNote: string | null }>,
+  mobileAudit: [] as Array<{ id: string; before: unknown; after: unknown; metadata: unknown }>,
+  noPhone: false,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -36,6 +39,11 @@ vi.mock("@/lib/employees/leaving", () => ({
     return { departmentsLeftWithoutHead: [] };
   }),
   endSessions: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/users/mobile-change/service", () => ({
+  cancelOpenMobileChangeFor: vi.fn(async (userId: string, _tx: unknown, note: string) => {
+    h.calls.push({ op: "cancelOpenMobileChangeFor", args: { userId, note } });
+  }),
 }));
 vi.mock("@/lib/storage/remove", () => ({
   removeStoredFile: vi.fn(async (path: string) => {
@@ -75,8 +83,10 @@ function fakeDb() {
         get: (_t, method: string) => async (args: unknown) => {
           h.calls.push({ op: `${name}.${method}`, args });
           if (name === "user" && method === "findMany") return h.users;
-          if (name === "user" && method === "findUnique") return { email: "asha@example.com", phone: "+919800000000" };
+          if (name === "user" && method === "findUnique") return { email: "asha@example.com", phone: h.noPhone ? null : "+919800000000" };
           if (name === "user" && method === "updateMany") return { count: 1 };
+          if (name === "mobileChangeRequest" && method === "findMany") return h.changeRequests;
+          if (name === "auditEvent" && method === "findMany") return h.mobileAudit;
           if (name === "tenantMembership" && method === "findMany") return h.memberships;
           if (name === "dataRequest" && method === "findMany") return h.openRequests;
           if (method === "findMany") return [];
@@ -93,6 +103,7 @@ function fakeDb() {
         if (prop === "$executeRaw" || prop === "$queryRaw") {
           return async (strings: TemplateStringsArray) => {
             h.raw.push(strings.join("?"));
+            if (prop === "$executeRaw") h.calls.push({ op: "$executeRaw", args: strings.join("?") });
             return prop === "$executeRaw" ? 3 : [{ n: BigInt(3) }];
           };
         }
@@ -162,6 +173,8 @@ beforeEach(() => {
   h.banError = null;
   h.deleteError = null;
   h.users = [];
+  h.changeRequests = [];
+  h.mobileAudit = [];
   h.memberships = [{ id: M, tenantId: T, status: "ACTIVE" }];
   h.openRequests = [{ id: "req-1", type: "ERASURE", details: "Account deletion requested" }];
   h.snapshot = snap();
@@ -225,6 +238,45 @@ describe("closing an account", () => {
   });
 });
 
+describe("closing frees the mobile number", () => {
+  it("closing frees the number: phone is cleared under the closing allowance, after the account is DELETED", async () => {
+    await closeAccount({ userId: "user-1", requestId: "req-1", actor, now: NOW });
+    const names = h.calls.map((c) => (c.op === "$executeRaw" ? `raw:${String(c.args)}` : c.op));
+    const closeAt = names.indexOf("user.updateMany");
+    const allowAt = names.findIndex((n) => n.startsWith("raw:") && n.includes("set_config"));
+    const clearAt = names.indexOf("user.update");
+    expect(closeAt).toBeGreaterThanOrEqual(0);
+    expect(allowAt).toBeGreaterThan(closeAt);
+    expect(clearAt).toBeGreaterThan(allowAt);
+    expect(h.calls[clearAt]?.args).toEqual({ where: { id: "user-1" }, data: { phone: null, phoneVerifiedAt: null } });
+  });
+
+  it("records it in the closing audit event, masked, never the full number", async () => {
+    await closeAccount({ userId: "user-1", requestId: "req-1", actor, now: NOW });
+    const event = h.calls.find((c) => c.op === "auditEvent.create" && (c.args as { data: { action: string } }).data.action === "account.closed");
+    const metadata = (event?.args as { data: { metadata: Record<string, unknown> } }).data.metadata;
+    expect(metadata).toMatchObject({ phoneReleased: true, phone: "+91 XXXXXXXX00" });
+    expect(JSON.stringify(h.calls.filter((c) => c.op.startsWith("auditEvent")))).not.toContain("9800000000");
+  });
+
+  it("closing cancels pending number changes, after the memberships have been ended", async () => {
+    await closeAccount({ userId: "user-1", requestId: "req-1", actor, now: NOW });
+    expect(h.calls.find((c) => c.op === "cancelOpenMobileChangeFor")?.args).toEqual({
+      userId: "user-1",
+      note: "The account was closed.",
+    });
+    expect(ops().indexOf("cancelOpenMobileChangeFor")).toBeGreaterThan(ops().indexOf("applyLeaving"));
+  });
+
+  it("closing an account that has no phone does not try to clear one", async () => {
+    h.snapshot = snap({ hasPhone: false });
+    h.noPhone = true;
+    await closeAccount({ userId: "user-1", requestId: "req-1", actor, now: NOW });
+    expect(ops()).not.toContain("user.update");
+    h.noPhone = false;
+  });
+});
+
 describe("the scheduled purge", () => {
   const closedLongAgo = new Date(NOW.getTime() - (ERASE_FROM_DAYS + 1) * 86_400_000);
 
@@ -270,6 +322,58 @@ describe("the scheduled purge", () => {
       expect(ops().some((o) => o.startsWith(`${kept}.`))).toBe(false);
     }
     expect(ops()).not.toContain("auditEvent.deleteMany");
+  });
+
+  it("purge clears the phone under its own allowance", async () => {
+    h.users = [{ id: "user-1" }];
+    h.snapshot = snap({ status: "DELETED", closedAt: closedLongAgo });
+    await purgeClosedAccounts({ now: NOW, db: db as never });
+    const names = h.calls.map((c) => (c.op === "$executeRaw" ? `raw:${String(c.args)}` : c.op));
+    const allowAt = names.findIndex((n) => n.startsWith("raw:") && n.includes("set_config"));
+    expect(allowAt).toBeGreaterThanOrEqual(0);
+    expect(allowAt).toBeLessThan(names.indexOf("user.update"));
+  });
+
+  it("purge masks change history: request numbers, audit before/after, and numbers typed into the reasons", async () => {
+    h.users = [{ id: "user-1" }];
+    h.snapshot = snap({ status: "DELETED", closedAt: closedLongAgo });
+    h.changeRequests = [
+      { id: "r1", oldPhone: "+919800000000", newPhone: "+919811111145", reason: "Lost my SIM, call 98111 11145", decisionNote: null },
+      { id: "r2", oldPhone: "+919811111145", newPhone: "+919822222222", reason: "New SIM", decisionNote: "Spoke on 9822222222" },
+    ];
+    h.mobileAudit = [
+      {
+        id: "a1",
+        before: { phone: "+919800000000" },
+        after: { phone: "+919811111145" },
+        metadata: { reason: "Number 9811111145 was lost", requestId: "r1" },
+      },
+      { id: "a2", before: null, after: null, metadata: { requestId: "r1", reason: "The account was closed." } },
+    ];
+    const report = await purgeClosedAccounts({ now: NOW, db: db as never });
+    expect(report.purged).toBe(1);
+
+    const reqUpdates = h.calls.filter((c) => c.op === "mobileChangeRequest.update").map((c) => c.args);
+    expect(reqUpdates).toEqual([
+      { where: { id: "r1" }, data: { oldPhone: "+91 XXXXXXXX00", newPhone: "+91 XXXXXXXX45", reason: "Lost my SIM, call +91 XXXXXXXX45" } },
+      { where: { id: "r2" }, data: { oldPhone: "+91 XXXXXXXX45", newPhone: "+91 XXXXXXXX22", reason: "New SIM", decisionNote: "Spoke on +91 XXXXXXXX22" } },
+    ]);
+
+    const auditQuery = h.calls.find((c) => c.op === "auditEvent.findMany")?.args as { where: unknown };
+    expect(auditQuery.where).toEqual({ entityType: "user", entityId: "user-1", action: { startsWith: "user.mobile_change" } });
+    const auditUpdates = h.calls.filter((c) => c.op === "auditEvent.update").map((c) => c.args);
+    expect(auditUpdates).toEqual([
+      {
+        where: { id: "a1" },
+        data: {
+          before: { phone: "+91 XXXXXXXX00" },
+          after: { phone: "+91 XXXXXXXX45" },
+          metadata: { reason: "Number +91 XXXXXXXX45 was lost", requestId: "r1" },
+        },
+      },
+      { where: { id: "a2" }, data: { metadata: { requestId: "r1", reason: "The account was closed." } } },
+    ]);
+    expect(JSON.stringify([...reqUpdates, ...auditUpdates])).not.toMatch(/98[0-9]{8}/);
   });
 
   it("if the sign-in can't be deleted, erases nothing and tries again next run", async () => {

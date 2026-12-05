@@ -46,6 +46,7 @@ const h = vi.hoisted(() => ({
   txError: null as Error | null,
   deliverInvite: vi.fn(async (..._a: unknown[]) => ({ sent: true, link: "https://hrms.example/invite/EMAILTOK" })),
   expired: [] as unknown[],
+  phoneHolders: new Set<string>(),
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -94,7 +95,10 @@ vi.mock("@/lib/db", () => {
       designation: { findFirst: async () => ({ id: "d1", name: "Driver", role: { id: "r1", key: "EMPLOYEE", name: "Employee" } }) },
       tenant: { findUnique: async () => ({ selfSignup: false, ownerEmailVerifiedAt: new Date() }) },
       department: { count: async () => 1 }, branch: { count: async () => 1 }, shift: { count: async () => 1 },
-      user: { findFirst: async () => null },
+      user: {
+        findFirst: async (a: { where: { phone?: string } }) =>
+          a.where.phone && h.phoneHolders.has(a.where.phone) ? { id: "other", displayName: "Someone", memberships: [] } : null,
+      },
       tenantMembership: { findFirst: async () => h.membership, count: async () => 1 },
       employeeInvite: {
         findUnique: async () => h.invite,
@@ -523,6 +527,7 @@ function resetMocks() {
   h.scope = "all";
   h.txError = null;
   h.expired = [];
+  h.phoneHolders.clear();
   for (const m of [h.deliverInvite, h.audit, h.createAuthUser, h.deleteAuthUser, h.updateAuthUser, h.issueLinkInvite, h.userCreate, h.userUpdate, h.membershipCreate]) m.mockClear();
   h.createAuthUser.mockImplementation(async () => ({ data: { user: { id: "auth-1" } }, error: null }));
   h.membership = {
@@ -548,6 +553,16 @@ describe("invite without email", () => {
     expect(auth.password.length).toBeGreaterThanOrEqual(24);
     expect(h.userUpdate.mock.calls[0]![0]).toMatchObject({ where: { id: "u1" }, data: { authUserId: "auth-1" } });
     expect(h.issueLinkInvite).toHaveBeenCalledTimes(1);
+  });
+
+  it("a number freed by closing an account passes the duplicate check again", async () => {
+    // Held: refused. Closing clears users.phone, so nobody holds it any more.
+    h.phoneHolders.add("+919876543210");
+    const refused = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(refused.ok).toBe(false);
+    h.phoneHolders.delete("+919876543210");
+    const allowed = await inviteEmployeeAction(NO_EMAIL_INPUT);
+    expect(allowed.ok).toBe(true);
   });
 
   it("the hidden address is never returned by the action", async () => {

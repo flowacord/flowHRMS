@@ -668,6 +668,46 @@ export async function decideMobileChange(
  * Leaving
  * --------------------------------------------------------------------- */
 
+/** Cancel one pending request, its votes and tiles, and record it. The caller holds the lock. */
+async function cancelPendingRequest(
+  tx: Tx,
+  requestId: string,
+  userId: string,
+  tenantIds: readonly string[],
+  now: Date,
+  decisionNote: string,
+): Promise<void> {
+  await tx.mobileChangeRequest.updateMany({
+    where: { id: requestId, status: "PENDING" },
+    data: { status: "CANCELLED", decidedAt: now, decisionNote },
+  });
+  await tx.mobileChangeVote.updateMany({
+    where: { requestId, decision: "PENDING" },
+    data: { decision: "CANCELLED", decidedAt: now },
+  });
+  await resolveTiles(tx, requestId, "Cancelled", null);
+  await auditEach(tx, tenantIds, { userId: null, type: "SYSTEM" }, {
+    action: "user.mobile_change_cancelled",
+    entityId: userId,
+    metadata: { requestId, reason: decisionNote },
+  });
+}
+
+/**
+ * Cancel the person's pending number change, whatever company it is waiting
+ * on (closing an account, §6.8). Takes the locks in the usual order (the
+ * person's row, then the request) and does nothing if no request is pending
+ * once they are held — so it is safe after applyLeaving has already
+ * cancelled it.
+ */
+export async function cancelOpenMobileChangeFor(userId: string, tx: Tx, decisionNote: string): Promise<void> {
+  const open = await tx.mobileChangeRequest.findFirst({ where: { userId, status: "PENDING" }, select: { id: true } });
+  if (!open) return;
+  if ((await lockRequest(tx, userId, open.id)) !== "PENDING") return;
+  const votes = await tx.mobileChangeVote.findMany({ where: { requestId: open.id }, select: { tenantId: true } });
+  await cancelPendingRequest(tx, open.id, userId, votes.map((v) => v.tenantId), new Date(), decisionNote);
+}
+
 export const MOBILE_CHANGE_NO_LONGER_AVAILABLE = "The new number is no longer available.";
 
 /**
@@ -710,22 +750,8 @@ export async function dropMobileChangeVotesFor(userId: string, tenantId: string,
     tx.mobileChangeVote.findMany({ where: { requestId: open.id }, select: { tenantId: true } }),
   ]);
 
-  const cancel = async (decisionNote: string) => {
-    await tx.mobileChangeRequest.updateMany({
-      where: { id: open.id, status: "PENDING" },
-      data: { status: "CANCELLED", decidedAt: now, decisionNote },
-    });
-    await tx.mobileChangeVote.updateMany({
-      where: { requestId: open.id, decision: "PENDING" },
-      data: { decision: "CANCELLED", decidedAt: now },
-    });
-    await resolveTiles(tx, open.id, "Cancelled", null);
-    await auditEach(tx, votes.map((v) => v.tenantId), { userId: null, type: "SYSTEM" }, {
-      action: "user.mobile_change_cancelled",
-      entityId: userId,
-      metadata: { requestId: open.id, reason: decisionNote },
-    });
-  };
+  const cancel = (decisionNote: string) =>
+    cancelPendingRequest(tx, open.id, userId, votes.map((v) => v.tenantId), now, decisionNote);
 
   if (user?.status === "DELETED") return cancel("The account was closed.");
   if (remaining.length === 0) return cancel("They left every company.");
