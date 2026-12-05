@@ -35,6 +35,9 @@ export const ACTION_KINDS = [
   // Work after the automatic check-out asks the reviewers to approve the
   // minutes. Recipients are named explicitly when the tile is raised.
   "OVERTIME_REQUEST",
+  // A colleague's locked mobile number is to be changed; each company the
+  // person belongs to decides on its own tile.
+  "MOBILE_CHANGE",
 ] as const;
 
 export type ActionKind = (typeof ACTION_KINDS)[number];
@@ -86,6 +89,11 @@ export const APPROVE_INLINE: Record<
     allowed: false,
     because: "Approving means deciding the minutes that count.",
   },
+  // The reviewer should see the old and new number and the reason first.
+  MOBILE_CHANGE: {
+    allowed: false,
+    because: "Changing a number needs a look at who asked and why.",
+  },
 };
 
 /** What the button that leaves the tile should say. */
@@ -107,6 +115,8 @@ export function openLabel(kind: ActionKind): string {
       return "Review trip";
     case "OVERTIME_REQUEST":
       return "Review overtime";
+    case "MOBILE_CHANGE":
+      return "Review number change";
   }
 }
 
@@ -128,4 +138,5 @@ export const MODULE_FOR_KIND: Record<ActionKind, ModuleKey> = {
   EXPENSE_CLAIM: "EXPENSES",
   FIELD_TRIP: "FIELD_VISITS",
   OVERTIME_REQUEST: "ATTENDANCE",
+  MOBILE_CHANGE: "EMPLOYEES",
 };

@@ -13,6 +13,8 @@
     "sample-data": "tsx --tsconfig scripts/tsconfig.json scripts/sample-data.ts",
     "create-tenant": "tsx --tsconfig scripts/tsconfig.json scripts/create-tenant.ts",
     "delete-tenant": "tsx --tsconfig scripts/tsconfig.json scripts/delete-tenant.ts",
+    "mobile-precheck": "tsx --tsconfig scripts/tsconfig.json scripts/mobile-precheck.ts",
+    "mobile-maintenance": "tsx --tsconfig scripts/tsconfig.json scripts/mobile-maintenance.ts",
     "reissue-invite": "tsx --tsconfig scripts/tsconfig.json scripts/reissue-invite.ts",
     "publish-notices": "tsx --tsconfig scripts/tsconfig.json scripts/publish-notices.ts",
     "setup-storage": "tsx --tsconfig scripts/tsconfig.json scripts/setup-storage.ts",

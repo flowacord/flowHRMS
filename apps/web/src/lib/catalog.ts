@@ -261,6 +261,8 @@ export const PERMISSIONS = [
   // data. Reporting managers and department heads see their own people
   // without it; this is for seeing everyone.
   { key: "fieldvisits.view", name: "See everyone's field visits", isSensitive: true },
+  // Mobile numbers are locked; changing one needs a company's approval.
+  { key: "employees.mobile_change.approve", name: "Approve mobile number changes", isSensitive: true },
 ] as const;
 
 export type PermissionKey = (typeof PERMISSIONS)[number]["key"];
@@ -342,6 +344,7 @@ export const ROLE_TEMPLATES: ReadonlyArray<{
       "expenses.approve",
       "expenses.view",
       "fieldvisits.view",
+      "employees.mobile_change.approve",
     ],
   },
   {
@@ -364,6 +367,7 @@ export const ROLE_TEMPLATES: ReadonlyArray<{
       "expenses.approve",
       "expenses.view",
       "fieldvisits.view",
+      "employees.mobile_change.approve",
     ],
   },
   {
@@ -385,6 +389,7 @@ export const ROLE_TEMPLATES: ReadonlyArray<{
       "reports.view",
       "expenses.approve",
       "expenses.view",
+      "employees.mobile_change.approve",
     ],
   },
   {
