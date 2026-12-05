@@ -100,7 +100,7 @@ describe("employees GET", () => {
     const body = await res.json();
     expect(body.data).toHaveLength(2);
     for (const e of body.data) expect(e.phone).toMatch(MASK_OR_NOT_SET);
-    expect(body.data[0].phone).toBe("+91 XXXXXXXX23");
+    expect(body.data[0].phone).toBe("+91 XXXXXXXX77");
     expect(JSON.stringify(body)).not.toContain("7000000077");
   });
 
@@ -136,7 +136,7 @@ describe("account", () => {
   it("GET masks", async () => {
     const res = await accountGET(new NextRequest("http://localhost/api/v1/account"));
     const body = await res.json();
-    expect(body.data.phone).toBe("+91 XXXXXXXX23");
+    expect(body.data.phone).toBe("+91 XXXXXXXX77");
     expect(JSON.stringify(body)).not.toContain("7000000077");
   });
 
@@ -175,7 +175,7 @@ describe("account", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.ok).toBe(true);
-    expect(body.data.phone).toBe("+91 XXXXXXXX23");
+    expect(body.data.phone).toBe("+91 XXXXXXXX77");
     expect(h.db.user.update).toHaveBeenCalledTimes(1);
     const data = h.db.user.update.mock.calls[0][0].data;
     expect(data).toEqual({ displayName: "New Name" });
