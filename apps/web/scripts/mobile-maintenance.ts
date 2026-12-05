@@ -21,6 +21,7 @@ import { config as loadEnv } from "dotenv";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { maskMobile } from "@flowhrms/validation";
 import { PrismaClient } from "../src/generated/prisma/client";
+import { PHONE_FORMAT_PATTERN } from "../src/lib/users/mobile-rules";
 import { withMobileChangeAllowance } from "../src/lib/users/mobile-lock";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
@@ -39,7 +40,7 @@ if (!userId || !phone || !reason) {
   console.error('Required: --user <id> --phone <+91…> --reason "<text>"   (add --confirm to apply)');
   process.exit(1);
 }
-if (!/^\+91[6-9][0-9]{9}$/.test(phone)) {
+if (!new RegExp(PHONE_FORMAT_PATTERN).test(phone)) {
   console.error("Refused: the number must be +91 followed by ten digits starting 6, 7, 8 or 9.");
   process.exit(1);
 }

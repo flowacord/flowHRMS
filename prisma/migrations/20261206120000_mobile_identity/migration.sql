@@ -123,7 +123,7 @@ CREATE TRIGGER users_phone_lock
   EXECUTE FUNCTION users_phone_lock();
 
 -- The permission that lets a company's people approve a colleague's mobile
--- number change, with its default grants (Owner, Super Admin, Admin, HR).
+-- number change, with its default grants (Owner, Super Admin, Admin, HR, Manager, Team Leader; managers and team leaders decide only within their reporting line, enforced in the app).
 INSERT INTO "permissions" ("id", "key", "name", "isSensitive")
 VALUES (gen_random_uuid(), 'employees.mobile_change.approve', 'Approve mobile number changes', true)
 ON CONFLICT ("key") DO NOTHING;
@@ -132,5 +132,5 @@ INSERT INTO "role_permissions" ("roleId", "permissionId")
 SELECT r."id", p."id"
 FROM "roles" r
 JOIN "permissions" p ON p."key" = 'employees.mobile_change.approve'
-WHERE r."isSystem" = true AND r."key" IN ('OWNER', 'SUPER_ADMIN', 'ADMIN', 'HR')
+WHERE r."isSystem" = true AND r."key" IN ('OWNER', 'SUPER_ADMIN', 'ADMIN', 'HR', 'MANAGER', 'TEAM_LEADER')
 ON CONFLICT DO NOTHING;

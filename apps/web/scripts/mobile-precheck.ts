@@ -19,6 +19,7 @@
 import { config as loadEnv } from "dotenv";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../src/generated/prisma/client";
+import { PHONE_FORMAT_PATTERN } from "../src/lib/users/mobile-rules";
 
 loadEnv({ path: [".env.local", ".env"], quiet: true });
 
@@ -31,7 +32,7 @@ const db = new PrismaClient({
 async function main() {
   const badFormat = await db.$queryRaw<{ id: string }[]>`
     SELECT id FROM users
-    WHERE NOT (phone IS NULL OR phone ~ '^\+91[6-9][0-9]{9}$')
+    WHERE NOT (phone IS NULL OR phone ~ ${PHONE_FORMAT_PATTERN})
     ORDER BY id`;
   const missing = await db.$queryRaw<{ id: string }[]>`
     SELECT id FROM users

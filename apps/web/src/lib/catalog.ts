@@ -409,13 +409,14 @@ export const ROLE_TEMPLATES: ReadonlyArray<{
       "tasks.reassign",
       "reports.view",
       "expenses.view",
+      "employees.mobile_change.approve",
     ],
   },
   {
     key: "TEAM_LEADER",
     name: "Team Leader",
     description: "Assigns and reviews work in their team.",
-    permissions: ["employees.view", "attendance.view", "tasks.view", "tasks.manage"],
+    permissions: ["employees.view", "attendance.view", "tasks.view", "tasks.manage", "employees.mobile_change.approve"],
   },
   {
     key: "EMPLOYEE",
