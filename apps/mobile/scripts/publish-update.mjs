@@ -15,8 +15,16 @@
  *   can never point everyone's app at the wrong server.
  * - FLOWHRMS_PUBLISHING_UPDATE=1 makes app.config.ts take the maps and push
  *   flags from ota-flags.json instead of keys this computer doesn't have.
- * - It refuses uncommitted changes, and production updates from any branch
- *   but main: what is on phones must be what is in the repository.
+ * - It refuses uncommitted changes, and production updates from anything
+ *   but main: what is on phones must be what is in the repository. A
+ *   detached checkout of a commit that is on a remote main counts as main,
+ *   so it can run from a clean worktree (the main folder often has untracked
+ *   files).
+ * - It passes `--environment development`: today's eas-cli demands an
+ *   environment, and the EAS "development" environment is empty on purpose.
+ *   Never "production": that one holds GOOGLE_MAPS_IOS_API_KEY, which
+ *   app.config.ts would copy into the public update manifest. Any Google key
+ *   in this computer's environment is dropped for the same reason.
  */
 import { execSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -39,7 +47,13 @@ if (!message) stop('add a short description, e.g. npm run update:production -- "
 const git = (cmd) => execSync(`git ${cmd}`, { cwd: appDir, encoding: "utf8" }).trim();
 if (git("status --porcelain")) stop("there are uncommitted changes. Commit them first; phones must run what is in the repository.");
 const branch = git("rev-parse --abbrev-ref HEAD");
-if (channel === "production" && branch !== "main") stop(`production updates go out from main only (this is ${branch}).`);
+const onRemoteMain = () =>
+  git("branch -r --contains HEAD")
+    .split(/\r?\n/)
+    .some((line) => /\/main$/.test(line.trim()));
+if (channel === "production" && branch !== "main" && !(branch === "HEAD" && onRemoteMain())) {
+  stop(`production updates go out from main only (this is ${branch}).`);
+}
 
 const eas = JSON.parse(readFileSync(join(appDir, "eas.json"), "utf8"));
 const profileEnv = eas.build?.[channel]?.env ?? {};
@@ -48,12 +62,26 @@ for (const name of ["EXPO_PUBLIC_API_URL", "EXPO_PUBLIC_SUPABASE_URL", "EXPO_PUB
 }
 
 const env = { ...process.env, ...profileEnv, EXPO_NO_DOTENV: "1", FLOWHRMS_PUBLISHING_UPDATE: "1" };
-console.log(`Publishing to "${channel}" from ${branch} @ ${git("rev-parse --short HEAD")}`);
+for (const name of Object.keys(env)) {
+  if (/^GOOGLE_(MAPS|SERVICES)/i.test(name)) delete env[name];
+}
+console.log(`Publishing to "${channel}" from ${branch === "HEAD" ? "main (detached)" : branch} @ ${git("rev-parse --short HEAD")}`);
 console.log(`Server: ${profileEnv.EXPO_PUBLIC_API_URL}`);
 
+// On Windows the command runs through a shell, which splits an unquoted
+// message into words; quote it (and drop quotes inside it) there.
+const onWindows = process.platform === "win32";
+const messageArg = onWindows ? `"${message.replace(/"/g, "'")}"` : message;
 const run = spawnSync(
   "npx",
-  ["eas-cli", "update", "--channel", channel, "--platform", "all", "--message", message],
-  { cwd: appDir, env, stdio: "inherit", shell: process.platform === "win32" },
+  [
+    "eas-cli", "update",
+    "--channel", channel,
+    "--environment", "development",
+    "--platform", "all",
+    "--non-interactive",
+    "--message", messageArg,
+  ],
+  { cwd: appDir, env, stdio: "inherit", shell: onWindows },
 );
 process.exit(run.status ?? 1);
