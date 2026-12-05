@@ -162,6 +162,30 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 ## 5. Current state (26-10-2026)
 
+**Overtime system built 05-12-2026: branch `attendance/overtime`, NOT merged and NOT pushed; its migration IS applied to live (owner's OK)**
+- Where: worktree `C:\dev\FlowHRMS-overtime` on the Office PC, branch `attendance/overtime`, 23 local commits on top of flowacord/main `f3c3d8c` (head `8df47fe`). Spec `docs/superpowers/specs/2026-12-05-overtime-design.md`, plan `docs/superpowers/plans/2026-12-05-overtime.md` (both on the branch).
+- What it does (web and phone):
+  - automatic check-out at the person's own shift end, plus a company "last check-out time" (the cut-off) after which everyone is checked out;
+  - an Overtime switch, plus settings for the minimum overtime, the reminder delay, the rate per hour and the outside-area alert, with per-person rate overrides;
+  - checking in again after the automatic check-out starts overtime. It needs the person inside the work area, and it sends a request to their reporting manager, department head, HR and owners. The first decision wins, and only approved overtime counts;
+  - the after-hours watch. The phone keeps recording after the automatic check-out while the person stays inside the area, and stops when they leave or at the cut-off. A reminder push goes out after the set delay;
+  - overtime minutes are split into inside, outside and no-location. The approver sets the paid minutes, which default to the inside minutes;
+  - "How a day is counted": by shift, or by hours. Hours mode means a full day = the shift length, late arrivals made up are not late, and short days are marked Short;
+  - time spent outside the area during the normal shift is flagged to admins above the limit;
+  - payroll pays approved overtime as an "Overtime" earning (internal key `approved_overtime`). Undecided or still-running overtime blocks payroll Approve.
+- Screens:
+  - web: Attendance → Overtime (queue, month summary, CSV), "My overtime" on the employee page, and "Team overtime" on /attendance for approvers without admin access;
+  - phone: the Overtime screen (Mine / Team / Summary), "Start overtime" on the home tab and the attendance tab, and the settings card in Attendance rules.
+- Live DB, 05-12-2026, owner's OK: migration `20261205120000_overtime` applied (additive only: `PunchKind`/`OvertimeStatus` enums, `attendance_punches.kind` default REGULAR, `tenant_memberships.overtimeRatePerHour`, table `overtime_requests`, action kind `OVERTIME_REQUEST`), and `setup-rls.ts` run (RLS on 76 of 76 tables). The live app code does not use these yet, so nothing changed for customers.
+- Checks: 1772 web unit tests pass, and web and mobile tsc are clean. Each of the 12 tasks was reviewed, plus a final whole-branch review whose 9 findings were fixed and re-reviewed. No browser check yet. The phone code is checked by tsc only.
+- **Open before merging (the owner decides):**
+  1. Privacy: after the automatic check-out, if someone leaves, comes back and THEN starts overtime, the location points of the trip away are still kept. The recommended fix applies the same "stop at the first two outside points" cut to the points before the overtime start.
+  2. A rare race (approve while it finishes, then a database error) can leave an approved request with no minutes, which blocks payroll for good. The recommended fix is a one-line self-heal.
+  3. The spec's "late time made up" note on hours-mode days is not built on web or phone.
+  4. Merge and push need the owner's OK. A phone build or OTA update is needed for the phone screens.
+- Rulings made for the owner during the build: see §7 (05-12-2026 lines). Among them, settings refuse a last check-out time that falls inside any shift, so companies with both day and night shifts can't set one until per-shift cut-offs exist.
+- **Security, found 05-12-2026:** commit `51175a1` (Rishabh) added `staging-logins.local.txt` (emails, passwords, roles) to the PUBLIC repo flowacord/flowHRMS. Remove it and change those passwords. Deleting it doesn't remove it from git history.
+
 **Security fix merged 26-10-2026 (owner's OK) — main `1a402f3` on both remotes**
 - Branch `security/mobile-hardening` was built on Rishabh's `feature/Mobile_App` (`9414fb0`), fixed in `319781b`, and merged with `--no-ff`. `9414fb0` itself was not on main before this merge; its 4 `20261017*` migrations were already applied on the live DB (checked read-only 26-10).
 - Owner's decisions (26-10): keep Cloudinary but make files private; repair Rishabh's live-DB tests, don't replace them; delete the risky scripts. NOT chosen: bringing back the forgot-password link, limiting new companies.
@@ -352,6 +376,15 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 03-12-2026: Run `npx prisma generate` from the repo ROOT (`prisma.config.ts` → `prisma/schema.prisma`). From `apps/web` it can't find the schema, and a stale client shows dozens of false tsc errors in `lib/route/service.ts`.
 - 03-12-2026: The Field visits → Routes team list shows each day's STORED summary (`route_days`: distance, flags, summary), recomputed only when that phone uploads points. The day page re-analyses live. After a change to `lib/route/analyse.ts`, days already stored keep their old numbers and wording until the phone sends again, so the list and the day page can disagree. Re-summarising stored days is a live write (owner's OK).
 - 03-12-2026: Route signal STOPPED with detail `no_consent` means the phone was recording and stopped because route sharing ended: the person's own "Stop sharing my route" or the consent being withdrawn. CONSENT_MISSING alone means it was never on. Read the detail (`RouteSignalIn.detail`) before choosing the wording.
+- 05-12-2026: Overtime's cut-off for a visit is the first occurrence of the company's last check-out time AFTER THE DAY'S FIRST CHECK-IN (`cutoffAfter`), used everywhere: the auto check-out cap, the overtime window, closing overtime, the watch. More than MAX_OPEN_VISIT_HOURS after check-in means no cut-off (no watch, no overtime that day).
+- 05-12-2026: Overtime started after midnight belongs to the PREVIOUS day's record. `overtimeAtCheckIn` (`lib/overtime/punch.ts`, shared by web and phone) looks at the latest earlier record whose overtime window contains now. Check-out finds the open overtime punch there.
+- 05-12-2026: Overtime is effectively OFF while Attendance → Permitted-area check (`geofence`) is off, whatever the stored switch says (`overtimeIsOn`). Check-in then behaves as before the feature. Turning overtime ON needs the check; unrelated saves don't.
+- 05-12-2026: Settings refuse a last check-out time strictly inside any shift (overnight-aware, e.g. 23:00 inside 22:00–06:00). They also refuse turning overtime off, clearing the time, or turning auto check-out off while anyone has an overtime visit open. The shift editor is NOT checked against the stored time.
+- 05-12-2026: Settle is lazy (no scheduler). It now also runs company-wide on the Overtime page, `GET /api/v1/overtime`, and payroll calculate/approve. It closes open overtime visits even with auto check-out off (cut-off, else check-in + 18 h), and finishes any request whose punch is closed but `toAt` is null.
+- 05-12-2026: During the after-hours watch, `GET /api/v1/route/status` says `record: false` plus `watch: {until}`. Old phone builds therefore stop, and new builds keep an already-running recording (never start one) with no pill. After-hours points are kept only up to the first two consecutive outside points. Points before an overtime start are not cut yet (open item, §5).
+- 05-12-2026: Payroll's overtime earning key is `approved_overtime`. Company pay items can't use it (`componentSchema`). A run calculated before an overtime change shows as changed and must be recalculated before Approve.
+- 05-12-2026: To run Prisma or scripts from a worktree against live without creating a `.env`, load the main folder's env inside node and filter URLs out of the output: `node -e "require('dotenv').config({path:'C:/dev/FlowHRMS/.env.local',quiet:true}); require('child_process').execSync('npx prisma migrate status',{stdio:'inherit',env:process.env})"`. Run `migrate status` first, so only the intended migration is pending.
+- 05-12-2026: Live now has migration `20261205120000_overtime`, but main's folder doesn't have it until `attendance/overtime` is merged. `prisma migrate status` from main will list it as applied but missing locally. That's expected; don't "fix" it.
 - 06-11-2026: Hostinger's cron server runs in UTC. Jobs: push every minute; account purge `30 21 * * 0,3` (Mon/Thu 03:00 IST); orphaned-file sweep `30 22 * * 6` (Sun 04:00 IST), report-only until `ORPHAN_CLEANUP_DELETE=on`. They share `CRON_SECRET` (Bearer); logs in `$HOME/cron-*.log`.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
 
@@ -384,7 +417,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 04-12-2026 · FlowHRMS · (this) · Handbook only: iOS release paused on Apple's account migration; Maps key, screenshots, `.easignore`, resume steps (Office PC)
+- 05-12-2026 · FlowHRMS · (this) · Handbook only: record the overtime build (branch `attendance/overtime`, not merged), the live migration, the overtime gotchas, and the leaked staging-logins file (Office PC)
+- 05-12-2026 · FlowHRMS · (no commit, live DB) · Owner's OK: migration `20261205120000_overtime` applied to live from the `attendance/overtime` worktree, and `setup-rls.ts` run (76 of 76 tables). Additive only, and not used by the live code yet (Office PC)
+- 05-12-2026 · FlowHRMS · 8df47fe · Branch `attendance/overtime` (23 local commits from 5de238e, on flowacord/main f3c3d8c): the overtime system (§5). NOT merged, NOT pushed (Office PC)
+- 04-12-2026 · FlowHRMS · 38dd1c9 · Handbook only: iOS release paused on Apple's account migration; Maps key, screenshots, `.easignore`, resume steps (Office PC)
 - 04-12-2026 · FlowHRMS · 91753ac · App Help: the "How is my location used at check-in?" answer no longer has the background-location sentence ("…unless your company has switched route tracking on for you and you agreed…"), owner's instruction. LOCAL main, not pushed (Office PC)
 - 04-12-2026 · FlowHRMS · 2a2c542 · App: iOS permission reasons cut to one short line each, owner's wording — location "FlowHRMS uses your location for attendance and field visits." / always "…during working hours for attendance and field visits." / motion "FlowHRMS uses motion during working hours for attendance and field visits." (were "If your company tracks your route and you agree…"). Native only, needs a store build. LOCAL main, not pushed. Also local, unpushed, from another session: bab8fce (version/build/commit at the bottom of the Menu), b42cd75 (no route-sharing screen at check-in). Mobile tsc clean (Office PC)
 - 04-12-2026 · FlowHRMS · e521061 · Handbook only: the project moved to flowacord/flowHRMS and the live site to AWS; new deploy steps (Office PC)
@@ -525,5 +561,10 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
   - Blocked: developer.apple.com/account shows the membership (team AL7B6JC74C, Individual) mid-migration to an organization with benefits disabled; the owner decides whether to finish it or ask Apple Support to withdraw it.
   - Resume: (1) owner runs `cd C:\dev\FlowHRMS\apps\mobile; npx eas-cli@latest build --platform ios --profile production --auto-submit`, Apple login Y (owner types password + 2FA), Y to certificate, profile, push key, ASC API key; (2) check the build is on the latest main commit; (3) attach the build to 1.0 and press Add for Review (owner approved) — stop before Submit to App Review; (4) owner records the demo video on a TestFlight internal build, attaches it under App Review Information, then submits when they say. EAS remote buildNumber is already 2 (attempts that stopped before upload still used numbers). OTA works in this build (expo-updates, channel production, runtimeVersion = app version).
   - Owner, 04-12-2026: route tracking is automatic and mandatory; show users no tracking wording beyond iOS's required one-line reasons; store listing unchanged. App Privacy answers stay accurate (location collected, linked, app functionality).
+
+- Session 05-12-2026 (overtime system):
+  - The owner approved the design ("build everything you have suggested… customised provision for overtime per hour rate", and "everything available on the web app should be on the phone app"). It was built with subagent-driven development in worktree `C:\dev\FlowHRMS-overtime` (branch `attendance/overtime`). Scratch files are in its git-ignored `.superpowers/sdd/2026-12-05-overtime/` (ledger with every ruling and deferred minor).
+  - That worktree has no `.env` on purpose; tests run offline. The live migration was applied from it by loading the main folder's env inside node (§7).
+  - Still to do: the owner's decision on the 2 open fixes (§5), merge and push with the OK, a browser check with a test company once merged locally, a phone OTA or build, and sharing the users' PDF handbook (made this session, kept outside git at `C:\dev\FlowHRMS\handbooks\`).
 
 ### (next computer — add a dated section here)
