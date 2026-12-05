@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Prisma } from "@/generated/prisma/client";
 import { getDb } from "@/lib/db";
-import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { logFailure } from "@/lib/security/log-failure";
 import { dropMobileChangeVotesFor } from "@/lib/users/mobile-change/service";
 
 type Tx = Prisma.TransactionClient;
@@ -56,16 +56,27 @@ export async function applyLeaving(
 }
 
 /**
- * Best effort: end their open sessions too. Access is already refused on
- * their next request, because a session needs an active membership
- * (src/lib/auth/session.ts).
+ * Signs the person out on every device: deletes all their Supabase Auth
+ * sessions (their refresh tokens go with them, ON DELETE CASCADE). This is
+ * what Supabase's own global sign-out does. Every web page and /api/v1
+ * request checks the token with auth.getUser(), which refuses a token whose
+ * session is gone, so it takes effect on their next request.
+ *
+ * Supabase's admin API has no "sign out user X" call: admin.signOut() takes
+ * the user's own JWT. This used to pass a user id there, which always failed
+ * silently, so resets, leavers and closed accounts stayed signed in.
+ *
+ * Best effort: a failure is logged (name and code only) and never stops the
+ * reset, leaving or closure. For leavers access is refused anyway, because a
+ * session needs an active membership (src/lib/auth/session.ts).
  */
 export async function endSessions(authUserId: string | null): Promise<void> {
   if (!authUserId) return;
-  const admin = getSupabaseAdmin();
-  await admin?.auth.admin.signOut(authUserId, "global").catch(() => {
-    // The membership check already denies access.
-  });
+  try {
+    await getDb().$executeRaw`DELETE FROM auth.sessions WHERE user_id = ${authUserId}::uuid`;
+  } catch (err) {
+    logFailure("endSessions", err);
+  }
 }
 
 /** Active owners in the company other than `membershipId`. */

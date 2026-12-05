@@ -21,6 +21,7 @@ import {
 import { maskMobile } from "@flowhrms/validation";
 import { MaskedMobile } from "@/components/users/MaskedMobile";
 import { canSearchByMobile } from "@/lib/users/mobile-reveal";
+import { mobileSearchConditions } from "@/lib/users/mobile-search";
 import { EmployeeSearch } from "./EmployeeSearch";
 import { ExpiredInvites } from "./ExpiredInvites";
 import { expiredInvites } from "@/lib/invites/expired";
@@ -75,6 +76,13 @@ export default async function AdminEmployeesPage({
   const visible = visibleIds(await loadRecordScope(session), session.membership.id);
   const scopeWhere = visible ? { id: { in: visible } } : {};
 
+  // Fuzzy number match (lib/users/mobile-search.ts), only for someone who
+  // could Show everyone listed: a number search rebuilds numbers digit by digit.
+  const phoneConditions =
+    query.length >= 2 && canSearchByMobile(session) && !devFixtureOffline()
+      ? await mobileSearchConditions(getDb(), query, session.tenant.id)
+      : [];
+
   const members = devFixtureOffline()
     ? []
     : await getDb().tenantMembership.findMany({
@@ -87,9 +95,7 @@ export default async function AdminEmployeesPage({
             ? {
                 OR: [
                   { user: { displayName: { contains: query, mode: "insensitive" } } },
-                  // Only for someone who could Show everyone listed: a
-                  // number search rebuilds numbers digit by digit.
-                  ...(canSearchByMobile(session) ? [{ user: { phone: { contains: query } } }] : []),
+                  ...phoneConditions.map((user) => ({ user })),
                   { user: { email: { contains: query, mode: "insensitive" } } },
                   { employeeCode: { contains: query, mode: "insensitive" } },
                 ],

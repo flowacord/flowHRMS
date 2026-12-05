@@ -102,7 +102,7 @@ export default async function SignInPage({
         <div className="w-[min(400px,100%)]">
           <h1 className="m-h2 mb-2 text-[30px]">Sign in</h1>
           <p className="mb-[30px] text-[14.5px] text-[color:var(--m-muted)]">
-            Use the email your company registered.
+            Use your email or mobile number.
           </p>
 
           {noAccess && (

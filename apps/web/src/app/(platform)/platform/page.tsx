@@ -14,6 +14,7 @@ import { CompanyStatusFilter, type CompanyStatusFilterValue } from "./CompanySta
 import { CompanySearch } from "./CompanySearch";
 import type { Prisma } from "@/generated/prisma/client";
 import { accessState } from "@/lib/billing/pricing";
+import { mobileSearchConditions, mobileSearchDigits } from "@/lib/users/mobile-search";
 
 export const metadata: Metadata = { title: "Companies" };
 
@@ -73,25 +74,32 @@ function tenantStatus(key: Row["status"]): Status {
 
 /**
  * What a search looks in: the company's own details, and every person in it
- * (not Flowacord's hidden support member). Typed digits also match mobiles
- * however they were typed ("98765 43210", "+91 98765…", "098765…").
+ * (not Flowacord's hidden support member). Typed digits also match mobiles,
+ * fuzzily (lib/users/mobile-search.ts): any format, partial, or one digit
+ * off; at least 4 digits here, because the search spans every company.
  *
  * The number match is kept on purpose: this page is for Flowacord platform
  * admins only, who may Show any owner's number and look companies up by a
  * caller's number. It is not a company session, so the support-session and
  * role limits on number search (canSearchByMobile) do not apply here.
  */
-function personWhere(q: string): Prisma.TenantMembershipWhereInput {
+function personWhere(q: string, phone: Prisma.UserWhereInput[]): Prisma.TenantMembershipWhereInput {
   const text = { contains: q, mode: "insensitive" as const };
-  let digits = q.replace(/\D/g, "");
-  if (digits.length > 10 && digits.startsWith("91")) digits = digits.slice(2);
-  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
-  const person: Prisma.UserWhereInput[] = [{ displayName: text }, { email: text }];
-  if (digits.length >= 4) person.push({ phone: { contains: digits } });
+  const person: Prisma.UserWhereInput[] = [{ displayName: text }, { email: text }, ...phone];
   return { status: { not: "SUPPORT" }, user: { OR: person } };
 }
 
-function searchWhere(q: string): Prisma.TenantWhereInput {
+/** The fuzzy number conditions for a platform search (4+ digits). */
+async function platformPhoneConditions(
+  db: ReturnType<typeof getDb>,
+  q: string,
+): Promise<Prisma.UserWhereInput[]> {
+  const digits = mobileSearchDigits(q);
+  if (!digits || digits.length < 4) return [];
+  return mobileSearchConditions(db, q, null);
+}
+
+function searchWhere(q: string, phone: Prisma.UserWhereInput[]): Prisma.TenantWhereInput {
   const text = { contains: q, mode: "insensitive" as const };
   return {
     OR: [
@@ -100,7 +108,7 @@ function searchWhere(q: string): Prisma.TenantWhereInput {
       { billingName: text },
       { billingGstin: text },
       { addressCity: text },
-      { memberships: { some: personWhere(q) } },
+      { memberships: { some: personWhere(q, phone) } },
     ],
   };
 }
@@ -148,9 +156,10 @@ export default async function PlatformCompaniesPage({
     all: byStatus.reduce((sum, g) => sum + g._count._all, 0),
   };
 
+  const phone = searching ? await platformPhoneConditions(db, q) : [];
   const tenants = await db.tenant.findMany({
     where: searching
-      ? searchWhere(q)
+      ? searchWhere(q, phone)
       : filter === "active"
         ? { status: "ACTIVE" }
         : filter === "suspended"
@@ -191,7 +200,7 @@ export default async function PlatformCompaniesPage({
     );
     if (viaPerson.length > 0) {
       const found = await db.tenantMembership.findMany({
-        where: { tenantId: { in: viaPerson.map((t) => t.id) }, ...personWhere(q) },
+        where: { tenantId: { in: viaPerson.map((t) => t.id) }, ...personWhere(q, phone) },
         orderBy: { createdAt: "asc" },
         select: { tenantId: true, user: { select: { displayName: true, email: true } } },
       });

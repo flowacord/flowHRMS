@@ -46,8 +46,8 @@ export default function SupportPage() {
         <p>These answer most questions:</p>
         <List>
           <li>
-            <strong className="text-text-primary">Can&apos;t sign in?</strong> Use the email address your company
-            added you with. On the sign-in screen, tap <em>Forgot password</em> to set a new one.
+            <strong className="text-text-primary">Can&apos;t sign in?</strong> Use the email address or mobile number
+            your company added you with. On the sign-in screen, tap <em>Forgot password</em> to set a new one.
           </li>
           <li>
             <strong className="text-text-primary">Check-in says you are not at a permitted place?</strong> Turn on

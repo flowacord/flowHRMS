@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { spawnSync, execFileSync } = require("child_process");
 const { loadAwsEnv } = require("./aws-env.cjs");
+const { checkMigrations } = require("./check-migrations.cjs");
 
 const ROOT = path.resolve(__dirname, "..");
 const WEB_DIR = path.join(ROOT, "apps/web");
@@ -20,6 +21,20 @@ function runGit(args) {
 try {
   console.log("Loading production configuration from AWS...");
   const awsEnv = loadAwsEnv();
+
+  // Refuse to build a commit whose migrations the live database lacks
+  // (see check-migrations.cjs). The current release keeps running.
+  console.log("Checking the database has every migration this commit needs...");
+  const migrations = checkMigrations({ ...process.env, ...awsEnv });
+  if (!migrations.ok) {
+    throw new Error(
+      `the live database is missing migration(s): ${migrations.pending.join(", ")}. ` +
+        "Apply them to live first (npx prisma migrate deploy, with the owner's OK), " +
+        "then re-run the FLOWHRMS Production Deployment workflow."
+    );
+  }
+  if (migrations.warning) console.warn(`WARNING: ${migrations.warning}`);
+  else console.log("Database migrations: up to date.");
 
   const commit = runGit(["rev-parse", "--short", "HEAD"]);
   const timestamp = new Date().toISOString().replace(/[-:.TZ]/g, "");
