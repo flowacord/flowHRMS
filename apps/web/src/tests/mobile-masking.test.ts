@@ -206,3 +206,33 @@ describe("attendance roster", () => {
     expect(JSON.stringify(body)).not.toContain("9829011223");
   });
 });
+
+describe("a failure is logged without the number", () => {
+  // A database error can quote the values it was given.
+  const leaky = Object.assign(new Error(`Unique constraint failed: phone=${FULL}`), { code: "P2002" });
+
+  function logged(spy: { mock: { calls: unknown[][] } }): string {
+    return spy.mock.calls.map((c) => c.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : String(a))).join(" ")).join("\n");
+  }
+
+  it("employees GET", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.db.tenantMembership.findMany.mockRejectedValue(leaky);
+    const res = await employeesGET(new NextRequest("http://localhost/api/v1/employees"));
+    expect(res.status).toBe(500);
+    expect(spy).toHaveBeenCalled();
+    expect(logged(spy)).not.toContain("9829011223");
+    expect(logged(spy)).toContain("P2002");
+    spy.mockRestore();
+  });
+
+  it("account GET", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    h.db.user.findUnique.mockRejectedValue(leaky);
+    const res = await accountGET(new NextRequest("http://localhost/api/v1/account"));
+    expect(res.status).toBe(500);
+    expect(spy).toHaveBeenCalled();
+    expect(logged(spy)).not.toContain("9829011223");
+    spy.mockRestore();
+  });
+});

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { indianMobileE164 } from "@flowhrms/validation";
 import { getDb } from "@/lib/db";
+import { normaliseEmail } from "@/lib/invites/policy";
 import { requirePlatformAdmin } from "@/lib/authz/guard";
 import { provisionTenant } from "./provision";
 import { LockoutRefused, redeemLockoutCode } from "./lockout-code";
@@ -19,18 +20,34 @@ export async function createTenantAction(input: {
   name: string;
   ownerName: string;
   ownerEmail: string;
-  /** The owner's mobile, E.164 from the MobileInput. Required. */
+  /**
+   * The owner's mobile, E.164 from the MobileInput. Required for a new
+   * owner; ignored when the email already has an account (they keep theirs).
+   */
   ownerMobile: string;
   slug?: string;
   timezone?: string;
   fromDemoRequestId?: string;
 }): Promise<Result> {
   const session = await requirePlatformAdmin();
-  const mobile = indianMobileE164.safeParse(input.ownerMobile);
-  if (!mobile.success) {
-    return { ok: false, error: mobile.error.issues[0]?.message ?? "Enter the owner's mobile number.", field: "ownerMobile" };
-  }
   const db = getDb();
+
+  // A new owner needs a mobile (their sign-in, locked afterwards). An owner
+  // whose email already has an account keeps the number they have:
+  // provisionTenant would not use a typed one, so it is neither checked nor
+  // passed on (it may even be someone else's), and the result says so.
+  const ownerExists = Boolean(
+    await db.user.findUnique({ where: { email: normaliseEmail(input.ownerEmail) }, select: { id: true } }),
+  );
+  let ownerMobile: string | undefined;
+  if (!ownerExists) {
+    const mobile = indianMobileE164.safeParse(input.ownerMobile);
+    if (!mobile.success) {
+      return { ok: false, error: mobile.error.issues[0]?.message ?? "Enter the owner's mobile number.", field: "ownerMobile" };
+    }
+    ownerMobile = mobile.data;
+  }
+  const mobileIgnored = ownerExists && Boolean(input.ownerMobile?.trim());
 
   const origin =
     process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ??
@@ -40,7 +57,7 @@ export async function createTenantAction(input: {
     name: input.name,
     ownerName: input.ownerName,
     ownerEmail: input.ownerEmail,
-    ownerMobile: mobile.data,
+    ownerMobile,
     slug: input.slug,
     timezone: input.timezone,
     origin,
@@ -65,12 +82,17 @@ export async function createTenantAction(input: {
   revalidatePath("/platform");
   revalidatePath("/platform/enquiries");
 
+  const notes = [
+    result.alsoOwns.length
+      ? `Note: this email already belongs to ${result.alsoOwns.join(", ")}. They now have both.`
+      : "Send the owner the link below. It works once, for 7 days.",
+    mobileIgnored ? "They keep their own mobile number; the one typed here was not used." : null,
+  ];
+
   return {
     ok: true,
     message: `${input.name.trim()} is set up.`,
-    detail: result.alsoOwns.length
-      ? `Note: this email already belongs to ${result.alsoOwns.join(", ")}. They now have both.`
-      : "Send the owner the link below. It works once, for 7 days.",
+    detail: notes.filter(Boolean).join(" "),
     inviteLink: result.inviteLink,
   };
 }

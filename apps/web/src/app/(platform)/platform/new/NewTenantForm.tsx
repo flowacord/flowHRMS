@@ -169,8 +169,7 @@ export function NewTenantForm({
         />
         <MobileInput
           label="Owner's mobile number"
-          required
-          helper="Their sign-in number. It can't be changed later without approval."
+          helper="Their sign-in number, needed for a new owner. It can't be changed later without approval. If this email already has a FlowHRMS account, they keep their own number and this is ignored."
           onChange={setOwnerMobile}
         />
       </div>
@@ -179,10 +178,10 @@ export function NewTenantForm({
         <Button
           size="lg"
           loading={pending}
-          disabled={!name.trim() || !ownerName.trim() || !ownerEmail.trim() || !ownerMobile}
+          disabled={!name.trim() || !ownerName.trim() || !ownerEmail.trim()}
           disabledReason={
-            !name.trim() || !ownerName.trim() || !ownerEmail.trim() || !ownerMobile
-              ? "Company name, owner's name, email and mobile number are all needed."
+            !name.trim() || !ownerName.trim() || !ownerEmail.trim()
+              ? "Company name, owner's name and email are all needed."
               : undefined
           }
           onClick={submit}

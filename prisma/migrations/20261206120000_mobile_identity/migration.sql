@@ -13,9 +13,17 @@
 -- * the request/vote tables for the approved change flow, the password-reset
 --   table, a new ActionRequestKind value, and the approval permission.
 --
--- Run `npm run mobile-precheck` (apps/web) BEFORE applying: the CHECKs fail
--- the migration if any existing user row breaks them. RLS on the new tables
--- is applied by scripts/setup-rls.ts.
+-- BEFORE APPLYING: run `npm run mobile-precheck` (apps/web) and fix every row
+-- it reports. The two CHECKs below fail if any existing user row breaks them.
+-- The whole file runs as one transaction, so such a failure changes nothing
+-- (no enum, table, constraint or trigger is left behind) - but Prisma records
+-- the migration as FAILED and refuses to deploy again until told:
+--   npx prisma migrate resolve --rolled-back 20261206120000_mobile_identity
+-- then fix the rows, re-run the precheck, and deploy again.
+--
+-- The new tables are server-only (Prisma), never read through Supabase's
+-- public API: RLS is switched on with no policies, below, like every other
+-- table (apps/web/scripts/setup-rls.ts lists them too).
 
 -- CreateEnum
 CREATE TYPE "MobileChangeStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED');
@@ -98,6 +106,12 @@ ALTER TABLE "mobile_change_votes" ADD CONSTRAINT "mobile_change_votes_tenantId_f
 
 -- AddForeignKey
 ALTER TABLE "password_resets" ADD CONSTRAINT "password_resets_userId_fkey" FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Not read through Supabase's public API. Locked to the owner like every
+-- other table (apps/web/scripts/setup-rls.ts lists them too).
+ALTER TABLE "mobile_change_requests" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "mobile_change_votes" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "password_resets" ENABLE ROW LEVEL SECURITY;
 
 -- The number rules (hand-written; Prisma cannot express CHECKs or triggers).
 ALTER TABLE "users" ADD CONSTRAINT "users_phone_format"

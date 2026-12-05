@@ -30,6 +30,7 @@ const limiter = new PasswordAttemptLimiter();
  * Helper to resolve the authenticated user and tenant
  */
 import { resolveApiAuth, apiAuthError, type ApiAuthFailure, type ApiAuthSuccess } from "@/lib/auth/api-auth";
+import { logFailure } from "@/lib/security/log-failure";
 
 async function resolveUserContext(req: NextRequest) {
   const auth = await resolveApiAuth(req);
@@ -161,7 +162,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    console.error("[api/v1/account GET]", err);
+    logFailure("[api/v1/account GET]", err);
     return NextResponse.json(
       { ok: false, error: "We couldn't load your account. Try again." },
       { status: 500 }
@@ -302,7 +303,7 @@ export async function PUT(req: NextRequest) {
 
       const updated = await admin.auth.admin.updateUserById(dbUser.authUserId, { password: next });
       if (updated.error) {
-        console.error("[api/v1/account PUT] password update", updated.error);
+        logFailure("[api/v1/account PUT] password update", updated.error);
         return NextResponse.json(
           { ok: false, field: "newPassword", error: "The password couldn't be saved. Try again." },
           { status: 500 }
@@ -329,7 +330,7 @@ export async function PUT(req: NextRequest) {
           });
           await sendMail({ to: email, ...emailBody });
         } catch (mailErr) {
-          console.error("[api/v1/account PUT] password-changed mail", mailErr);
+          logFailure("[api/v1/account PUT] password-changed mail", mailErr);
         }
       }
 
@@ -395,7 +396,7 @@ export async function PUT(req: NextRequest) {
       message: "Nothing to update.",
     });
   } catch (err: unknown) {
-    console.error("[api/v1/account PUT]", err);
+    logFailure("[api/v1/account PUT]", err);
     return NextResponse.json(
       { ok: false, error: "We couldn't update your account. Try again." },
       { status: 500 }
