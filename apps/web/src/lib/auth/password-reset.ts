@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 import { headers } from "next/headers";
-import { NextRequest } from "next/server";
+import { NextRequest, after } from "next/server";
 import { newPassword, parseSignInIdentifier } from "@flowhrms/validation";
 import { getDb } from "@/lib/db";
 import { recordAuditEvent, recordSystemAuditEvent } from "@/lib/audit";
@@ -11,7 +11,7 @@ import { loadRecordScope } from "@/lib/authz/record-scope";
 import { privilegeRank } from "@/lib/catalog";
 import { endSessions } from "@/lib/employees/leaving";
 import { sendMail } from "@/lib/email/send";
-import { passwordResetLinkEmail } from "@/lib/email/templates";
+import { passwordChangedEmail, passwordResetLinkEmail } from "@/lib/email/templates";
 import { appOrigin } from "@/lib/invites/deliver";
 import { generateInviteToken, hashInviteToken, inviteTokenMatches } from "@/lib/invites/token";
 import { whatsappResetUrl } from "@/lib/invites/whatsapp";
@@ -19,6 +19,7 @@ import { checkRateLimit } from "@/lib/security/rate-limiter";
 import { resetTemplateId, sendOtpSms, smsResetConfigured } from "@/lib/sms/msg91";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { showMobileButton } from "@/lib/users/mobile-reveal";
+import type { AppSession } from "@/lib/auth/types";
 import { isHiddenSignInAddress, signInKey } from "@/lib/auth/sign-in-identifier";
 
 /**
@@ -43,6 +44,8 @@ const LINK_EXPIRED = "This link has expired or was already used." as const;
 const CODE_WRONG = "Wrong or expired code." as const;
 const SET_FAILED = "We couldn't set the password just now. Try again in a moment.";
 const RATE_WINDOW_SECONDS = 15 * 60;
+
+class SetPasswordFailed extends Error {}
 
 const COMPANY_WIDE = new Set(["OWNER", "SUPER_ADMIN", "ADMIN", "HR"]);
 
@@ -105,7 +108,7 @@ async function tenantOf(userId: string): Promise<string | null> {
 }
 
 /**
- * Set the password and leave the other sessions. The reset is marked used
+ * Set the password. The reset is marked used
  * BEFORE the password is set, by a conditional update, so two submits at once
  * cannot both win; it is freed again only if the password could not be set.
  */
@@ -134,13 +137,74 @@ async function claimAndSetPassword(
   }
   if (failed) {
     await db.passwordReset.updateMany({ where: { id: resetId }, data: { usedAt: null } });
-    throw new Error(SET_FAILED);
+    throw new SetPasswordFailed();
   }
+  // TODO(sessions): endSessions() calls admin.auth.admin.signOut(authUserId, "global"),
+  // but signOut takes a JWT, not a user id, and its error is swallowed, so this does
+  // NOT end the person's other sessions yet. Pre-existing bug in lib/employees/leaving.ts.
   await endSessions(authUserId);
   return true;
 }
 
 // ----------------------------------------------------------- admin's link
+
+export const RESET_REFUSED = "You can't send a password reset link for this person.";
+
+/**
+ * The ONE gate for "Reset password", used by the employee page (to draw the
+ * button) and by the action (on the press). Null means allowed.
+ *
+ * The password is one Supabase login shared by every company the person
+ * belongs to, so the rank rule looks at ALL their memberships, not just this
+ * company's, and a Flowacord platform admin can never be reset this way.
+ */
+export async function resetPasswordRefusal(
+  session: AppSession,
+  member: {
+    id: string;
+    userId: string;
+    status: string;
+    role: { key: string };
+    user: { phone: string | null; authUserId: string | null; status: string; isPlatformAdmin: boolean };
+  },
+  scope: "all" | ReadonlySet<string>,
+): Promise<string | null> {
+  if (session.support || session.source === "support") return RESET_REFUSED;
+  if (!session.permissions.has("employees.manage")) return RESET_REFUSED;
+  if (!["ACTIVE", "INVITED", "SUSPENDED"].includes(member.status)) return RESET_REFUSED;
+  if (member.user.isPlatformAdmin) return RESET_REFUSED;
+
+  const refusal = adminResetRefusal({
+    actorUserId: session.user.id,
+    targetUserId: member.userId,
+    actorRoleKey: session.membership.roleKey,
+    targetRoleKey: member.role.key,
+  });
+  if (refusal) return refusal;
+
+  // Anyone who holds more access than the actor in any company at all.
+  const all = await getDb().tenantMembership.findMany({
+    where: { userId: member.userId, status: { not: "SUPPORT" } },
+    select: { role: { select: { key: true } } },
+  });
+  const actorRank = privilegeRank(session.membership.roleKey);
+  if (all.some((m: { role: { key: string } }) => privilegeRank(m.role.key) > actorRank)) return RESET_REFUSED;
+
+  const mayHaveNumber = showMobileButton({
+    session,
+    targetUserId: member.userId,
+    hasPhone: Boolean(member.user.phone),
+    screen: "employee",
+    sameCompany: true,
+    inReportingLine: scope === "all" || scope.has(member.id),
+  });
+  if (!mayHaveNumber) return RESET_REFUSED;
+
+  if (!member.user.authUserId || member.user.status === "DELETED") {
+    return "They haven't set up their sign-in yet. Send them their invitation instead.";
+  }
+  return null;
+}
 
 export type AdminResetResult =
   | { ok: true; whatsappUrl: string; emailed: boolean }
@@ -156,9 +220,6 @@ export type AdminResetResult =
 export async function createAdminResetLinkAction(membershipId: string): Promise<AdminResetResult> {
   const { session, decision } = await checkAccess({ module: "EMPLOYEES", permission: "employees.manage" });
   if (!decision.allowed) return { ok: false, error: decision.message ?? "You don't have access to this." };
-  const REFUSED = "You can't send a password reset link for this person.";
-  if (session.support || session.source === "support") return { ok: false, error: REFUSED };
-
   const db = getDb();
   const member = await db.tenantMembership.findFirst({
     where: { id: String(membershipId), tenantId: session.tenant.id, status: { not: "SUPPORT" } },
@@ -166,28 +227,8 @@ export async function createAdminResetLinkAction(membershipId: string): Promise<
   });
   if (!member) return { ok: false, error: "That employee is no longer available." };
 
-  const refusal = adminResetRefusal({
-    actorUserId: session.user.id,
-    targetUserId: member.userId,
-    actorRoleKey: session.membership.roleKey,
-    targetRoleKey: member.role.key,
-  });
+  const refusal = await resetPasswordRefusal(session, member, await loadRecordScope(session));
   if (refusal) return { ok: false, error: refusal };
-
-  const scope = await loadRecordScope(session);
-  const mayHaveNumber = showMobileButton({
-    session,
-    targetUserId: member.userId,
-    hasPhone: Boolean(member.user.phone),
-    screen: "employee",
-    sameCompany: true,
-    inReportingLine: scope === "all" || scope.has(member.id),
-  });
-  if (!mayHaveNumber) return { ok: false, error: REFUSED };
-
-  if (!member.user.authUserId || member.user.status === "DELETED") {
-    return { ok: false, error: "They haven't set up their sign-in yet. Send them their invitation instead." };
-  }
   if (!whatsappResetUrl(member.user.phone, "x")) {
     return { ok: false, error: "Their mobile number can't be used for WhatsApp." };
   }
@@ -277,8 +318,9 @@ export async function completeResetAction(input: { token: string; password: stri
     if (!(await claimAndSetPassword(reset.id, user.authUserId, input.password))) {
       return { ok: false, error: LINK_EXPIRED };
     }
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : SET_FAILED };
+  } catch {
+    // Always this text: what Supabase said is never passed on.
+    return { ok: false, error: SET_FAILED };
   }
   await recordSystemAuditEvent(await tenantOf(user.id), {
     action: "user.password_reset_by_link",
@@ -286,7 +328,34 @@ export async function completeResetAction(input: { token: string; password: stri
     entityId: user.id,
     metadata: { resetId: reset.id },
   });
+  await tellPasswordChanged(user.id);
   return { ok: true };
+}
+
+/** The usual "your password changed" email, only to a real address; best effort. */
+async function tellPasswordChanged(userId: string): Promise<void> {
+  try {
+    const u = await getDb().user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, displayName: true },
+    });
+    if (!u?.email || isHiddenSignInAddress(u.email)) return;
+    const m = await getDb().tenantMembership.findFirst({
+      where: { userId, status: { not: "SUPPORT" } },
+      select: { tenant: { select: { timezone: true } } },
+    });
+    await sendMail({
+      to: u.email,
+      ...passwordChangedEmail({
+        name: u.displayName,
+        at: new Date(),
+        timeZone: m?.tenant?.timezone ?? "Asia/Kolkata",
+        signedOutOthers: false,
+      }),
+    });
+  } catch {
+    // The password is changed either way.
+  }
 }
 
 // ------------------------------------------------------------- SMS code
@@ -331,20 +400,25 @@ export async function requestSmsResetAction(
   const hash = smsCodeHash(user?.id ?? "nobody", code);
 
   if (user?.phone && !limited) {
-    try {
-      const now = new Date();
-      // A new code replaces any earlier one.
-      await db.passwordReset.updateMany({
-        where: { userId: user.id, kind: "SMS_CODE", usedAt: null },
-        data: { usedAt: now },
-      });
-      await db.passwordReset.create({
-        data: { userId: user.id, kind: "SMS_CODE", tokenHash: hash, expiresAt: new Date(now.getTime() + CODE_TTL_MS) },
-      });
-      await sendOtpSms(user.phone.slice(3), code, { templateId: resetTemplateId() });
-    } catch {
-      // Same reply: a failure must not show that the number exists.
-    }
+    const phone = user.phone;
+    const userId = user.id;
+    // After the reply, so a registered number answers as fast as an unknown one.
+    after(async () => {
+      try {
+        const now = new Date();
+        // A new code replaces any earlier one.
+        await db.passwordReset.updateMany({
+          where: { userId, kind: "SMS_CODE", usedAt: null },
+          data: { usedAt: now },
+        });
+        await db.passwordReset.create({
+          data: { userId, kind: "SMS_CODE", tokenHash: hash, expiresAt: new Date(now.getTime() + CODE_TTL_MS) },
+        });
+        await sendOtpSms(phone.slice(3), code, { templateId: resetTemplateId() });
+      } catch {
+        // Nothing to tell the caller: the reply has gone and must not differ.
+      }
+    });
   }
   return { ok: true, next: "code" };
 }
@@ -403,8 +477,9 @@ export async function completeSmsResetAction(input: {
 
   try {
     if (!(await claimAndSetPassword(reset.id, user.authUserId, input.password))) return WRONG;
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : SET_FAILED };
+  } catch {
+    // Always this text: what Supabase said is never passed on.
+    return { ok: false, error: SET_FAILED };
   }
   await recordSystemAuditEvent(await tenantOf(user.id), {
     action: "user.password_reset_by_sms",

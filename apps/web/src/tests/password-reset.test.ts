@@ -14,7 +14,9 @@ type Row = Record<string, unknown> & { id: string };
 const state = vi.hoisted(() => ({
   resets: [] as Array<Record<string, unknown> & { id: string }>,
   users: [] as Array<Record<string, unknown> & { id: string }>,
-  member: null as Record<string, unknown> | null,
+  memberships: [] as Array<Record<string, unknown> & { id: string }>,
+  afterQueue: [] as Array<() => Promise<void> | void>,
+  logs: [] as unknown[][],
   session: null as unknown,
   allowed: true,
   scope: "all" as "all" | Set<string>,
@@ -31,6 +33,12 @@ const state = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({
   headers: async () => new Headers({ "x-forwarded-for": "203.0.113.7" }),
+}));
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (fn: () => Promise<void> | void) => {
+    state.afterQueue.push(fn);
+  },
 }));
 vi.mock("@/lib/authz/guard", () => ({
   checkAccess: async () => ({
@@ -58,6 +66,7 @@ vi.mock("@/lib/security/rate-limiter", async (importOriginal) => ({
 
 function matches(row: Row, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, cond]) => {
+    if (key === "AND") return true;
     const value = row[key];
     if (cond !== null && typeof cond === "object" && !(cond instanceof Date)) {
       const c = cond as Record<string, unknown>;
@@ -105,7 +114,10 @@ vi.mock("@/lib/db", () => {
         state.users.find((u) => matches(u, where)) ?? null,
     },
     tenantMembership: {
-      findFirst: async () => state.member,
+      findFirst: async ({ where }: { where: Record<string, unknown> }) =>
+        state.memberships.find((m) => matches(m, where)) ?? null,
+      findMany: async ({ where }: { where: Record<string, unknown> }) =>
+        state.memberships.filter((m) => matches(m, where)),
     },
     $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
   };
@@ -138,11 +150,21 @@ function sessionFor(roleKey: string, userId = "admin-1") {
   };
 }
 
+async function flush() {
+  const q = state.afterQueue.splice(0);
+  for (const fn of q) await fn();
+}
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 const tokenFrom = (url: string) => decodeURIComponent(/https:\/\/hrms\.example\.test\/reset\?t=([^&\s]+)/.exec(decodeURIComponent(url.split("?text=")[1]!))![1]!);
 
 beforeEach(() => {
-  vi.spyOn(console, "log").mockImplementation(() => {});
+  state.logs = [];
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    vi.spyOn(console, level).mockImplementation((...a: unknown[]) => {
+      state.logs.push(a);
+    });
+  }
+  state.afterQueue = [];
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-12-05T10:00:00Z"));
   state.resets = [];
@@ -154,14 +176,10 @@ beforeEach(() => {
     { id: "u-pri", phone: "+919876543210", email: null, displayName: "Priya Nair", status: "ACTIVE", authUserId: "auth-pri" },
     { id: "u-ravi", phone: "+918765432109", email: "ravi@example.com", displayName: "Ravi", status: "ACTIVE", authUserId: "auth-ravi" },
   ];
-  state.member = {
-    id: "m-pri",
-    userId: "u-pri",
-    tenantId: "t1",
-    status: "ACTIVE",
-    user: state.users[0],
-    role: { key: "EMPLOYEE" },
-  };
+  state.users[0]!.isPlatformAdmin = false;
+  state.memberships = [
+    { id: "m-pri", userId: "u-pri", tenantId: "t1", status: "ACTIVE", user: state.users[0], role: { key: "EMPLOYEE" } },
+  ];
   state.updateUserById.mockReset().mockResolvedValue({ error: null });
   state.sendMail.mockReset().mockResolvedValue({ sent: true });
   state.sendOtpSms.mockReset().mockResolvedValue({ sent: true });
@@ -258,7 +276,7 @@ describe("createAdminResetLinkAction", () => {
     state.session = sessionFor("HR", "u-pri");
     expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
     state.session = sessionFor("HR");
-    (state.member!.role as { key: string }).key = "ADMIN";
+    (state.memberships[0]!.role as { key: string }).key = "ADMIN";
     expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
     expect(state.resets).toHaveLength(0);
   });
@@ -268,6 +286,36 @@ describe("createAdminResetLinkAction", () => {
     expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
     state.session = sessionFor("HR");
     state.users[0]!.authUserId = null;
+    expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
+    expect(state.resets).toHaveLength(0);
+  });
+
+  it("refuses a platform admin, however ordinary they are in this company", async () => {
+    state.users[0]!.isPlatformAdmin = true;
+    expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
+    expect(state.resets).toHaveLength(0);
+  });
+
+  it("refuses someone who outranks the actor in ANY other company, allows equal or lower", async () => {
+    state.memberships.push({ id: "m-b", userId: "u-pri", tenantId: "t2", status: "ACTIVE", role: { key: "ADMIN" } });
+    const r = await createAdminResetLinkAction("m-pri");
+    expect(r).toEqual({ ok: false, error: "You can't send a password reset link for this person." });
+    expect(state.resets).toHaveLength(0);
+    // HR (rank 2) may reset someone who is a Manager (rank 2) elsewhere
+    state.memberships[1]!.role = { key: "MANAGER" };
+    expect((await createAdminResetLinkAction("m-pri")).ok).toBe(true);
+  });
+
+  it("an owner elsewhere is refused for an admin but a SUPPORT membership is ignored", async () => {
+    state.memberships.push({ id: "m-s", userId: "u-pri", tenantId: "t3", status: "SUPPORT", role: { key: "OWNER" } });
+    expect((await createAdminResetLinkAction("m-pri")).ok).toBe(true);
+    state.memberships.push({ id: "m-o", userId: "u-pri", tenantId: "t4", status: "ACTIVE", role: { key: "OWNER" } });
+    state.session = sessionFor("ADMIN");
+    expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
+  });
+
+  it("refuses a deactivated member even when the action is called directly", async () => {
+    state.memberships[0]!.status = "DEACTIVATED";
     expect((await createAdminResetLinkAction("m-pri")).ok).toBe(false);
     expect(state.resets).toHaveLength(0);
   });
@@ -299,6 +347,34 @@ describe("completeResetAction", () => {
     expect(state.updateUserById).toHaveBeenCalledTimes(1);
   });
 
+  it("sends the password-changed email after a link reset, only to a real address", async () => {
+    const token = await link();
+    await completeResetAction({ token, password: GOOD });
+    expect(state.sendMail).not.toHaveBeenCalled(); // no email on file
+    state.users[0]!.email = "priya@example.com";
+    const t2 = await link();
+    state.sendMail.mockClear();
+    await completeResetAction({ token: t2, password: GOOD });
+    // the reset email went with the link; the changed email follows the reset
+    expect(state.sendMail.mock.calls.map((c) => c[0].to)).toEqual(["priya@example.com"]);
+    state.users[0]!.email = "u-pri@no-email.flowhrms.invalid";
+    const t3 = await link();
+    state.sendMail.mockClear();
+    await completeResetAction({ token: t3, password: GOOD });
+    expect(state.sendMail).not.toHaveBeenCalled();
+  });
+
+  it("nothing sensitive is ever logged", async () => {
+    const token = await link();
+    await completeResetAction({ token, password: GOOD });
+    await requestSmsResetAction("9876543210");
+    await flush();
+    const dump = JSON.stringify(state.logs);
+    expect(dump).not.toContain(token);
+    expect(dump).not.toContain(GOOD);
+    expect(dump).not.toContain("9876543210");
+  });
+
   it("a double submit sets the password once", async () => {
     const token = await link();
     const [a, b] = await Promise.all([
@@ -318,13 +394,16 @@ describe("completeResetAction", () => {
     expect(await completeResetAction({ token, password: GOOD })).toEqual({ ok: true });
   });
 
-  it("frees the link again when Supabase refuses the password", async () => {
+  it("frees the link again when Supabase refuses the password, with a generic message", async () => {
     const token = await link();
-    state.updateUserById.mockResolvedValueOnce({ error: { message: "boom token" } });
+    state.updateUserById.mockResolvedValueOnce({ error: { message: "boom internal detail" } });
     const r = await completeResetAction({ token, password: GOOD });
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).not.toContain(token);
-    expect(await completeResetAction({ token, password: GOOD })).toEqual({ ok: true });
+    expect(r).toEqual({ ok: false, error: "We couldn't set the password just now. Try again in a moment." });
+    state.updateUserById.mockRejectedValueOnce(new Error("secret thrown detail"));
+    const t2 = await link();
+    const r2 = await completeResetAction({ token: t2, password: GOOD });
+    expect(JSON.stringify(r2)).not.toContain("secret");
+    expect(await completeResetAction({ token: t2, password: GOOD })).toEqual({ ok: true });
   });
 });
 
@@ -350,7 +429,12 @@ describe("SMS reset", () => {
 
   it("SMS on → code sent only for known numbers, same reply either way", async () => {
     const known = await requestSmsResetAction("9876543210");
+    // The reply is back before anything is written or sent.
+    expect(state.sendOtpSms).not.toHaveBeenCalled();
+    expect(state.resets).toHaveLength(0);
     const unknown = await requestSmsResetAction("9000000001");
+    expect(state.afterQueue).toHaveLength(1);
+    await flush();
     expect(known).toEqual({ ok: true, next: "code" });
     expect(unknown).toEqual(known);
     expect(state.sendOtpSms).toHaveBeenCalledTimes(1);
@@ -382,6 +466,7 @@ describe("SMS reset", () => {
 
   async function issuedCode() {
     await requestSmsResetAction("9876543210");
+    await flush();
     return state.sendOtpSms.mock.calls.at(-1)![1] as string;
   }
 
@@ -402,6 +487,7 @@ describe("SMS reset", () => {
     for (let i = 0; i < 5; i++) {
       expect(await completeSmsResetAction({ identifier: "9876543210", code: wrong, password: GOOD })).toEqual({ ok: false, error: WRONG_CODE });
     }
+    expect(state.resets[0]!.usedAt).toBeInstanceOf(Date);
     // now even the right code is dead
     expect(await completeSmsResetAction({ identifier: "9876543210", code, password: GOOD })).toEqual({ ok: false, error: WRONG_CODE });
     expect(state.updateUserById).not.toHaveBeenCalled();
