@@ -15,8 +15,8 @@
  *    then "unknown".
  * 6. A store error FAILS CLOSED (refused, retry in 30 s).
  * 7. No table is created at runtime (the table comes from a migration).
- * 8. /api/v1/auth/sign-in answers the sixth attempt from one address with
- *    429, before any password check.
+ * 8. /api/v1/auth/sign-in answers the 31st attempt from one address (30 per
+ *    10 minutes) with 429, before any password check.
  *
  * The real table is exercised by rate-limiter-integration.test.ts.
  */
@@ -219,7 +219,7 @@ describe("rate limiter (no database)", () => {
     expect(store.keys).toHaveLength(0);
   });
 
-  it("/api/v1/auth/sign-in refuses the sixth attempt from one address with 429, before any password check", async () => {
+  it("/api/v1/auth/sign-in refuses the 31st attempt from one address with 429, before any password check", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const attempt = (i: number) =>
       signInRoute(
@@ -235,19 +235,19 @@ describe("rate limiter (no database)", () => {
         }),
       );
 
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < 30; i += 1) {
       const res = await attempt(i);
       expect(res.status).toBe(401);
     }
-    expect(signInCalls.count).toBe(5);
+    expect(signInCalls.count).toBe(30);
 
-    const blocked = await attempt(5);
+    const blocked = await attempt(30);
     const body = await blocked.json();
     expect(blocked.status).toBe(429);
     expect(body).toMatchObject({ ok: false, code: "RATE_LIMIT_EXCEEDED" });
     expect(blocked.headers.get("Retry-After")).toBeTruthy();
     // Refused before the password was ever tried.
-    expect(signInCalls.count).toBe(5);
+    expect(signInCalls.count).toBe(30);
   });
 
   it("/api/v1/auth/sign-in limits guesses at one account from many addresses", async () => {

@@ -1,14 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { parseSignInIdentifier, signInPassword } from "@flowhrms/validation";
-import { hiddenSignInAddress, isHiddenSignInAddress, resolveSignInAddress } from "@/lib/auth/sign-in-identifier";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { signInPassword } from "@flowhrms/validation";
+import { attemptSignIn, isHiddenSignInAddress, SIGN_IN_TOO_MANY, SIGN_IN_WRONG } from "@/lib/auth/sign-in-identifier";
 import { getDb } from "@/lib/db";
-import { checkRateLimit, rateLimitResponse } from "@/lib/security/rate-limiter";
+import { rateLimitResponse } from "@/lib/security/rate-limiter";
 import { mediaUrl } from "@/lib/media/urls";
 
 export const dynamic = "force-dynamic";
 
-const WRONG = "Wrong email/mobile or password.";
+const WRONG = SIGN_IN_WRONG;
 
 /** The signed-in user's profile returned to the mobile app. */
 interface SignInProfile {
@@ -52,16 +51,6 @@ export async function OPTIONS() {
 }
 
 export async function POST(req: NextRequest) {
-  // Rate limiting: 5 attempts per 60 seconds per IP to prevent credential stuffing
-  const rateLimit = await checkRateLimit(req, {
-    action: "auth:sign-in",
-    maxRequests: 5,
-    windowSeconds: 60,
-  });
-  if (!rateLimit.allowed) {
-    return rateLimitResponse(rateLimit);
-  }
-
   const startTime = Date.now();
   console.log("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
   console.log("📱 POST /api/v1/auth/sign-in");
@@ -89,62 +78,21 @@ export async function POST(req: NextRequest) {
       );
     }
     const password = parsedPassword.data;
-    const parsedId = parseSignInIdentifier(identifier);
-    // The normalised number or lower-cased email, so spelling it another way
-    // does not buy more guesses.
-    const accountKey =
-      parsedId.kind === "mobile" ? parsedId.phone : parsedId.kind === "email" ? parsedId.email : identifier;
-
-    // Per account as well as per address: the address can be made up, the
-    // account being guessed at can't (lib/security/rate-limiter.ts).
-    const accountLimit = await checkRateLimit(req, {
-      action: "auth:sign-in:account",
-      identifier: accountKey,
-      maxRequests: 10,
-      windowSeconds: 15 * 60,
-    });
-    if (!accountLimit.allowed) {
-      return rateLimitResponse(accountLimit);
-    }
-
     // Try Supabase Auth if credentials configured (with timeout to avoid 408s)
     console.log("\n🔌 Step 1: Attempting Supabase Auth...");
 
-    // The address Supabase signs this person in with. When there is none, a
-    // dummy one is still tried so a miss does the same work as a wrong password.
-    let address: string | null = null;
-    try {
-      address = await resolveSignInAddress(identifier);
-    } catch {
-      address = null;
+    // Rate limits, address lookup and the password check are shared with the
+    // website (attemptSignIn): one scheme, one generic failure.
+    const attempt = await attemptSignIn(identifier, password, req);
+    if (!attempt.ok) {
+      if (attempt.error === SIGN_IN_TOO_MANY) return rateLimitResponse(attempt.limited);
+      return NextResponse.json({ ok: false, error: WRONG }, { status: 401 });
     }
-    const attemptAddress = address ?? hiddenSignInAddress("nobody");
+    const data = attempt.data;
 
-    const supabase = await createSupabaseServerClient();
-    console.log(`   Supabase client created: ${supabase ? "✅ yes" : "⚠️  null (keys missing)"}`);
-
-    if (supabase) {
+    {
       try {
-        console.log("   ⏳ Calling supabase.auth.signInWithPassword (5s timeout)...");
-        const authPromise = supabase.auth.signInWithPassword({
-          email: attemptAddress,
-          password,
-        });
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Supabase auth timeout")), 5000)
-        );
-        const { data, error } = await Promise.race([authPromise, timeoutPromise]) as Awaited<typeof authPromise>;
-
-        const elapsed = Date.now() - startTime;
-        console.log(`   ⏱️  Supabase responded in ${elapsed}ms`);
-
-        if (error || !address) {
-          console.log("   ⚠️  Supabase auth refused");
-          return NextResponse.json(
-            { ok: false, error: WRONG },
-            { status: 401 }
-          );
-        } else if (data.user) {
+        if (data.user) {
           console.log("   ✅ Supabase auth SUCCESS");
 
           let realProfile: SignInProfile | null = null;

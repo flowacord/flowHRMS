@@ -97,7 +97,7 @@ export function SignInForm() {
         id={emailId}
         type="text"
         autoComplete="username"
-        inputMode="email"
+        inputMode="text"
         autoCapitalize="none"
         spellCheck={false}
         placeholder="you@company.in or 98765 43210"

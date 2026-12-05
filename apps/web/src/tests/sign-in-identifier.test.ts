@@ -124,6 +124,22 @@ describe("resolveSignInAddress", () => {
     expect(await resolveSignInAddress("12345")).toBeNull();
   });
 
+  it("makes the same number of admin lookups for known, unknown, deleted and unlinked numbers", async () => {
+    state.users.push({ id: "u3", phone: "+916543210987", status: "ACTIVE", authUserId: null });
+    const counts: number[] = [];
+    for (const n of ["9876543210", "8765432109", "9000000000", "7654321098", "6543210987"]) {
+      state.getUserById.mockClear();
+      await resolveSignInAddress(n);
+      counts.push(state.getUserById.mock.calls.length);
+    }
+    expect(counts).toEqual([1, 1, 1, 1, 1]);
+    // And an email does no lookup at all, whether or not it exists.
+    state.getUserById.mockClear();
+    await resolveSignInAddress("ghost@example.com");
+    await resolveSignInAddress("priya@example.com");
+    expect(state.getUserById).not.toHaveBeenCalled();
+  });
+
   it("does not accept a hidden address typed as an email", async () => {
     expect(await resolveSignInAddress(hiddenSignInAddress("user-hidden"))).toBeNull();
   });
@@ -194,13 +210,13 @@ describe("signInAction", () => {
     await signInAction({ identifier: "Meera@Example.com", password: "x" });
     await signInAction({ identifier: "  hello ", password: "x" });
     const calls = state.limit.mock.calls.map((c) => c[1]);
-    expect(calls).toContainEqual({ action: "sign-in", identifier: "+919876543210", maxRequests: 10, windowSeconds: 600 });
-    expect(calls).toContainEqual({ action: "sign-in", identifier: "meera@example.com", maxRequests: 10, windowSeconds: 600 });
-    expect(calls).toContainEqual({ action: "sign-in", identifier: "hello", maxRequests: 10, windowSeconds: 600 });
+    expect(calls).toContainEqual({ action: "sign-in:account", identifier: "+919876543210", maxRequests: 10, windowSeconds: 600 });
+    expect(calls).toContainEqual({ action: "sign-in:account", identifier: "meera@example.com", maxRequests: 10, windowSeconds: 600 });
+    expect(calls).toContainEqual({ action: "sign-in:account", identifier: "hello", maxRequests: 10, windowSeconds: 600 });
     expect(calls.filter((c) => c.identifier === undefined)).toEqual([
-      { action: "sign-in", maxRequests: 30, windowSeconds: 600 },
-      { action: "sign-in", maxRequests: 30, windowSeconds: 600 },
-      { action: "sign-in", maxRequests: 30, windowSeconds: 600 },
+      { action: "sign-in:ip", maxRequests: 30, windowSeconds: 600 },
+      { action: "sign-in:ip", maxRequests: 30, windowSeconds: 600 },
+      { action: "sign-in:ip", maxRequests: 30, windowSeconds: 600 },
     ]);
     // The per-IP check sees the caller's address.
     const req = state.limit.mock.calls.find((c) => c[1].identifier === undefined)![0] as NextRequest;
@@ -275,6 +291,26 @@ describe("POST /api/v1/auth/sign-in", () => {
     }
     expect(state.signIn).toHaveBeenCalledTimes(3);
     expect(state.signIn).toHaveBeenCalledWith({ email: DUMMY, password: "nope" });
+  });
+
+  it("never returns a made-up sign-in address in the profile", async () => {
+    state.dbUser = { ...(state.dbUser as object), email: null, displayName: null };
+    state.logins[hiddenSignInAddress("user-hidden")] = "right-pass";
+    const r = await call({ identifier: "9876543210", password: "right-pass" });
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.body)).not.toContain("no-email.flowhrms.invalid");
+    expect(r.body.user.name).toBe("Employee");
+  });
+
+  it("limits per identifier and per IP like the website", async () => {
+    await call({ identifier: "98765 43210", password: "x" });
+    const calls = state.limit.mock.calls.map((c) => c[1]);
+    expect(calls).toContainEqual({ action: "sign-in:account", identifier: "+919876543210", maxRequests: 10, windowSeconds: 600 });
+    expect(calls).toContainEqual({ action: "sign-in:ip", maxRequests: 30, windowSeconds: 600 });
+    state.limit.mockResolvedValue(blocked);
+    const r = await call({ identifier: "meera@example.com", password: "right-pass" });
+    expect(r.status).toBe(429);
+    expect(r.body.code).toBe("RATE_LIMIT_EXCEEDED");
   });
 
   it("still asks for both fields", async () => {
