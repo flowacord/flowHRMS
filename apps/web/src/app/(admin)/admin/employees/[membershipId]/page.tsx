@@ -26,6 +26,8 @@ import { PhotoCard } from "./PhotoCard";
 import { DocumentsPanel } from "./DocumentsPanel";
 import { SensitivePanel } from "./SensitivePanel";
 import { InvitePanel } from "./InvitePanel";
+import { ResetPasswordButton } from "./ResetPasswordButton";
+import { adminResetRefusal } from "@/lib/auth/password-reset";
 import { DesignationPanel } from "./DesignationPanel";
 import { SetSalaryCard } from "@/components/payroll/SetSalaryCard";
 import { maskMobile } from "@flowhrms/validation";
@@ -119,6 +121,23 @@ export default async function EmployeeProfilePage({
       currentPhone: member.user.phone,
       newPhoneTaken: false,
     }) !== MOBILE_CHANGE_NOT_ALLOWED;
+
+  // "Reset password": whoever may send the link (rank rule) AND see the number
+  // it carries, for someone who already has a sign-in. The press checks again.
+  const canResetPassword =
+    session.permissions.has("employees.manage") &&
+    canShowMobile &&
+    !session.support &&
+    session.source !== "support" &&
+    Boolean(member.user.authUserId) &&
+    member.user.status !== "DELETED" &&
+    ["ACTIVE", "INVITED", "SUSPENDED"].includes(member.status) &&
+    adminResetRefusal({
+      actorUserId: session.user.id,
+      targetUserId: member.userId,
+      actorRoleKey: session.membership.roleKey,
+      targetRoleKey: member.role.key,
+    }) === null;
 
   const latestInvite = member.invites[0];
   // Never invited, and the company's invitations wait for its owner to
@@ -261,6 +280,10 @@ export default async function EmployeeProfilePage({
         canManage={canManage}
         deactivateLock={statusLock}
       />
+
+      {canResetPassword && (
+        <ResetPasswordButton membershipId={member.id} employeeName={member.user.displayName} />
+      )}
 
       <PhotoCard
         tenantId={session.tenant.id}

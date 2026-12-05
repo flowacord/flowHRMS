@@ -1,9 +1,9 @@
 import "server-only";
 
 /**
- * PAUSED (28 Sept 2026, owner's decision): email/mobile one-time codes at
- * sign-up are built but not wired into /start. Nothing imports this file.
- * Resume only when the owner asks; mobile needs MSG91 keys (see msg91.ts).
+ * Sign-up codes by SMS are PAUSED (28 Sept 2026, owner's decision): built but
+ * not wired into /start. The password-reset code (lib/auth/password-reset.ts)
+ * uses this file too, and is switched off until SMS_RESET_ENABLED=on.
  */
 
 /**
@@ -20,9 +20,26 @@ export function smsConfigured(): boolean {
   return Boolean(process.env.MSG91_AUTH_KEY?.trim() && process.env.MSG91_OTP_TEMPLATE_ID?.trim());
 }
 
-export async function sendOtpSms(mobile10: string, code: string): Promise<{ sent: boolean; reason?: string }> {
+/**
+ * The DLT template for the password-reset code: SMS_RESET_TEMPLATE_ID, or the
+ * general OTP template when that is not set.
+ */
+export function resetTemplateId(): string | undefined {
+  return process.env.SMS_RESET_TEMPLATE_ID?.trim() || process.env.MSG91_OTP_TEMPLATE_ID?.trim() || undefined;
+}
+
+/** Whether a password-reset code can be sent: the key and a template exist. */
+export function smsResetConfigured(): boolean {
+  return Boolean(process.env.MSG91_AUTH_KEY?.trim() && resetTemplateId());
+}
+
+export async function sendOtpSms(
+  mobile10: string,
+  code: string,
+  opts: { templateId?: string } = {},
+): Promise<{ sent: boolean; reason?: string }> {
   const key = process.env.MSG91_AUTH_KEY?.trim();
-  const template = process.env.MSG91_OTP_TEMPLATE_ID?.trim();
+  const template = opts.templateId?.trim() || process.env.MSG91_OTP_TEMPLATE_ID?.trim();
   if (!key || !template) return { sent: false, reason: "SMS isn't set up yet." };
   const url = new URL("https://control.msg91.com/api/v5/otp");
   url.searchParams.set("template_id", template);

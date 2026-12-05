@@ -7,16 +7,20 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { completeResetAction } from "@/lib/auth/password-reset-actions";
 
 /**
  * Completes a password reset. The recovery session comes from the link in
  * the email, which Supabase establishes before this page renders.
  *
+ * With `token` (a link an admin sent) the password is set on the server and
+ * the person then signs in; without it, today's Supabase recovery session.
+ *
  * The rules are @flowhrms/validation's setPasswordSchema — the same
  * new-password rule as the invitation page, Account and the app.
  */
 
-export function ResetPasswordForm() {
+export function ResetPasswordForm({ token }: { token?: string }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [password, setPassword] = useState("");
@@ -38,6 +42,15 @@ export function ResetPasswordForm() {
         event.preventDefault();
         setError(null);
         startTransition(async () => {
+          if (token) {
+            const result = await completeResetAction({ token, password });
+            if (!result.ok) {
+              setError(result.error);
+              return;
+            }
+            router.replace("/sign-in");
+            return;
+          }
           let supabase;
           try {
             supabase = createSupabaseBrowserClient();
