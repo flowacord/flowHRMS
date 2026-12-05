@@ -161,7 +161,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
 
     // The shared rules (@flowhrms/validation addEmployeeSchema): a name, a
-    // valid email, and an Indian mobile if one is given.
+    // valid email and an Indian mobile (all required).
     const parsed = addEmployeeSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -170,7 +170,7 @@ export async function POST(req: NextRequest) {
       );
     }
     const { name, email } = parsed.data;
-    const phone = parsed.data.mobile ?? null;
+    const phone = parsed.data.mobile;
 
     // The access level: as on the web, a designation decides it. Without a
     // matching designation the role is picked by its key, never by name.

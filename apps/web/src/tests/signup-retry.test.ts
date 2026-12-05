@@ -163,10 +163,12 @@ const SHOWN = shownFrom(SIGN_UP_NOTICE_KEYS.map(appNotice));
 
 const EMAIL = "owner@example.com";
 const PASSWORD = "Correct-horse-42";
+const MOBILE = "9876543210";
 const body = (over: Record<string, unknown> = {}) => ({
   companyName: "Flowacord",
   fullName: "Asha Owner",
   email: EMAIL,
+  mobileNumber: MOBILE,
   password: PASSWORD,
   dpdpConsent: true,
   shown: SHOWN,
@@ -282,6 +284,27 @@ describe("an address FlowHRMS already has", () => {
     expect(json.code).toBe("EMAIL_EXISTS");
     expect(state.calls.createUser).toBe(0);
     expect(state.calls.signIn).toBe(0);
+  });
+});
+
+describe("the mobile number", () => {
+  it("sign-up refuses a missing mobile: 400, nothing is made", async () => {
+    for (const mobileNumber of [undefined, ""]) {
+      const { status, json } = await signUp(body({ mobileNumber }));
+      expect(status).toBe(400);
+      expect(json.fieldErrors.mobileNumber).toBeDefined();
+    }
+    expect(state.calls.createUser).toBe(0);
+    expect(state.calls.provision).toBe(0);
+  });
+
+  it("sign-up refuses a taken mobile with \"already registered, please sign in\"", async () => {
+    state.users.push({ id: "user-z", email: "other@example.com", phone: `+91${MOBILE}`, authUserId: "auth-z" });
+    const { status, json } = await signUp(body());
+    expect(status).toBe(409);
+    expect(json.error).toMatch(/already registered.*sign in/i);
+    expect(state.calls.createUser).toBe(0);
+    expect(state.calls.provision).toBe(0);
   });
 });
 

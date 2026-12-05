@@ -22,6 +22,7 @@ import { startTrialAction, type StartTrialResult } from "@/lib/signup/actions";
 import { checkSignupContactAction } from "@/lib/signup/contact-check";
 import { AcceptInviteForm } from "../invite/[token]/AcceptInviteForm";
 import { cn } from "@/lib/cn";
+import { MobileInput } from "@/components/forms/MobileInput";
 import { DEFAULT_TRIAL_DAYS } from "@/lib/platform/trial-length";
 
 const STEPS = ["Company", "Address", "Your details", "Consent"] as const;
@@ -407,17 +408,10 @@ export function StartTrialForm() {
               onChange={(e) => setEmail(e.target.value)}
               onBlur={() => checkOnce("email", email)}
             />
-            <Input
-              label="Mobile number"
+            <MobileInput
               required
-              type="tel"
-              inputMode="tel"
-              autoComplete="tel-national"
-              prefix={<span className="text-text-secondary">+91</span>}
-              value={mobile}
               error={errors.mobile}
-              onChange={(e) => setMobile(e.target.value)}
-              onBlur={() => checkOnce("mobile", mobile)}
+              onChange={(e164) => setMobile(e164 ?? "")}
             />
             <Select
               label="Your role in the company"

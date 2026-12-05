@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Check, Copy, MessageCircle, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { MobileInput } from "@/components/forms/MobileInput";
 import { Select } from "@/components/ui/Select";
 import { Alert } from "@/components/ui/Alert";
 import { Card } from "@/components/ui/Card";
@@ -224,15 +225,10 @@ export function InviteEmployeeForm({
             placeholder="Ravi Kumar"
             error={problems.displayName}
           />
-          <Input
-            label="Mobile number"
+          <MobileInput
+            key={photoKey}
             required
-            type="tel"
-            inputMode="tel"
-            autoComplete="tel"
-            value={form.mobile}
-            onChange={(e) => set("mobile")(e.target.value)}
-            placeholder="98765 43210"
+            onChange={(e164) => set("mobile")(e164 ?? "")}
             helper="How you'll reach them. Used to find them in search."
             error={problems.mobile}
           />

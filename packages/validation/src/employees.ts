@@ -4,7 +4,6 @@ import {
   email,
   indianMobileE164,
   optionalEmail,
-  optionalIndianMobileE164,
   optionalIsoDate,
   optionalText,
   personName,
@@ -47,14 +46,15 @@ export type InviteEmployeeInput = z.input<typeof inviteEmployeeSchema>;
 
 /**
  * Add a person from the app (POST /api/v1/employees). The app invites by
- * email, so the email is required here and the mobile is optional; the
+ * email, so the email is required here, and so is the mobile (every
+ * person has one, and it is unique); the
  * department, designation and access level are named rather than chosen
  * by id, and the route looks them up within the company.
  */
 export const addEmployeeSchema = z.object({
   name: personName,
   email,
-  mobile: optionalIndianMobileE164,
+  mobile: indianMobileE164,
   department: optionalText("the department", 80),
   designation: optionalText("the designation", 120),
   role: optionalText("the access level", 60),

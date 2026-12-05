@@ -97,7 +97,7 @@ export async function POST(req: NextRequest) {
 
     // Trimmed and lower-cased by the schema; the mobile is 10 digits.
     const normEmail = email;
-    const formattedPhone = mobileNumber ? `+91${mobileNumber}` : null;
+    const formattedPhone = `+91${mobileNumber}`;
 
     // Check if the caller has a valid, verified authentication token
     let authenticatedUser: { id: string; email: string | null } | null = null;
@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
       where: {
         OR: [
           { email: { equals: normEmail, mode: "insensitive" } },
-          ...(formattedPhone ? [{ phone: formattedPhone }] : []),
+          { phone: formattedPhone },
         ],
       },
       include: {
@@ -286,7 +286,7 @@ export async function POST(req: NextRequest) {
         enabledModules: settings.modules,
         trial: {
           endsAt,
-          ownerPhone: formattedPhone || "",
+          ownerPhone: formattedPhone,
           profile: {
             industry: industry || "Logistics",
             staffCount: parseInt(String(teamSize ?? ""), 10) || 15,
