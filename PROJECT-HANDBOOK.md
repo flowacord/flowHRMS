@@ -186,12 +186,16 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
   - **Overtime follow-ups**: location points from a trip away before an overtime start are cut; settle fills the minutes of an approved request that has none, so payroll can't stay blocked; the "Late by N min — made up by working longer." note on hours-counted days.
   - **Security fix**: re-issuing an invite link follows the password-reset rank rule. Before, an HR user could get a working sign-in link for an invited Admin.
   - **Staging logins file removed** from the repo, and `*.local.txt` is git-ignored. It stays in git history. It held the live platform admin's email; the owner changed that password on 06-12-2026. Rishabh still has to change the staging logins.
-  - The PR #13 phone screens need an OTA, published together with PR #14 (below).
-- Sign-out white screen, 06-12-2026: PR #14 (`fix/signout-white-screen`, `4e74ad6`) was open at the time of writing; the owner merges it. Phone only.
+  - The PR #13 phone screens went out in the 06-12-2026 OTA together with PR #14 (below).
+- Sign-out white screen, 06-12-2026: PR #14 (`fix/signout-white-screen`, `4e74ad6`) merged as `4d9802d` (approved by `flowacord`). Phone only.
   - Cause: signing out navigated to `/login` twice at once, from the button and from the sign-in guard in `app/_layout.tsx` (§7).
   - Fix: Menu, Profile, My account, the consent notice and the session-expired path (`lib/api.ts`) now only clear the person, and the guard makes the one redirect.
-  - Checked: tsc only, not tested on a device. The owner tests after the OTA.
-- The owner's test phone showed the old "Work Email" sign-in on 06-12-2026, so it had none of the OTAs since 05-12. It needs the Play Store update (versionCode 5+), then a full close and reopen twice.
+  - Checked: tsc only, not tested on a device. The owner tests on the versionCode 6 store build.
+- Release, 06-12-2026, from main `4d9802d`:
+  - Phone OTA to channel `production` (update group `8bbe5871-fc1a-47dc-9ca2-9f51c75d44c4`, runtime 1.0.0, Android versionCode 5+): add-email row, WhatsApp invite, late-time note, sign-out fix.
+  - Android store build versionCode 6 (EAS build `ea66a049-28b4-4c5e-a14b-648120978bc0`, AAB 81.5 MB) uploaded to Play Console Production as release "6 (1.0.0)", full rollout, all countries, and sent for Google review on 06-12-2026 (managed publishing off, so it goes live once approved). It replaces versionCode 4 (19-11-2026, no OTA support), which all 67 installs were on.
+  - Play's only warning: no deobfuscation file (crash readability only).
+- The owner's test phone showed the old "Work Email" sign-in on 06-12-2026, so it had none of the OTAs since 05-12. Once Google approves versionCode 6, update it from the Play Store; from then on it gets OTAs.
 - No browser check of the signed-in screens on live by Claude (it must not type live logins).
 
 **Users and mobile numbers, 05-12-2026 (live data tidied before the feature, owner's OK for each write)**
@@ -437,6 +441,7 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 - 05-12-2026: Prisma `contains` escapes `_` and `%`, so the one-digit-off number search uses a raw `LIKE ANY(patterns)` query with bound parameters (`oneDigitOffUserIds`), scoped to the company and limited to 50 ids; a failure returns no extra ids, and the normal search still works.
 - 05-12-2026: Password resets don't use Supabase's emails: `password_resets` holds our own hashed link tokens and SMS codes, and the new password is set with the admin API. Supabase's email rate limit doesn't apply to them.
 - 06-12-2026: **Phone app: only the sign-in guard navigates on sign-out.** `AuthNavigationGate` in `app/_layout.tsx` sends anyone signed out to `/login`. A Sign out button that also called `router.replace('/login')` made two screen swaps at once, and Android was left on a blank white screen (PR #14). So after `signOut()` (or the session-expired handler), don't navigate; let the guard do it.
+- 06-12-2026: **Store release path.** PR approval must come from `flowacord`; FLOWACORD1 (the PR author and last pusher) can't approve, and even `gh pr merge --admin` is refused by the ruleset ("approval from someone other than the last pusher"). There's no Play service account, so `eas submit` doesn't work: download the AAB, and the owner drags it into Play Console (Chrome's upload tool takes at most 10 MB; an AAB is ~80 MB). The owner's Chrome and the in-app browser are signed in to Play as the developer account (KEDIA TRADEK, app id 4976305835423376575). Managed publishing is off, so an approved release goes live by itself.
 - 06-12-2026: An Android phone that shows "Work Email" on the sign-in screen is running a bundle from before 05-12-2026, i.e. it isn't getting OTAs (Android builds below versionCode 5 never do). Update the app from the Play Store first, then close and reopen it twice. Expo's error reports (EAS Observe) need a paid EAS plan, so there are no device crash logs to read.
 - 06-11-2026: Hostinger's cron server runs in UTC. Jobs: push every minute; account purge `30 21 * * 0,3` (Mon/Thu 03:00 IST); orphaned-file sweep `30 22 * * 6` (Sun 04:00 IST), report-only until `ORPHAN_CLEANUP_DELETE=on`. They share `CRON_SECRET` (Bearer); logs in `$HOME/cron-*.log`.
 - 14-10-2026: The exported chat history holds customer names and emails. Keep it outside the repo (`C:\dev\notes\` on the office PC). Write security details into this public handbook only in general terms.
@@ -470,7 +475,10 @@ FlowHRMS/                     npm-workspaces monorepo (apps/*, packages/*)
 
 Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A commit can't contain its own id, so write `(this)`. The next session replaces it with the real short id.
 
-- 06-12-2026 · FlowHRMS · (this) · Handbook only: PR #13 merged and live, the sign-out white screen and PR #14, the test phone without OTAs (§5, §7) (Office PC)
+- 06-12-2026 · FlowHRMS · (this) · Handbook only: PR #14 merged, OTA 8bbe5871, versionCode 6 sent to Play review (§5, §7, §11) (Office PC)
+- 06-12-2026 · FlowHRMS · (no commit, Expo + Play) · Owner's OK: OTA to `production` from `4d9802d` (update group `8bbe5871-fc1a-47dc-9ca2-9f51c75d44c4`), published from `C:\dev\FlowHRMS-overtime` detached at `4d9802d`; Android production build versionCode 6 (EAS `ea66a049…`) uploaded to Play Production (full rollout) and sent for review (Office PC)
+- 06-12-2026 · FlowHRMS · 4d9802d · Merge PR #14 `fix/signout-white-screen` (approved by `flowacord`) (Office PC)
+- 06-12-2026 · FlowHRMS · 7440c42 · Handbook only: PR #13 merged and live, the sign-out white screen and PR #14, the test phone without OTAs (§5, §7) (Office PC)
 - 06-12-2026 · FlowHRMS · 4e74ad6 (branch `fix/signout-white-screen`, PR #14) · Phone app: stop the blank white screen after signing out; only the sign-in guard navigates (Office PC)
 - 06-12-2026 · FlowHRMS · a83ad76 · Merge PR #13 `fix/open-items` (merged by the owner): custom role ranks, add-email by link, WhatsApp invite in the app, overtime follow-ups, invite-link security fix, staging logins file removed. Deploy run 47553373538. 2367 tests, tsc clean (Office PC)
 - 05-12-2026 · FlowHRMS · 52da8d8 · Handbook only: PR #12 follow-ups merged and live (§5, §7) (Office PC)
@@ -648,6 +656,7 @@ Format: `DD-MM-YYYY · repo · commit · what & why (machine)`, newest first. A 
 - Session 06-12-2026 (open items and sign-out):
   - PR #13 (`fix/open-items`) was merged by the owner and is live (§5). The owner changed the live platform admin's password, because the removed staging file held that email.
   - The owner reported a white screen after Sign out on Android. The fix is in PR #14 (§5, §7). With the owner's OK, one phone OTA carries PR #13's app screens and PR #14 once it's merged.
-  - Still to do: the owner tests the new flows on live and on a phone with the latest build; Rishabh changes the staging logins; older Play builds need the store update; iOS is paused (Apple migration); confirm the Cloudinary secret rotation; worktrees `C:\dev\FlowHRMS-mobile` and `C:\dev\FlowHRMS-handbook` can go once their branches are merged.
+  - Then: PR #14 merged (`4d9802d`), the OTA published, and Android versionCode 6 uploaded to Play Production and sent for review (§5). Upload gotchas in §7.
+  - Still to do: wait for Google's review of versionCode 6, then the owner updates the test phone from the Play Store and tests sign-out and the new flows; Rishabh changes the staging logins; iOS is paused (Apple migration); confirm the Cloudinary secret rotation; worktrees `C:\dev\FlowHRMS-mobile` and `C:\dev\FlowHRMS-handbook` can go once their branches are merged.
 
 ### (next computer — add a dated section here)
